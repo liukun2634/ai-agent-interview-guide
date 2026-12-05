@@ -1,0 +1,318 @@
+---
+// CodingAgentCaseSvg.astro — Repo-Level Coding Agent Closed-Loop Architecture
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 495"
+  class="diagram-svg w-full h-auto block coding-agent-svg"
+  role="img"
+  aria-labelledby="coding-agent-title coding-agent-desc"
+>
+  <title id="coding-agent-title">仓库级 Coding Agent 端到端闭环架构</title>
+  <desc id="coding-agent-desc">
+    展示仓库级 Coding Agent 完整工作流：从用户任务出发，经由 Grep/Glob/AST 只读代码库探索、工作上下文与 AGENTS.md 规范装配、精准 Edit/Patch 补丁生成，进入 Git Worktree 隔离沙箱执行编译、单元测试与 Lint 静态验证；失败时裁剪报错日志回灌自修复，通过后产出洁净 Diff 交由人工审查合并。
+  </desc>
+
+  <defs>
+    <marker
+      id="coding-agent-arrow-edge"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-edge)" />
+    </marker>
+    <marker
+      id="coding-agent-arrow-exec"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-exec-stroke)" />
+    </marker>
+    <marker
+      id="coding-agent-arrow-control"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-control-stroke)" />
+    </marker>
+    <marker
+      id="coding-agent-arrow-threat"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-threat-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="493"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    仓库级 Coding Agent 端到端闭环架构
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    探索定位 → 规范装配 → 精准补丁 → Worktree 沙箱验证 → 自修复 / 人工审 Diff
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- ==================== TOP ROW: READ -> ASSEMBLE -> PATCH ==================== -->
+  <!-- Step 1: User Task -->
+  <rect x="24" y="68" width="144" height="92" rx="10" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.6" />
+  <rect x="34" y="78" width="22" height="18" rx="4" fill="var(--diag-control-fill)" />
+  <text x="45" y="91" text-anchor="middle" font-size="10.5" font-weight="700" class="diag-mono" fill="var(--diag-control-stroke)">01</text>
+  <text x="62" y="92" font-size="12.5" font-weight="700" fill="var(--text-primary)">用户任务</text>
+  <text x="36" y="116" font-size="11" fill="var(--text-secondary)">
+    <tspan x="36" dy="0">Issue / 缺陷描述</tspan>
+    <tspan x="36" dy="1.45em">验收边界与约束</tspan>
+  </text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="168" y1="114" x2="196" y2="114" stroke="var(--diag-edge)" stroke-width="1.9" marker-end="url(#coding-agent-arrow-edge)" />
+
+  <!-- Step 2: Repo Exploration -->
+  <rect x="200" y="68" width="194" height="92" rx="10" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.6" />
+  <rect x="210" y="78" width="22" height="18" rx="4" fill="var(--diag-exec-fill)" />
+  <text x="221" y="91" text-anchor="middle" font-size="10.5" font-weight="700" class="diag-mono" fill="var(--diag-exec-stroke)">02</text>
+  <text x="238" y="92" font-size="12.5" font-weight="700" fill="var(--text-primary)">代码库只读探索</text>
+  <text x="212" y="114" font-size="10.5" font-weight="600" class="diag-mono" fill="var(--diag-exec-stroke)">
+    Grep / Glob / AST
+  </text>
+  <text x="212" y="136" font-size="11" fill="var(--text-secondary)">
+    精准定位符号定义与调用链
+  </text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="394" y1="114" x2="422" y2="114" stroke="var(--diag-edge)" stroke-width="1.9" marker-end="url(#coding-agent-arrow-edge)" />
+
+  <!-- Step 3: Working Context + AGENTS.md -->
+  <rect x="426" y="68" width="214" height="92" rx="10" fill="var(--diag-data-fill)" fill-opacity="0.32" stroke="var(--diag-data-stroke)" stroke-width="1.7" />
+  <rect x="436" y="78" width="22" height="18" rx="4" fill="var(--diag-data-fill)" />
+  <text x="447" y="91" text-anchor="middle" font-size="10.5" font-weight="700" class="diag-mono" fill="var(--diag-data-stroke)">03</text>
+  <text x="464" y="92" font-size="12.5" font-weight="700" fill="var(--text-primary)">工作上下文与 AGENTS.md</text>
+  <text x="438" y="116" font-size="11" fill="var(--text-secondary)">
+    <tspan x="438" dy="0">• 仓库构建规范与编码约定</tspan>
+    <tspan x="438" dy="1.45em">• 目标代码切片 + 编辑计划</tspan>
+  </text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="640" y1="114" x2="668" y2="114" stroke="var(--diag-edge)" stroke-width="1.9" marker-end="url(#coding-agent-arrow-edge)" />
+
+  <!-- Step 4: Precision Edit / Patch Tool -->
+  <rect x="672" y="68" width="224" height="92" rx="10" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.7" />
+  <rect x="682" y="78" width="22" height="18" rx="4" fill="var(--diag-exec-fill)" />
+  <text x="693" y="91" text-anchor="middle" font-size="10.5" font-weight="700" class="diag-mono" fill="var(--diag-exec-stroke)">04</text>
+  <text x="710" y="92" font-size="12.5" font-weight="700" fill="var(--text-primary)">精准 Edit / Patch 工具</text>
+  <text x="684" y="116" font-size="11" fill="var(--text-secondary)">
+    <tspan x="684" dy="0">• 上下文锚点局部替换 / Diff</tspan>
+    <tspan x="684" dy="1.45em">• 避免整文件覆写引发遗漏</tspan>
+  </text>
+
+  <!-- Arrow Down from Step 4 into Isolated Sandbox -->
+  <line x1="784" y1="160" x2="784" y2="210" stroke="var(--diag-exec-stroke)" stroke-width="2" marker-end="url(#coding-agent-arrow-exec)" />
+  <rect x="742" y="176" width="84" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--diag-exec-stroke)" stroke-opacity="0.5" />
+  <text x="784" y="190" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-exec-stroke)">
+    应用补丁
+  </text>
+
+  <!-- ==================== MIDDLE RIGHT: ISOLATED SANDBOX (GIT WORKTREE) ==================== -->
+  <rect
+    x="286"
+    y="214"
+    width="610"
+    height="138"
+    rx="12"
+    fill="var(--diag-guard-fill)"
+    fill-opacity="0.52"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.8"
+    stroke-dasharray="7 4"
+  />
+  <rect x="300" y="224" width="336" height="22" rx="6" fill="var(--diag-canvas)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.45" />
+  <text x="310" y="239" font-size="11.5" font-weight="700" fill="var(--diag-guard-stroke)">
+    05 隔离沙箱验证面 · Isolated Sandbox (Git Worktree)
+  </text>
+
+  <!-- Sandbox Sub-step A: Git Worktree -->
+  <rect x="304" y="256" width="154" height="82" rx="9" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.4" />
+  <text x="381" y="280" text-anchor="middle" font-size="12" font-weight="700" class="diag-mono" fill="var(--diag-data-stroke)">
+    Git Worktree
+  </text>
+  <text x="381" y="301" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    <tspan x="381" dy="0">独立隔离工作目录</tspan>
+    <tspan x="381" dy="1.4em">主工作区零污染</tspan>
+  </text>
+
+  <line x1="458" y1="297" x2="482" y2="297" stroke="var(--diag-edge)" stroke-width="1.8" marker-end="url(#coding-agent-arrow-edge)" />
+
+  <!-- Sandbox Sub-step B: Deterministic Verification Pipeline -->
+  <rect x="486" y="256" width="240" height="82" rx="9" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.5" />
+  <text x="606" y="278" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">
+    确定性自动化验证流水线
+  </text>
+  <rect x="498" y="292" width="66" height="32" rx="6" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.1" />
+  <text x="531" y="312" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">编译 Build</text>
+
+  <rect x="573" y="292" width="66" height="32" rx="6" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.1" />
+  <text x="606" y="312" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">单测 Test</text>
+
+  <rect x="648" y="292" width="66" height="32" rx="6" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.1" />
+  <text x="681" y="312" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">Lint / 类型</text>
+
+  <line x1="726" y1="297" x2="750" y2="297" stroke="var(--diag-edge)" stroke-width="1.8" marker-end="url(#coding-agent-arrow-edge)" />
+
+  <!-- Sandbox Sub-step C: Verification Gate -->
+  <rect x="754" y="256" width="126" height="82" rx="9" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.6" />
+  <text x="817" y="283" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">验证结果判定</text>
+  <text x="817" y="305" text-anchor="middle" font-size="11" class="diag-mono" fill="var(--diag-control-stroke)">exit_code == 0</text>
+  <text x="817" y="324" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">通过 / 失败分流</text>
+
+  <!-- ==================== MIDDLE LEFT: SELF-REPAIR FEEDBACK NODE (FAIL PATH) ==================== -->
+  <rect
+    x="24"
+    y="234"
+    width="224"
+    height="112"
+    rx="10"
+    fill="var(--diag-threat-fill)"
+    fill-opacity="0.45"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.6"
+  />
+  <rect x="34" y="244" width="22" height="18" rx="4" fill="var(--diag-node-fill)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.5" />
+  <text x="45" y="257" text-anchor="middle" font-size="10.5" font-weight="700" class="diag-mono" fill="var(--diag-threat-stroke)">06</text>
+  <text x="62" y="258" font-size="12.5" font-weight="700" fill="var(--diag-threat-stroke)">失败回灌自修复</text>
+  <text x="36" y="282" font-size="11" fill="var(--text-primary)">
+    <tspan x="36" dy="0">• 提取关键 stderr 与失败断言</tspan>
+    <tspan x="36" dy="1.45em">• 截断冗余栈日志防上下文膨胀</tspan>
+    <tspan x="36" dy="1.45em">• 达到重试上限立即上报人工</tspan>
+  </text>
+
+  <!-- FAIL Return Path: Verification Gate (x=786, y=338) -> down to y=372 -> left to x=136 -> up into Step 6 (y=346) -->
+  <path
+    d="M 786 338 L 786 372 L 136 372 L 136 350"
+    fill="none"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="2"
+    stroke-dasharray="6 3"
+    marker-end="url(#coding-agent-arrow-threat)"
+  />
+  <rect x="380" y="362" width="176" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.55" />
+  <text x="468" y="376" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--diag-threat-stroke)">
+    ✕ 编译/单测失败 → 回灌诊断
+  </text>
+
+  <!-- Self-Repair UP into Step 3 Working Context (x=136, y=234 -> y=190 -> right to x=533 -> up into Step 3 y=160) -->
+  <path
+    d="M 136 234 L 136 188 L 533 188 L 533 164"
+    fill="none"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.9"
+    stroke-dasharray="5 3"
+    marker-end="url(#coding-agent-arrow-threat)"
+  />
+  <rect x="240" y="178" width="166" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.5" />
+  <text x="323" y="192" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-threat-stroke)">
+    修正假设 · 重新生成补丁
+  </text>
+
+  <!-- ==================== PASS PATH: HUMAN REVIEW DIFF DELIVERY ==================== -->
+  <!-- Straight Down Arrow from Verification Gate (x=834, y=338 -> y=394) -->
+  <line
+    x1="834"
+    y1="338"
+    x2="834"
+    y2="394"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="2.2"
+    marker-end="url(#coding-agent-arrow-control)"
+  />
+  <rect x="842" y="356" width="48" height="20" rx="10" fill="var(--diag-control-fill)" />
+  <text x="866" y="370" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--diag-control-stroke)">
+    ✓ 通过
+  </text>
+
+  <!-- Step 7: Human Review Diff Gate -->
+  <rect
+    x="286"
+    y="398"
+    width="610"
+    height="58"
+    rx="10"
+    fill="var(--diag-control-fill)"
+    fill-opacity="0.34"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.7"
+  />
+  <rect x="298" y="408" width="22" height="18" rx="4" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-opacity="0.4" />
+  <text x="309" y="421" text-anchor="middle" font-size="10.5" font-weight="700" class="diag-mono" fill="var(--diag-control-stroke)">07</text>
+  <text x="328" y="422" font-size="13" font-weight="700" fill="var(--text-primary)">
+    人工审查 Diff 与验证证据交付（Human-in-the-Loop Merge Gate）
+  </text>
+  <text x="328" y="443" font-size="11" fill="var(--text-secondary)">
+    产出最小化 Clean Git Diff + 构建/单测/Lint 通过报告 → 开发者最终审查批准后合并主干
+  </text>
+
+  <!-- Footer Legend -->
+  <g transform="translate(26, 472)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="16" y="11" font-size="11" fill="var(--text-muted)">任务与验收交付</text>
+
+    <rect x="112" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="128" y="11" font-size="11" fill="var(--text-muted)">规范上下文/Worktree</text>
+
+    <rect x="252" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
+    <text x="268" y="11" font-size="11" fill="var(--text-muted)">探索/补丁/验证执行</text>
+
+    <rect
+      x="390"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-dasharray="3 2"
+      stroke-width="1.2"
+    />
+    <text x="406" y="11" font-size="11" fill="var(--text-muted)">隔离沙箱边界</text>
+
+    <rect x="492" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
+    <text x="508" y="11" font-size="11" fill="var(--text-muted)">失败回灌自修复循环</text>
+  </g>
+</svg>
+
+<style>
+  .coding-agent-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

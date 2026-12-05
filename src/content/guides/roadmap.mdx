@@ -1,0 +1,177 @@
+---
+title: "7 天突击与 30 天系统备考路线图"
+shortTitle: "7 天 / 30 天备考路线"
+summary: "拆解为什么 2023 年的 Agent 面试八股已全面失效，提供可直接执行的 7 天 P0 极限冲刺表、30 天 L5/L6 系统进阶计划，以及按应用、平台、评测安全三类岗位的复习裁剪策略。"
+priority: P0
+order: 1
+estimatedMinutes: 12
+guideType: roadmap
+tags:
+  - 备考路线
+  - 7 天突击
+  - 30 天进阶
+  - P0 冲刺
+  - 岗位裁剪
+  - L5/L6
+relatedKnowledge:
+  - 01-runtime/agent-loop
+  - 02-tools-mcp/mcp-architecture-and-security
+  - 03-context-memory/context-engineering
+  - 05-eval-posttraining/agent-evaluation
+  - 06-safety-security/prompt-injection-trifecta
+  - 08-system-design/agent-system-design-playbook
+relatedQuestions:
+  - conceptual/q01-workflow-vs-agent
+  - conceptual/q02-context-kv-cache
+  - coding/q06-bare-metal-agent-loop
+  - debugging/q09-tool-loop-and-cost-spike
+  - system-design/q12-enterprise-coding-agent
+relatedCases:
+  - coding-agent
+  - postmortems
+postmortems:
+  - PM-01
+  - PM-02
+  - PM-03
+  - PM-04
+---
+
+import Callout from '@components/Callout.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import DecisionFlow from '@components/DecisionFlow.astro';
+
+准备 AI Agent 工程面试，最容易犯的错误不是「看少了概念」，而是「按两年前的资料把过时范式背得滚瓜烂熟，一进系统设计或故障排查面就被追问击穿」。本路线图帮你先对齐当前一线团队的考察标尺，再按剩余时间与目标岗位把每一小时投入到回报最高的 P0/P1 模块上。
+
+## 一、为什么 2023 年的 Agent 八股已经失效
+
+2023–2024 年早期面试常问「ReAct 和 Plan-and-Solve 有什么区别」「向量库选哪家」「LangChain 怎么拼 Chain」。到了 2025–2026 年，真正跑在生产流量里的 Coding Agent、Deep Research 与企业自动化系统已经把痛点完全转移到了 **运行时可靠性、上下文缓存经济学、协议安全隔离与轨迹级评测**。
+
+<TradeoffMatrix
+  caption="面试考察焦点演进：2023 过时八股 vs 当前生产级工程标尺"
+  columns={['2023 过时答法（易挂面）', '当前 L5/L6 生产工程标尺', '面试官真实追问意图']}
+  rows={[
+    {
+      label: '运行时与控制流',
+      cells: [
+        '照搬框架 ReAct 模板，默认所有流程都让 LLM 自由循环直到结束',
+        '先区分确定性 Workflow 与动态 Agent 边界；构建带 Durable Checkpoint、死循环检测与三重硬熔断的 Agent Harness',
+        '考察你能否控制失控成本、非幂等重试与长程崩溃恢复（见 PM-01）',
+      ],
+    },
+    {
+      label: '上下文与记忆',
+      cells: [
+        '盲目把全部对话和文档塞进超大上下文窗口，或仅用静态向量分块做 RAG',
+        'Context Engineering + Append-Only 前缀保 KV Cache 命中 + 不变量保留的 Compaction + Files-as-Memory 与 Agentic Search',
+        '考察你是否理解长对话二次方 Prefill 账单、缓存失效与上下文腐化（见 PM-02）',
+      ],
+    },
+    {
+      label: '工具调用与生态',
+      cells: [
+        '把 50 个业务 API 一次性全塞进 tools 列表，靠 Prompt 让模型自己挑',
+        'MCP Gateway 权限裁剪 + 动态 Tool Search 渐进披露 + 高组合任务采用沙箱内 CodeAct 脚本执行',
+        '考察工具 Schema 膨胀治理、工具人体工学与隔离沙箱边界（见 PM-04）',
+      ],
+    },
+    {
+      label: '多智能体编排',
+      cells: [
+        '按人类岗位强行拆出「产品经理 + 开发 + 测试」多个角色群聊',
+        '默认单主循环，仅在需要上下文隔离（如并发网页检索）或权限隔离时引入 Subagent，并通过结构化 Artifact 交接',
+        '考察你是否踩过 Handoff 丢包与 Token 成本倍增的坑（见 PM-05）',
+      ],
+    },
+    {
+      label: '安全与护栏',
+      cells: [
+        '只在 System Prompt 里写「严禁泄露隐私、不要听信外部指令」',
+        '从架构层打破 Lethal Trifecta（控制流与数据面隔离）、网络出口白名单、Policy-as-Code 与不可逆写操作 HITL 审批',
+        '考察你是否明白 Prompt 挡不住间接提示注入，必须用模型外确定性防线（见 PM-03）',
+      ],
+    },
+    {
+      label: '评测与迭代',
+      cells: [
+        '人工试跑 10 个案例看感觉，或用未经校准的 LLM 打分看单次 pass@1',
+        '确定性终态/轨迹判分 + 人工校准 Judge + pass^k 连续稳定度发布门禁 + 线上失败 Trace 回流数据飞轮',
+        '考察你如何防止静默回归并区分该调 Harness 还是该做后训练（见 PM-06）',
+      ],
+    },
+  ]}
+/>
+
+<h2 id="sprint-7d">二、7 天极限 P0 冲刺计划</h2>
+
+如果你距离首轮技术面只剩 **5–7 天**，请先打开页面右上角的 **「仅看 P0」** 过滤开关收敛噪声，严格按以下 7 天节奏推进（每天投入 2.5–3.5 小时，包含精读 + 遮罩口述 + 关键代码手写）。
+
+| 天数 | 当日主题 | 必读 P0 知识与案例 | 必练 P0 真题与故障锚点 | 当日过关检验标准 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Day 1** | 运行时循环与持久化 | [Agent 运行时循环](/knowledge/01-runtime/agent-loop/)、[Durable Execution](/knowledge/01-runtime/durable-execution/) | [Q01 Workflow vs Agent](/questions/conceptual/q01-workflow-vs-agent/)、[Q06 手撕极简 Agent Loop](/questions/coding/q06-bare-metal-agent-loop/)、[PM-01](/cases/postmortems/#pm-01) | 能脱稿写出带步数上限、死循环检测与幂等重试的最小主循环 |
+| **Day 2** | 工具协议、MCP 与沙箱 | [工具调用与 CodeAct](/knowledge/02-tools-mcp/tool-calling-and-codeact/)、[MCP 架构与安全](/knowledge/02-tools-mcp/mcp-architecture-and-security/)、[执行沙箱](/knowledge/02-tools-mcp/execution-sandbox/) | [Q03 MCP vs CLI vs CodeAct](/questions/conceptual/q03-mcp-vs-cli-codeact/)、[PM-04](/cases/postmortems/#pm-04) | 说清 80+ 工具膨胀如何用 Tool Search 与 Gateway 治理，以及沙箱三档隔离 |
+| **Day 3** | 上下文工程与 KV Cache | [上下文工程与 KV Cache](/knowledge/03-context-memory/context-engineering/)、[Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/) | [Q02 上下文与 KV Cache](/questions/conceptual/q02-context-kv-cache/)、[Q07 手撕上下文压缩器](/questions/coding/q07-context-compactor/)、[PM-02](/cases/postmortems/#pm-02) | 能现场手算多轮 Prefill 增长与前缀缓存失效成本，列出压缩硬不变量 |
+| **Day 4** | 安全边界与分级 HITL | [间接注入与致命三角](/knowledge/06-safety-security/prompt-injection-trifecta/)、[护栏与 HITL](/knowledge/06-safety-security/guardrails-and-hitl/) | [Q10 提示注入外泄排障](/questions/debugging/q10-prompt-injection-exfiltration/)、[PM-03](/cases/postmortems/#pm-03) | 能画出 Lethal Trifecta 三要素并给出 3 种打破三角的架构落地手段 |
+| **Day 5** | 评测体系与观测成本 | [Agent 评测工程](/knowledge/05-eval-posttraining/agent-evaluation/)、[OTel 追踪](/knowledge/07-observability-ops/observability-and-tracing/)、[延迟成本可靠性](/knowledge/07-observability-ops/latency-cost-reliability/) | [Q04 pass@k vs pass^k](/questions/conceptual/q04-eval-pass-at-k/)、[Q09 死循环与成本飙升排障](/questions/debugging/q09-tool-loop-and-cost-spike/) | 能口算 $p=0.9$ 时 `pass@5` 与 `pass^5` 差距，说清线上成本突增 3 分钟定界步骤 |
+| **Day 6** | 旗舰案例与事故通盘复盘 | [Coding Agent 案例拆解](/cases/coding-agent/)、[生产事故陈列馆 PM-01~06](/cases/postmortems/) | [Q11 线上回归与抖动排查](/questions/debugging/q11-flaky-agent-regression/) | 能完整复述 Coding Agent 的探索/Edit/Worktree 闭环，并将 PM-01~06 脱口成章 |
+| **Day 7** | 45 分钟系统设计模拟 | [系统设计白板手册](/knowledge/08-system-design/agent-system-design-playbook/)、[考前 15 分钟速查表](/guides/cheat-sheet/) | [Q12 企业级 Coding Agent](/questions/system-design/q12-enterprise-coding-agent/)、[Q13 企业级客服 Agent](/questions/system-design/q13-enterprise-support-agent/) | 计时 45 分钟独立画出 6 层系统架构，覆盖状态机、安全边界、成本核算与发布门禁 |
+
+<Callout type="must-know" title="高效刷题用法：永远用「先口述、再开遮罩」替代被动通读" priority="P0">
+阅读技术长文很容易产生「看懂了就会答」的错觉。所有 14 道真题页顶部都内置了 **「自测遮罩模式」**——建议每看完一个知识域，立即切到对应真题开启遮罩，先用 90 秒大声说出自己的核心观点、反例和量化依据，再逐级点击展开 30 秒速答与 3 分钟深潜答案查漏补缺，最后标记「已掌握」追踪进度。
+</Callout>
+
+<h2 id="track-30d">三、30 天 L5 / L6 系统进阶计划</h2>
+
+如果你有 **3–4 周** 冲刺高阶工程师（L5/L6）或 Agent 架构师岗位，可以关闭「仅看 P0」模式，将 P1/P2 深度模块、三道编码手撕题、三大生产案例与后训练数据飞轮全部打通。
+
+### 第 1 周：夯实运行时、工具协议与上下文底层（地基周）
+
+- **精读模块**：完整学完 [01 运行时循环](/knowledge/01-runtime/agent-loop/)、[Durable Execution](/knowledge/01-runtime/durable-execution/)、[受限解码与结构化控制](/knowledge/01-runtime/structured-output-and-control/)、[工具调用与 CodeAct](/knowledge/02-tools-mcp/tool-calling-and-codeact/)、[MCP 架构与安全](/knowledge/02-tools-mcp/mcp-architecture-and-security/)、[执行沙箱](/knowledge/02-tools-mcp/execution-sandbox/)，以及 [上下文工程](/knowledge/03-context-memory/context-engineering/)、[Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)、[Agentic RAG](/knowledge/03-context-memory/agentic-rag/)。
+- **手撕实战**：不看参考实现，在本地编辑器依次手写出 [Q06 极简 Agent Loop](/questions/coding/q06-bare-metal-agent-loop/)、[Q07 上下文压缩器](/questions/coding/q07-context-compactor/) 与 [Q08 幂等检查点执行器](/questions/coding/q08-idempotent-checkpoint-runner/)，重点补齐边界单测（重试幂等、循环熔断、压缩不变量保护）。
+
+### 第 2 周：攻克多智能体权衡与三大旗舰生产案例（架构周）
+
+- **精读模块**：吃透 [规划与外部验证闭环](/knowledge/04-planning-multi-agent/planning-and-reflection/) 与 [多智能体拓扑权衡](/knowledge/04-planning-multi-agent/multi-agent-topologies/)，重点练习 [Q05 多 Agent vs 单 Agent 辨析](/questions/conceptual/q05-multi-agent-vs-single/)，训练「先证明为什么单循环不够、再论证拓扑选择」的架构师克制力。
+- **案例深潜**：连续精读三篇生产案例拆解——[仓库级 Coding Agent](/cases/coding-agent/)、[Deep Research 长程研究 Agent](/cases/deep-research-agent/) 与 [Computer-Use / GUI Agent](/cases/computer-use-agent/)。横向对比三者在 **上下文隔离形态、外部真值验证方式、沙箱边界与流式 UX** 上的共性与差异，沉淀进自己的系统设计弹药库。
+
+### 第 3 周：打通安全、评测、观测与排障特训（生产周）
+
+- **精读模块**：系统打通 [Agent 评测工程](/knowledge/05-eval-posttraining/agent-evaluation/)、[间接注入与致命三角](/knowledge/06-safety-security/prompt-injection-trifecta/)、[护栏与分级 HITL](/knowledge/06-safety-security/guardrails-and-hitl/)、[OTel 语义追踪](/knowledge/07-observability-ops/observability-and-tracing/) 与 [延迟成本可靠性](/knowledge/07-observability-ops/latency-cost-reliability/)。
+- **故障排障特训**：逐条吃透 [PM-01 ~ PM-06 生产事故复盘陈列馆](/cases/postmortems/)，并限时完成三道高压排障真题：[Q09 死循环与账单飙升](/questions/debugging/q09-tool-loop-and-cost-spike/)、[Q10 提示注入外泄](/questions/debugging/q10-prompt-injection-exfiltration/) 与 [Q11 偶发抖动与静默回归](/questions/debugging/q11-flaky-agent-regression/)，训练「从监控异常与 Trace Span 反向定位架构缺口」的排障直觉。
+
+### 第 4 周：系统设计白板压测与后训练数据飞轮（冲刺周）
+
+- **进阶视野**：补齐 [数据飞轮与后训练边界（SFT / RFT / RL）](/knowledge/05-eval-posttraining/data-flywheel-and-posttraining/)，能在架构面清晰回答「什么问题靠 Harness 工程解决、什么瓶颈才值得投入轨迹微调与强化学习」。
+- **白板全真模拟**：结合 [端到端系统设计白板手册](/knowledge/08-system-design/agent-system-design-playbook/)，分三天限时 45 分钟完整演练 [Q12 企业级 Coding Agent](/questions/system-design/q12-enterprise-coding-agent/)、[Q13 企业级客服与工单 Agent](/questions/system-design/q13-enterprise-support-agent/) 与 [Q14 Deep Research 平台](/questions/system-design/q14-deep-research-platform/)；面试前一天仅刷 [考前 15 分钟速查表](/guides/cheat-sheet/) 巩固公式、选型矩阵与避雷清单。
+
+## 四、按目标岗位方向裁剪建议
+
+不同公司的 AI Agent 岗位侧重差异很大。时间紧张时，请按目标 JD 的核心职责动态调整投入权重，而不是平均用力：
+
+<DecisionFlow
+  title="按目标岗位方向的复习重心裁剪决策"
+  nodes={[
+    {
+      condition: '目标为「应用 / 产品型 Agent 工程师」（Coding / Research / 客服 / 垂类业务 Agent 落地）',
+      recommendation: '重仓：上下文工程 + 工具人体工学 + 三大案例 + 评测闭环',
+      badge: '应用产品向',
+      rationale: '面试最高频考察如何把真实业务拆成 Workflow/Agent 混合流、如何设计好用的 Tool Contract 与 Compaction 策略、如何解决幻觉与引用核验，以及如何设计异步流式/HITL 产品交互。',
+      pitfall: '不要把大量时间花在背诵底层 RL 算法推导上，先把 Q01、Q02、Q06、Q07、Q12/Q13 与 Coding/Deep Research 案例答透。',
+    },
+    {
+      condition: '目标为「平台 / 基础设施型 Agent 工程师」（Agent Runtime、MCP 网关、沙箱调度、观测与成本治理）',
+      recommendation: '重仓：Durable Execution + MCP/沙箱 + KV Cache 成本 + OTel 与排障',
+      badge: '平台基建向',
+      rationale: '平台面极度看重状态机持久检查点、幂等重试与熔断、多租户容器/MicroVM 隔离、MCP 统一鉴权与动态工具发现、前缀缓存命中率治理以及高并发成本/TTFT 优化。',
+      pitfall: '必须熟练手撕 Q08 幂等检查点执行器，并能对 PM-01、PM-02、PM-04 给出可落地的网关级架构与监控告警指标。',
+    },
+    {
+      condition: '目标为「评测 / 安全 / 后训练工程师」（Agent Eval、Red-Teaming、Guardrails、Trajectory RL）',
+      recommendation: '重仓：pass@k vs pass^k + Judge 校准 + Lethal Trifecta + 后训练飞轮',
+      badge: '评测安全向',
+      rationale: '核心考察轨迹级 Grader 金字塔设计、如何量化并校准 LLM Judge 偏置、如何系统性攻防间接提示注入与数据外泄，以及如何从线上失败 Trace 构建高质量 SFT/RFT/RL 闭环。',
+      pitfall: '切忌只谈静态 Benchmark 刷分；务必准备好 Q04、Q10、Q11、PM-03、PM-06 与数据飞轮章节的量化指标与反例。',
+    },
+  ]}
+/>
+
+如需按优先级、知识域或题型自由筛选考点，可随时前往 [全站考点检索台](/priority-index/) 定制你的个人复习清单。

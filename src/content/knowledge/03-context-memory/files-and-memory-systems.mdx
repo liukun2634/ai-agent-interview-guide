@@ -1,0 +1,282 @@
+---
+title: "记忆分层与 Files-as-Memory 工作区模式"
+shortTitle: "记忆系统与 Files-as-Memory"
+summary: "打破向量库等于 Agent 记忆的误区：理清四层认知记忆与运行时 Checkpoint 的职责边界，深入 Files-as-Memory 工作区范式及长期记忆写入、冲突覆写、TTL 衰减与多租户隔离。"
+priority: "P0"
+order: 8
+estimatedMinutes: 14
+tags:
+  - 记忆系统
+  - Files-as-Memory
+  - 长期记忆
+  - 冲突治理
+  - 多租户隔离
+domain: "03-context-memory"
+mentalHurdle: "把对话历史全塞进向量数据库既解决不了精确状态追踪，又会因陈旧事实无法覆写而污染推理；记忆必须按访问模式分层，且与运行时 Checkpoint 严格解耦。"
+hasCode: true
+hasMath: false
+diagramId: "memory-workspace"
+relatedKnowledge:
+  - 01-runtime/durable-execution
+  - 03-context-memory/context-engineering
+  - 03-context-memory/agentic-rag
+  - 06-safety-security/prompt-injection-trifecta
+relatedQuestions:
+  - conceptual/q02-context-kv-cache
+  - coding/q08-idempotent-checkpoint-runner
+  - system-design/q12-enterprise-coding-agent
+  - system-design/q13-enterprise-support-agent
+relatedCases:
+  - coding-agent
+  - deep-research-agent
+postmortems:
+  - PM-02
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import MemoryWorkspaceSvg from '@diagrams/MemoryWorkspaceSvg.astro';
+import Callout from '@components/Callout.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+## 打破“向量库 = Agent 记忆”的工程迷思
+
+很多早期 Agent 原型把“记忆系统”简单等同于“把所有历史对话切块写进向量数据库，每轮拿用户问题查 Top-5 塞回 Prompt”。这套做法在 Demo 里能演示“它记得我上周说过喜欢 Python”，但一旦进入真实生产场景就会迅速暴露三类致命短板：
+
+1. **语义相似不等于最新状态**：用户上个月说“生产集群跑在 `us-east-1`”，本周迁移后改成 `eu-west-1`。两条文本对查询“生产集群在哪个区域”具有几乎相同的向量余弦相似度；只做追加不治理冲突的向量库会把新旧两条事实一并召回，直接把模型推入自相矛盾的境地。
+2. **固定切片破坏精确操作状态**：长程任务里的进度清单、待排查文件列表、已验证的编译约束一旦经过固定窗口切片和向量化，就失去了全局结构和确定性读取能力——你需要的是“完整读出当前计划书”，而不是“按概率模糊召回计划书的某两句话”。
+3. **黑盒嵌入不可审计、难人工纠偏**：当 Agent 反复犯同一个习惯性错误时，工程师很难看清向量空间里哪条陈旧切片在作祟，更难以像改配置文件那样直接 diff、回滚或加版本控制。
+
+成熟的 Agent 记忆设计不是选一个万能数据库，而是像计算机存储层次（寄存器 / 内存 / 本地磁盘 / 持久化数据库）一样，按**时效性、可变性、访问模式与审计需求**进行分层治理。
+
+<DiagramFrame
+  id="memory-workspace"
+  title="记忆分层与 Files-as-Memory 工作区架构"
+  caption="三层记忆协作：Tier 1 Working Context 承载热态推理窗口；Tier 2 Workspace Files 通过 AGENTS.md、plan.md 与 scratchpad/ 提供确定性、可审计的工作区记忆；Tier 3 Long-Term Stores 负责跨会话的情景、语义与程序性知识沉淀，并由底部的冲突覆写与 TTL 衰减清理机制持续治理。"
+  wide
+>
+  <MemoryWorkspaceSvg />
+</DiagramFrame>
+
+## 四层认知记忆分类与运行时 Checkpoint 的边界
+
+从认知与数据访问特征出发，Agent 记忆通常拆分为四类，分别对应不同的读写语义与存储介质：
+
+- **工作记忆（Working Memory / Working Context）**：即当前正在推理的 LLM 上下文窗口。特点是**高频访问、极低延迟、容量受注意力限制**，治理核心是前缀稳定、大输出落盘与安全压缩（详见 [上下文工程与 KV Cache](/knowledge/03-context-memory/context-engineering/)）。
+- **情景记忆（Episodic Memory）**：带时间戳与上下文结果的历史经历日志，例如“上次排查订单服务超时是因为连接池泄漏，重启无效、调大空闲回收后恢复”。特点是**以追加为主、强调时间线与成败结果**，常用于相似故障检索和经验复用。
+- **语义记忆（Semantic Memory）**：提炼后的结构化实体属性、用户偏好与领域事实，例如“该仓库包管理器为 `pnpm`”“该企业客户禁止将数据导出到外部域名”。特点是**事实会随时间演化，必须支持冲突覆写与版本失效**。
+- **程序性记忆（Procedural Memory）**：经过验证的操作规范、SOP、构建测试命令、代码风格约定与可复用技能模板（如仓库根目录的 `AGENTS.md` 或技能文件）。特点是**高置信度、变更低频、往往需要人工审阅或严格门禁把关**。
+
+<Callout type="must-know" title="严格区分：认知记忆 ≠ 运行时持久化 Checkpoint" priority="P0">
+  面试中极容易混淆的两个概念是 **Agent 记忆（Memory）** 与 **Durable Execution 的执行快照（Checkpoint）**（详见 [持久化执行与断点恢复](/knowledge/01-runtime/durable-execution/)）：
+  - **Checkpoint 面向系统可靠性**：由运行时引擎按确定性步骤自动持久化（包含 `thread_id`、`step_index`、工具幂等键、精确消息序列），目标是进程崩溃或人工审批挂起后**精确续跑、不重放已产生副作用的工具**，模型本身不应随意编辑它。
+  - **Memory 面向知识连续性**：承载目标、事实、教训与规范，允许被 Agent 或异步提炼器**语义读取、合并、覆写与清理**，服务于跨压缩边界乃至跨会话的推理质量。
+
+  两者绝不能混存在同一张表里：改写一条语义事实不应破坏崩溃恢复轨迹，而原始崩溃恢复日志也不该直接当成长期语义记忆灌进未来的 Prompt。
+</Callout>
+
+## Files-as-Memory 工作区范式
+
+在 Coding Agent（见 [Coding Agent 实战案例](/cases/coding-agent/)）、Deep Research Agent（见 [深度研究 Agent 案例](/cases/deep-research-agent/)）以及各类长达数十轮的复杂任务中，最被验证有效的一层往往不是向量库，而是处于热上下文与跨会话数据库之间的 **Tier 2 工作区文件层（Files-as-Memory）**。
+
+这一范式把文件系统本身当成 Agent 的外置结构化工作板，典型包含三类职责分明的文件：
+
+| 工作区文件 | 记忆属性 | 写入模式 | 解决的核心工程问题 |
+| :--- | :--- | :--- | :--- |
+| `AGENTS.md` / 规则目录 | 程序性记忆 | 人类维护 / 审阅后更新 | 确定性注入仓库约定、目录边界、构建测试命令与安全禁令，零检索误差 |
+| `plan.md` / 任务清单 | 活跃任务状态 | Agent 原地覆写状态勾选 | 跨上下文压缩抗失忆；每完成一个里程碑即时更新 `[x]`、当前阻塞项与验证结果 |
+| `scratchpad/` 临时目录 | 外部化工作草稿 | 落盘追加 + 任务后 GC | 承接大工具输出指针（如长日志、SQL 导出、网页全文）与阶段性草稿，保护主窗口 |
+
+为什么在编码与长程规划任务里，**确定性工作区文件常常胜过黑盒向量召回**？核心原因有四点：
+
+1. **零召回漂移的确定性访问**：Agent 需要检查剩余任务时直接读取 `plan.md`，需要查精确符号时直接用 `grep` / 行号读取，不依赖 embedding 空间里的概率排序。
+2. **原生支持原地状态覆写**：把计划项从 `[ ]` 改成 `[x]` 或更新架构决策结论，直接覆盖最新状态即可，天然规避了向量库里新旧切片同时被召回的冲突问题。
+3. **人类可读、Git 可追踪、随时可干预**：人类工程师可以直接打开 `plan.md` 删掉一条错误子任务，或者通过 Git Diff 审查 Agent 沉淀到仓库里的每条规则变更，大幅提升系统可控性。
+4. **极简基础设施依赖**：无需维护向量索引同步延迟和重算管道，且天然与沙箱文件系统隔离契合。
+
+当然，Files-as-Memory 也有清晰的能力边界：**一旦进入多用户跨会话客服、百万级非结构化企业工单或模糊跨文档联想场景，单一工作区目录就不再足够**，必须与 Tier 3 长期记忆存储（结构化事实表 + 混合检索引擎）配合使用。
+
+## 长期记忆工程的四道硬骨头
+
+当系统需要跨会话记住用户偏好、历史故障或领域事实时，真正的难点不在“接一个向量库”，而在以下四套生命周期治理机制：
+
+### 1. 写入路径与提炼触发器（Write Path & Provenance）
+
+不能在每一轮对话里都把全部消息同步抽成长期记忆——既拖慢主链路延迟，又会把大量临时探讨、反问和未验证猜测写入库里造成“记忆噪音”。生产上通常采用双轨写入：
+
+- **显式热路径工具写**：当用户明确发出长期指令（“以后所有报告默认用中文并附带数据源时间”）或需要刷新工作板时，Agent 调用受限记忆工具直接落盘。
+- **异步后台提炼（Async Consolidation）**：会话结束后，由后台异步任务基于完整轨迹抽取候选事实与情景教训，附带来源会话 ID（`source_session_id`）、置信度与数据可信等级（`provenance`）。
+- **防记忆投毒门禁**：严格区分**用户直接确认的指令**与**工具从外部网页/邮件/工单读取的不可信文本**。来自外部不可信数据源的内容绝不能自动写入程序性记忆（`procedural`）或高权限偏好，防止攻击者植入跨会话持久化提示注入（详见 [致命三角与间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
+
+### 2. 事实冲突治理：覆写标记而非盲目追加
+
+写入一条新的语义事实前，必须先按 `entity_key` 或近邻检索查出同一主题下的既有活跃记录，执行**和解判定（Reconciliation）**，决策结果只有四种：`ADD`（新增）、`UPDATE / SUPERSEDE`（更新覆写）、`INVALIDATE`（废弃失效）或 `NOOP`（已存在无需重复写入）。
+
+工程最佳实践是**逻辑覆写 + 保留审计链**：新记录置为 `status: 'active'`，旧记录更新为 `status: 'superseded'` 并记录 `superseded_by` 与 `valid_to` 时间戳。默认在线检索严格过滤 `status = 'active'`，既保证模型永远只看到唯一最新事实，又保留了事后排障的可追溯性。
+
+### 3. 时间衰减与垃圾回收（TTL Decay & GC）
+
+不同记忆的半衰期截然不同：安全规范与用户长期偏好属于常青记忆（无 TTL），而“今天 staging 环境证书过期需要加 `--insecure` 临时绕过”这类操作备忘录如果三个月后还被召回，就会制造线上安全隐患。
+
+- **按类型设定 TTL 与访问衰减**：为工作区 `scratchpad/` 设置任务级/会话级硬 TTL 定时回收；为情景记忆在召回排序中引入时间衰减因子（如按最近访问时间与有效命中次数加权），长期未被引用且低置信度的条目定期归档清理。
+- **显式标注事实时间戳**：将长期记忆注入上下文时附带 `updated_at`，提示模型“若当前用户表述与历史记忆冲突，永远以当前会话指令为准”。
+
+### 4. 严格多租户命名空间隔离（Multi-Tenant Isolation）
+
+企业级 Agent 一旦发生跨租户记忆串话，就是最高级别的数据泄露事故。**绝对不能让 LLM 自己把 `tenant_id` 或 `user_id` 当成工具参数传入记忆检索接口**——提示注入或模型幻觉随时可能构造出另一个租户的 ID。
+
+正确的做法是由服务端认证网关在运行时上下文中**强绑定不可变的身份四元组 `(org_id, workspace_id, user_id, scope)`**，并将隔离谓词下推至数据库行级安全策略（RLS）或物理命名空间层执行。
+
+下面是一段演示安全写入、来源校验与冲突覆写和解的核心 TypeScript 结构：
+
+```ts
+export type MemoryTier = 'episodic' | 'semantic' | 'procedural';
+export type TrustProvenance = 'user_explicit' | 'verified_tool' | 'untrusted_external';
+
+/** 必须由服务端鉴权层注入，严禁暴露给 LLM 作为可自由填写的工具参数 */
+export interface TenantScope {
+  readonly orgId: string;
+  readonly workspaceId: string;
+  readonly userId: string;
+}
+
+export interface MemoryRecord {
+  id: string;
+  scope: TenantScope;
+  tier: MemoryTier;
+  factKey: string; // 例如 "repo.package_manager" 或 "user.timezone"
+  content: string;
+  provenance: TrustProvenance;
+  status: 'active' | 'superseded' | 'expired';
+  supersededBy?: string;
+  updatedAt: number;
+  expiresAt?: number;
+}
+
+export interface MemoryStore {
+  findActiveByKey(scope: TenantScope, factKey: string): Promise<MemoryRecord | null>;
+  upsert(record: MemoryRecord): Promise<void>;
+}
+
+/**
+ * 带来源安全门禁与版本覆写的语义记忆写入
+ */
+export async function writeSemanticFact(
+  store: MemoryStore,
+  scope: TenantScope,
+  candidate: {
+    factKey: string;
+    content: string;
+    tier: MemoryTier;
+    provenance: TrustProvenance;
+    ttlMs?: number;
+  },
+  now = Date.now()
+): Promise<{ action: 'REJECTED' | 'NOOP' | 'ADDED' | 'SUPERSEDED'; recordId?: string }> {
+  // 1. 防止外部不可信网页/工单内容篡改高权限程序性或语义规则
+  if (candidate.provenance === 'untrusted_external' && candidate.tier !== 'episodic') {
+    return { action: 'REJECTED' };
+  }
+
+  // 2. 在严格租户命名空间内查询当前活跃事实
+  const existing = await store.findActiveByKey(scope, candidate.factKey);
+  if (existing && existing.content.trim() === candidate.content.trim()) {
+    return { action: 'NOOP', recordId: existing.id };
+  }
+
+  const nextId = `mem_${now}_${Math.random().toString(36).slice(2, 8)}`;
+  const nextRecord: MemoryRecord = {
+    id: nextId,
+    scope,
+    tier: candidate.tier,
+    factKey: candidate.factKey,
+    content: candidate.content.trim(),
+    provenance: candidate.provenance,
+    status: 'active',
+    updatedAt: now,
+    expiresAt: candidate.ttlMs ? now + candidate.ttlMs : undefined,
+  };
+
+  // 3. 若存在旧事实，标记为 superseded 保留审计链，避免新旧事实并存污染检索
+  if (existing) {
+    await store.upsert({
+      ...existing,
+      status: 'superseded',
+      supersededBy: nextId,
+    });
+    await store.upsert(nextRecord);
+    return { action: 'SUPERSEDED', recordId: nextId };
+  }
+
+  await store.upsert(nextRecord);
+  return { action: 'ADDED', recordId: nextId };
+}
+```
+
+## 记忆存储架构工程权衡
+
+<TradeoffMatrix
+  caption="不同 Agent 记忆实现方案对比"
+  columns={['状态更新与精确性', '跨会话扩展能力', '可审计与运维成本', '最佳适用场景']}
+  rows={[
+    {
+      label: '纯工作上下文（In-Context Only）',
+      cells: [
+        '高（单会话短任务内完整可见）',
+        '无（会话结束即清零）',
+        '零额外存储成本',
+        '单次短链路问答、轻量工具调用',
+      ],
+    },
+    {
+      label: 'Files-as-Memory 工作区文件',
+      badge: '长任务/编程首选',
+      cells: [
+        '极高（支持确定性读取与原地覆写）',
+        '中（以仓库/项目工作区为粒度持久）',
+        '极佳（纯文本 + Git Diff 直观审阅，运维极轻）',
+        'Coding Agent、深度调研、多阶段工程执行',
+      ],
+    },
+    {
+      label: '结构化 KV / 关系型事实表',
+      cells: [
+        '极高（主键约束天然支持事务覆写与多租户 RLS）',
+        '高（支撑百万级用户画像与偏好）',
+        '低（成熟数据库体系，易备份与审计）',
+        '强一致用户偏好、权限配置、确定性实体属性',
+      ],
+    },
+    {
+      label: '混合长期记忆库（BM25 + 向量 + 版本治理）',
+      badge: '跨会话多用户',
+      cells: [
+        '中高（必须配合冲突和解与 active 过滤，否则退化）',
+        '极高（擅长跨会话非结构化经验联想召回）',
+        '高（需维护提炼流水线、索引同步与 TTL 清理）',
+        '企业客服历史、跨项目运维故障库、个人助理',
+      ],
+    },
+    {
+      label: '时态知识图谱（Temporal KG）',
+      cells: [
+        '高（显式建模实体关系与有效时间区间）',
+        '高（擅长多跳实体关系演进查询）',
+        '极高（本体抽取误差与图谱维护门槛高）',
+        '金融风控、复杂企业实体关联追踪等重关系域',
+      ],
+    },
+  ]}
+/>
+
+<Callout type="pitfall" title="常见反模式：每轮动态改写 System Prompt 中的记忆段" priority="P0">
+  千万不要在每轮对话里实时执行向量检索，然后把召回结果动态插入 System Prompt 的中部或头部——这不仅会直接击穿前缀 KV Cache（参考 [PM-02](/cases/postmortems/#pm-02)），还会让模型把陈旧记忆误当成高优先级系统规则。稳定用户画像应在**会话初始化时一次性冻结写入前缀**；会话中途按需召回的动态记忆则应作为普通 **Tool Result** 追加在对话尾部，并明确标注来源与更新时间。
+</Callout>
+
+<PriorityBlock level="P1" label="记忆读取的延迟控制与降级策略">
+  在线主链路对 TTFT 极度敏感，因此长期记忆读取必须与主推理做好解耦：
+
+  1. **启动预热（Session Bootstrap）**：在会话建立时并行拉取当前租户的常青语义偏好与 `AGENTS.md` 规则文件，避免首轮额外串联多次工具往返。
+  2. **按需拉取替代盲目全量预注入**：除了精简的核心偏好摘要（通常控制在 500–1,000 Tokens 以内），其余情景日志与历史项目笔记统一封装为 `search_memory` / `read_file` 工具（详见 [Agentic RAG 与动态检索](/knowledge/03-context-memory/agentic-rag/)），由 Agent 根据当前问题按需查询。
+  3. **超时软降级**：跨会话记忆库出现抖动或查询超过预设预算（如 200 ms）时，应记录告警并平滑降级为仅靠当前工作上下文运行，绝不让辅助记忆组件把核心任务链路拖挂。
+</PriorityBlock>

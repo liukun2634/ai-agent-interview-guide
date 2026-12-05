@@ -1,0 +1,131 @@
+---
+import BaseLayout from '@layouts/BaseLayout.astro';
+import PriorityBadge from '@components/PriorityBadge.astro';
+import {
+  DOMAIN_MAP,
+  POSTMORTEMS,
+  getAllContent,
+  getPostmortemGalleryHref,
+  type PostmortemId,
+} from '@lib/navigation';
+import { entryHref } from '@lib/paths';
+
+const bundle = await getAllContent();
+const casebooks = bundle.cases.filter((c) => c.data.caseType === 'casebook');
+const galleries = bundle.cases.filter((c) => c.data.caseType === 'postmortem-gallery');
+const pmList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => ({
+  ...POSTMORTEMS[id],
+  href: getPostmortemGalleryHref(bundle, id),
+}));
+---
+
+<BaseLayout
+  title="生产案例与故障复盘库"
+  description="端到端 AI Agent 生产级架构拆解案例与 PM-01 至 PM-06 典型线上事故根因复盘。"
+>
+  <div class="mx-auto max-w-[1160px] px-4 sm:px-6 py-8 sm:py-10 space-y-10">
+    <header>
+      <div class="text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
+        Production Casebooks & Postmortem Gallery
+      </div>
+      <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight m-0 mb-2" style="color: var(--text-primary)">
+        生产级架构案例与线上故障复盘
+      </h1>
+      <p class="text-sm leading-relaxed m-0 max-w-2xl" style="color: var(--text-secondary)">
+        把零散知识点串成完整生产系统：结合 Trace 轨迹时间线、成本吞吐核算与真实故障解剖，为系统设计面试提供可经受深挖的落地素材。
+      </p>
+    </header>
+
+    <!-- Casebooks -->
+    <section>
+      <h2 class="text-lg font-bold m-0 mb-4" style="color: var(--text-primary)">
+        端到端生产案例拆解
+      </h2>
+
+      {casebooks.length > 0 ? (
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4" data-p0-dim-non-p0>
+          {casebooks.map((entry) => (
+            <a
+              href={entryHref('cases', entry.id)}
+              class="surface-card p-5 block transition-colors hover:border-[var(--accent-border)]"
+              data-priority={entry.data.priority}
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div class="flex items-center gap-2">
+                  <span class="progress-dot" data-progress-dot={`cases/${entry.id}`}></span>
+                  <PriorityBadge level={entry.data.priority} compact />
+                  <span class="text-xs px-2 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
+                    架构拆解
+                  </span>
+                </div>
+                <span class="font-mono text-xs" style="color: var(--text-muted)">
+                  {entry.data.estimatedMinutes} min
+                </span>
+              </div>
+              <h3 class="text-base font-bold m-0 mb-1.5" style="color: var(--text-primary)">
+                {entry.data.title}
+              </h3>
+              <p class="text-xs sm:text-sm leading-relaxed m-0 mb-3" style="color: var(--text-secondary)">
+                {entry.data.summary}
+              </p>
+              {entry.data.domains.length > 0 && (
+                <div class="flex flex-wrap gap-1.5">
+                  {entry.data.domains.map((d) => (
+                    <span class="text-[11px] px-2 py-0.5 rounded border" style="border-color: var(--border-subtle); color: var(--text-muted)">
+                      {DOMAIN_MAP[d]?.shortLabel ?? d}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </a>
+          ))}
+        </div>
+      ) : (
+        <div class="surface-subtle p-6 text-sm" style="color: var(--text-muted)">
+          生产级架构案例正在装配中。
+        </div>
+      )}
+    </section>
+
+    <!-- Postmortem Gallery -->
+    <section>
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <h2 class="text-lg font-bold m-0" style="color: var(--text-primary)">
+          典型线上事故复盘索引（PM-01 ~ PM-06）
+        </h2>
+        {galleries[0] && (
+          <a
+            href={entryHref('cases', galleries[0].id)}
+            class="text-xs font-semibold"
+            style="color: var(--accent)"
+          >
+            打开完整故障复盘长文 →
+          </a>
+        )}
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        {pmList.map((pm) => (
+          <a
+            id={pm.anchor}
+            href={pm.href}
+            class="surface-card p-4 block transition-colors hover:border-[var(--fail-border)] scroll-mt-[84px]"
+          >
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-xs font-bold px-2 py-0.5 rounded" style="background-color: var(--fail-bg); color: var(--fail-fg)">
+                {pm.id}
+              </span>
+              <PriorityBadge level={pm.severity} compact />
+            </div>
+            <h3 class="text-sm font-bold m-0 mb-1" style="color: var(--text-primary)">
+              {pm.title}
+            </h3>
+            <p class="text-xs m-0" style="color: var(--text-muted)">
+              {pm.category}
+            </p>
+          </a>
+        ))}
+      </div>
+    </section>
+  </div>
+</BaseLayout>

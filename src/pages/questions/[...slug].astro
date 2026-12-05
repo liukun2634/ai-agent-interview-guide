@@ -1,0 +1,67 @@
+---
+import { render, type CollectionEntry } from 'astro:content';
+import DocLayout from '@layouts/DocLayout.astro';
+import {
+  DOMAIN_MAP,
+  QUESTION_TYPE_MAP,
+  buildSidebarGroups,
+  getAllContent,
+  getPrevNext,
+  resolveRelatedItems,
+} from '@lib/navigation';
+import { withBase } from '@lib/paths';
+
+export async function getStaticPaths() {
+  const bundle = await getAllContent();
+  return bundle.questions.map((entry) => ({
+    params: { slug: entry.id },
+    props: { entry },
+  }));
+}
+
+interface Props {
+  entry: CollectionEntry<'questions'>;
+}
+
+const { entry } = Astro.props;
+const bundle = await getAllContent();
+const { Content, headings } = await render(entry);
+const sidebarGroups = buildSidebarGroups(bundle);
+const relatedItems = resolveRelatedItems(entry.data, bundle);
+const { prev, next } = getPrevNext('questions', bundle.questions, entry.id);
+
+const qtMeta = QUESTION_TYPE_MAP[entry.data.questionType];
+const domainMeta = DOMAIN_MAP[entry.data.domain];
+
+const breadcrumbs = [
+  { label: '首页', href: withBase('/') },
+  { label: '实战真题', href: withBase('/questions/') },
+  {
+    label: qtMeta?.shortLabel ?? entry.data.questionType,
+    href: withBase(`/questions/#type-${entry.data.questionType}`),
+  },
+  { label: entry.data.shortTitle ?? entry.data.title },
+];
+---
+
+<DocLayout
+  title={entry.data.title}
+  description={entry.data.summary}
+  collection="questions"
+  entryId={entry.id}
+  priority={entry.data.priority}
+  estimatedMinutes={entry.data.estimatedMinutes}
+  tags={entry.data.tags}
+  breadcrumbs={breadcrumbs}
+  headings={headings}
+  sidebarGroups={sidebarGroups}
+  relatedItems={relatedItems}
+  prev={prev}
+  next={next}
+  showRecallToggle={true}
+  metaPill={`${qtMeta?.shortLabel ?? entry.data.questionType} · ${domainMeta?.shortLabel ?? entry.data.domain}`}
+  targetLevels={entry.data.targetLevels}
+  interviewerSignal={entry.data.interviewerSignal}
+>
+  <Content />
+</DocLayout>

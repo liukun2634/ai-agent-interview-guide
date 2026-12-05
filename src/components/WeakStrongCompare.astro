@@ -1,0 +1,94 @@
+---
+interface Props {
+  why?: string;
+}
+
+const { why } = Astro.props;
+---
+
+<section class="weak-strong my-6" aria-label="平庸答法与高分答法对照">
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+    <div class="ws-card ws-card--weak rounded-xl border overflow-hidden">
+      <div class="ws-head ws-head--weak">
+        <span aria-hidden="true">×</span>
+        <span>常见平庸答法</span>
+      </div>
+      <div class="ws-body">
+        <slot name="weak" />
+      </div>
+    </div>
+
+    <div class="ws-card ws-card--strong rounded-xl border overflow-hidden">
+      <div class="ws-head ws-head--strong">
+        <span aria-hidden="true">✓</span>
+        <span>高分架构师答法</span>
+      </div>
+      <div class="ws-body" data-recall-target>
+        <div class="ws-inner">
+          <slot name="strong" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {why && (
+    <div class="ws-why mt-2.5 rounded-lg border px-4 py-2.5 text-xs sm:text-sm leading-relaxed">
+      <strong style="color: var(--text-primary)">面试官区分点：</strong>
+      <span style="color: var(--text-secondary)">{why}</span>
+    </div>
+  )}
+</section>
+
+<style>
+  .ws-card--weak {
+    background-color: var(--bg-surface);
+    border-color: var(--fail-border);
+  }
+
+  .ws-card--strong {
+    background-color: var(--bg-surface);
+    border-color: var(--pass-border);
+  }
+
+  .ws-head {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.55rem 0.95rem;
+    font-size: 0.82rem;
+    font-weight: 700;
+    border-bottom: 1px solid transparent;
+  }
+
+  .ws-head--weak {
+    background-color: var(--fail-bg);
+    border-bottom-color: var(--fail-border);
+    color: var(--fail-fg);
+  }
+
+  .ws-head--strong {
+    background-color: var(--pass-bg);
+    border-bottom-color: var(--pass-border);
+    color: var(--pass-fg);
+  }
+
+  .ws-body {
+    padding: 0.95rem 1.05rem;
+    font-size: 0.92rem;
+  }
+
+  .ws-body :global(> :first-child),
+  .ws-inner :global(> :first-child) {
+    margin-top: 0;
+  }
+
+  .ws-body :global(> :last-child),
+  .ws-inner :global(> :last-child) {
+    margin-bottom: 0;
+  }
+
+  .ws-why {
+    background-color: var(--bg-subtle);
+    border-color: var(--border-subtle);
+  }
+</style>

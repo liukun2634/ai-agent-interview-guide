@@ -1,0 +1,335 @@
+---
+title: "上下文工程：预算分配、KV Cache 命中与退化治理"
+shortTitle: "上下文工程与 KV Cache"
+summary: "把上下文窗口视为注意力稀缺的工作内存：推导多轮工具调用的 KV Cache 前缀经济学、排查五类静默缓存失效反模式，并落地 Append-Only 布局、大输出落盘与安全压缩。"
+priority: "P0"
+order: 7
+estimatedMinutes: 16
+tags:
+  - 上下文工程
+  - KV Cache
+  - Prompt Caching
+  - Context Rot
+  - Compaction
+domain: "03-context-memory"
+mentalHurdle: "模型标称百万 Token 上下文并不等于可以免费塞满：注意力稀释带来的 Context Rot 与头部一字节扰动引发的 KV Cache 全量重算，会同时击穿效果、延迟与预算。"
+hasCode: true
+hasMath: true
+diagramId: "context-kv-cache"
+relatedKnowledge:
+  - 01-runtime/agent-loop
+  - 02-tools-mcp/tool-calling-and-codeact
+  - 03-context-memory/files-and-memory-systems
+  - 07-observability-ops/latency-cost-reliability
+relatedQuestions:
+  - conceptual/q02-context-kv-cache
+  - coding/q07-context-compactor
+  - debugging/q09-tool-loop-and-cost-spike
+relatedCases:
+  - coding-agent
+  - deep-research-agent
+  - postmortems
+postmortems:
+  - PM-02
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import ContextKvCacheSvg from '@diagrams/ContextKvCacheSvg.astro';
+import Callout from '@components/Callout.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+## 把上下文窗口视为注意力稀缺的工作内存
+
+工程实践中一个最容易踩的坑，是把 LLM 的上下文窗口当成“容量越大越省事的硬盘”。哪怕模型 API 标称支持 200K 甚至 1M Token，生产级 Agent 依然必须把上下文当成**容量有限、注意力昂贵、读多写少的工作内存**（RAM）来调度，而不是把原始日志、网页全文和历史工具输出无脑堆进去。
+
+真正限制长程 Agent 表现的，往往不是触发 API `context_length_exceeded` 报错的**物理硬上限（Hard Token Ceiling）**，而是远早于物理上限出现的**上下文腐化（Context Rot）**——即随着无关 Token 累积，模型对关键约束的召回、指令遵循与跨步推理质量出现非线性滑坡。常见机制有三类：
+
+- **中段失焦（Lost-in-the-Middle）**：Transformer 注意力在长序列中天然偏向首部系统指令与尾部近期对话；埋在中段的历史报错码、已验证的前提或用户补充约束极易被忽略。
+- **干扰项稀释（Distractor Dilution）**：大量冗长的工具返回（例如未截断的 HTML、数万行构建日志或重复试错轨迹）与当前目标在语义上部分重合，会持续分散注意力权重，导致模型在后续步骤中选错工具参数或重复旧错误。
+- **过时假设污染（Stale Assumption Contamination）**：早期探索阶段产生的错误猜测如果长期滞留在上下文里，会形成确认偏差，使模型在下一次决策时顺着旧思路继续“圆谎”。
+
+因此，上下文工程（Context Engineering）的核心职责，是在 Agent 循环的每一轮（见 [Agent 运行时循环](/knowledge/01-runtime/agent-loop/)）里**精准决定“哪一部分信息以什么结构留在窗口里、哪一部分落盘为指针、何时按安全边界批量压缩”**，同时兼顾推理准确率、首字延迟（TTFT）和 Token 成本。
+
+<DiagramFrame
+  id="context-kv-cache"
+  title="上下文内存布局与 KV Cache 前缀稳定性"
+  caption="上半部分展示生产推荐的前缀锁定 + 尾部追加（Append-Only）布局：静态前缀与历史对话落在 KV Cache 高命中区，大工具输出先落盘再以短指针入窗，触及 75%–80% 压缩阈值线后执行批量安全压缩并始终预留推理与输出空间；下半部分对比头部动态扰动导致的 100% KV Cache Miss。"
+  wide
+>
+  <ContextKvCacheSvg />
+</DiagramFrame>
+
+## Prefix KV Cache 经济学：为什么多轮 Agent 是平方级账单
+
+单轮问答的输入只计算一次 Prefill；但多轮工具调用 Agent 是**无状态 HTTP API 之上的有状态循环**——每一轮执行完工具，宿主运行时都需要把“系统提示词 + 工具定义 + 截至目前的所有历史消息 + 最新工具返回”重新拼成一次完整请求发给模型。
+
+设静态前缀（System Prompt 与工具 Schema）长度为 $S$ 个 Token，每轮工具交互平均净增 $\Delta$ 个 Token（包含模型思考、工具调用参数与工具返回），整个任务持续 $N$ 轮模型调用。
+
+如果不利用推理引擎的前缀 KV Cache（Prompt Caching）复用，第 $t$ 轮（$t = 0, 1, \dots, N - 1$）需要全量 Prefill 的输入长度为 $S + t \cdot \Delta$，整次任务的累计输入计算量呈**平方级增长**：
+
+$$
+\begin{aligned}
+T_{\text{no-cache}}(N) &= \sum_{t=0}^{N-1} \left(S + t \cdot \Delta\right) \\
+&= N \cdot S + \frac{N(N - 1)}{2} \cdot \Delta = \Theta(N^2 \Delta)
+\end{aligned}
+$$
+
+当上下文严格满足**前缀字节级不变**（Append-Only）时，模型服务端可直接命中前缀的 Key-Value 张量缓存，每轮仅需对末尾新增的 $\Delta$ 个 Token 执行全新 Prefill 计算。此时全新计算量从平方级降为线性级 $T_{\text{fresh}}(N)$；假设缓存读取单价相对未命中输入存在折扣系数 $\alpha$（主流厂商通常满足 $\alpha \in [0.1, 0.25]$，具体计费策略随厂商演进），整次任务的等效计费输入量 $C_{\text{cached}}(N)$ 为：
+
+$$
+\begin{aligned}
+T_{\text{fresh}}(N) &= S + (N - 1)\Delta = \Theta(N \Delta) \\
+C_{\text{cached}}(N) &= S + (N - 1)\Delta + \alpha \left[ (N - 1)S + \frac{(N - 1)(N - 2)}{2}\Delta \right]
+\end{aligned}
+$$
+
+代入一组 Coding Agent 的典型线上参数观察差异：取 $S = 12{,}000$、$\Delta = 3{,}000$、$N = 20$、$\alpha = 0.1$：
+
+- **无缓存命中**：累计 Prefill 达 $20 \times 12{,}000 + 190 \times 3{,}000 = 810{,}000$ Tokens，且第 20 轮单次需重算 $69{,}000$ Tokens，TTFT 随轮次线性恶化。
+- **高前缀命中**：全新 Prefill 仅 $12{,}000 + 19 \times 3{,}000 = 69{,}000$ Tokens，缓存读取 $741{,}000$ Tokens，等效计费输入为 $69{,}000 + 0.1 \times 741{,}000 = 143{,}100$ Tokens——**输入账单直降 82.3%（成本相差 5.6 倍以上）**，且每轮 Prefill 计算复杂度稳定在 $O(\Delta)$，TTFT 不会随长对话雪崩。
+
+<Callout type="must-know" title="KV Cache 的两个隐性前提：严格前缀匹配与存活 TTL" priority="P0">
+  前缀缓存本质上是基于 Token 序列前缀哈希的 Radix Tree 查找：**只要从索引 0 开始的任意一个前置 Token 发生变化，其后所有位置的 KV 状态都会全部失效重算**。此外，缓存驻留在显存或高速层中具有有限 TTL（通常在 5 分钟至 1 小时量级）；一旦 HITL 人工审批阻塞超过 TTL，恢复执行的首轮必然发生一次冷启动 Cache Miss，需要在成本模型中予以计入（详见 [延迟、成本与可靠性建模](/knowledge/07-observability-ops/latency-cost-reliability/)）。
+</Callout>
+
+## 五类静默 KV Cache 失效反模式
+
+线上最危险的成本事故往往不是报错，而是 **Cache Hit Ratio 静默跌至 0%**——系统功能完全正常，但账单和 P95 延迟一夜之间暴涨数倍（参考事故复盘 [PM-02：KV Cache 前缀静默失效与账单暴涨](/cases/postmortems/#pm-02)）。排查时重点审查以下五类反模式：
+
+1. **在 System Prompt 中注入动态变量**
+   例如把精确到秒的 `current_time=2026-12-04T14:32:07Z`、动态步数计数器 `step=4/20`、当前剩余配额或随轮次更新的任务状态表直接拼在 System Prompt 头部。每一轮请求的首部 Token 都在变动，直接击穿整段前缀缓存。
+   **修正方式**：System Prompt 只放会话内不可变的规则与角色约束；时间戳、剩余预算、动态环境状态统一以附加块形式放在**最新一条 User 消息或 Tool Result 尾部**；日期粒度只需到天时，可固定在会话初始化快照中。
+
+2. **非确定性工具定义排序或中途动态增删工具**
+   从无序 Map（如 Go `map`、未排序对象键）或动态拉取的 MCP Registry 直接序列化 `tools` 数组，或者为了在某阶段禁用高危工具而把该工具从 `tools` 数组中临时移除，都会改写前缀中的工具 Schema Token 序列。
+   **修正方式**：启动会话时对工具名称及 JSON Schema 字段按字典序规范化序列化并冻结；需要按阶段控制工具可用性时，保持前缀定义不变，通过**运行时状态掩码、策略拦截或渐进披露元工具**来限制执行（详见 [工具调用与 CodeAct](/knowledge/02-tools-mcp/tool-calling-and-codeact/)）。
+
+3. **原地修改历史消息（In-Place Mutation）**
+   某些中间件会在第 8 轮回头去修改第 3 轮的 `tool_result`（例如补做脱敏、替换旧输出为“已省略”或重写历史摘要）。这会从第 3 轮的改动位置起切断前缀匹配，使第 3 轮到第 7 轮已建立的 KV Cache 全部作废。
+   **修正方式**：大输出截断、脱敏和落盘必须在消息**首次追加进历史之前**完成；一旦写入历史数组，在触发下一次正式 Compaction 之前严禁就地改写。
+
+4. **逐轮滑动窗口头部淘汰（Per-Turn Head Eviction）**
+   一旦对话超过上限，就在**每一轮**都踢掉最早的 1 组历史消息来腾出空间。这听起来很直观，但在 KV Cache 语义下是灾难性的：每踢掉头部一条消息，后面所有历史消息的前缀偏移量全部变化，导致**连续每一轮历史部分的缓存命中率均为 0%**。
+   **修正方式**：改用**滞回阈值批量压缩（Hysteresis Batch Compaction）**——例如窗口占用达到 75%–80% 时，一次性将前半段压缩到 35%–45%，随后在新的稳定前缀上继续 Append-Only，连续享受十几轮高命中缓存，直到再次触及阈值线。
+
+5. **同一会话主循环中途频繁切换模型或模板参数**
+   KV Cache 与特定模型权重、Tokenizer 及聊天模板强绑定。如果主循环第 1–4 轮用重推理模型，第 5 轮把同一份历史切给轻量模型再切回主模型，轻则浪费一次全量冷预热，重则反复把热缓存挤出 TTL。
+   **修正方式**：主对话线程尽量保持单一主模型以吃满前缀复用；需要异构模型降本或并行扫描时，把子任务剥离为独立上下文的 Subagent（见 [多智能体拓扑与隔离](/knowledge/04-planning-multi-agent/multi-agent-topologies/)）。
+
+<Callout type="pitfall" title="为什么逐轮滑窗往往比暂时不裁剪更烧钱？" priority="P0">
+  假设窗口上限 100K，逐轮滑窗每轮保留 80K 历史但每轮头部都在移动，相当于每轮全价支付 80K 未命中输入；而 Append-Only 跑到 80K 再一次性压缩回 30K，虽然单轮窗口同样可达 80K，但压缩前的十几轮几乎全部走 0.1–0.25 倍折扣缓存价。**节省 5% 的 Token 长度却牺牲 85% 的缓存命中率，是上下文管理里最典型的负优化。**
+</Callout>
+
+## 预算分配与两阶段上下文治理
+
+生产级 Agent 通常按四块划分上下文预算，并设置显式水位线：
+
+- **静态前缀区（10%–20%）**：System Prompt、核心规则与冻结排序的 Tools Schema。
+- **活跃历史区（50%–60%）**：严格 Append-Only 的对话轮次与已治理的工具交互。
+- **工作指针区（占比极小，数千 Token 以内）**：落盘文件索引、最新 `plan.md` 摘要或按需读入的局部片段。
+- **预留推理空间（20%–25%）**：强制保留给下一轮的 CoT / Thinking Token、模型输出以及单次工具返回的安全余量；一旦已用 Token 越过 **75%–80% Compaction 阈值线**，立即在进入下一轮前执行安全压缩。
+
+围绕这条水位线，工程上采用**两阶段协同治理**：
+
+### 阶段一：入窗前大输出落盘（Observation Masking / Offloading）
+
+工具返回（如 `pytest` 完整日志、大表 SQL 结果、整份源码文件或网页抓取内容）是上下文膨胀的头号元凶。正确做法不是等它把窗口撑爆再去压缩，而是在**追加进消息数组之前**设立字节/Token 门限（例如超过 4 KB 或 1,500 Tokens）：
+
+1. 将完整原始输出写入工作区 `scratchpad/` 目录下的唯一文件（见 [记忆系统与 Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)）。
+2. 在返回给模型的 `tool_result` 中，只保留**头部与尾部关键预览 + 总行数/字节数 + 确定性文件指针**（如 `ref://scratch/pytest-step09.log`），并提示模型可通过 `grep` 或行号分页按需查阅细节。
+
+这样一份 50 KB 的原始日志落盘后只占约 40–120 Tokens，既消除了噪声稀释，又没有破坏 Append-Only 的前缀稳定性。
+
+### 阶段二：阈值触发的安全压缩（Safe Threshold Compaction）
+
+当多轮交互的自然累积最终触及 75%–80% 水位线时，再触发批量压缩。一份能够在生产环境长期稳定运行的 Compactor 必须死守四条硬不变量：
+
+1. **严禁拆散 `tool_use` 与 `tool_result` 原子对**：许多模型 API 会严格校验每条 assistant 的 `tool_use` ID 在紧随其后的消息中拥有对应的 `tool_result`。如果压缩切片恰好把 `tool_use` 留在摘要前、把 `tool_result` 留在尾部（或反之），轻则立刻触发 `400 Bad Request` 中断任务，重则导致模型状态错乱。切分点必须对齐到**完整的交互原子组边界**。
+2. **保护尾部近期窗口（Protected Recent Tail）**：永远保留最近 $K$ 个完整交互组（常见为最近 2–4 轮工具调用，或按预算保留最近 15%–20% 的原始消息）不参与压缩，防止正在进行的单步调试失去精确上下文。
+3. **精确标识符逐字保留（Exact Identifier Preservation）**：普通自然语言摘要会顺手把报错细节“概括”掉，比如把 `src/auth/jwt.ts:142 ERR_TOKEN_SKEW` 写成“修复了一个鉴权时间问题”。安全压缩必须要求输出**结构化状态快照**，强制逐字保留文件路径、Git SHA、错误码、端口/环境变量名、已完成清单与用户硬性禁止约束。
+4. **原始轨迹外部归档**：压缩前先将完整原始消息段归档到工作区或持久化存储，确保必要时可回查，也便于离线回放评测。
+
+下面给出核心边界切分与入窗前落盘的最小生产骨架（TypeScript）：
+
+```ts
+export interface ToolCallBlock {
+  type: 'tool_use';
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+export interface ToolResultBlock {
+  type: 'tool_result';
+  toolUseId: string;
+  content: string;
+  isError?: boolean;
+}
+
+export interface TextBlock {
+  type: 'text';
+  text: string;
+}
+
+export type ContentBlock = TextBlock | ToolCallBlock | ToolResultBlock;
+
+export interface Message {
+  role: 'user' | 'assistant';
+  content: ContentBlock[];
+  estimatedTokens: number;
+}
+
+export interface CompactionSnapshot {
+  goalAndHardConstraints: string[];
+  verifiedDecisions: string[];
+  exactIdentifiers: string[]; // 文件路径、错误码、函数名、Commit SHA 等逐字保留
+  pendingSteps: string[];
+  archivedTranscriptRef: string;
+}
+
+/**
+ * 阶段一：大工具输出在追加进 messages 之前落盘，避免污染窗口并保持前缀不可变
+ * 同时按行数与字符数双重截断，防止单行 100KB 压缩 JSON 被头尾各拷一份反而膨胀翻倍
+ */
+export async function offloadLargeObservation(
+  rawOutput: string,
+  artifactName: string,
+  writeScratchFile: (name: string, body: string) => Promise<string>,
+  maxInlineChars = 4000
+): Promise<string> {
+  if (rawOutput.length <= maxInlineChars) {
+    return rawOutput;
+  }
+
+  const refPath = await writeScratchFile(artifactName, rawOutput);
+  const lines = rawOutput.split(/\r?\n/);
+  const maxSliceChars = Math.max(400, Math.floor(maxInlineChars / 3));
+
+  const headLines = lines.slice(0, Math.min(15, Math.ceil(lines.length / 2)));
+  const head = headLines.join('\n').slice(0, maxSliceChars);
+  const remainingStart = headLines.length;
+  const tailLines = lines.slice(Math.max(remainingStart, lines.length - 15));
+  const tail =
+    tailLines.length > 0
+      ? tailLines.join('\n').slice(-maxSliceChars)
+      : rawOutput.slice(-maxSliceChars);
+
+  return [
+    `[OBSERVATION_OFFLOADED] 原始输出共 ${rawOutput.length} 字符 / ${lines.length} 行，已完整写入 ${refPath}`,
+    '--- HEAD (截取片段) ---',
+    head,
+    '--- TAIL (尾部片段) ---',
+    tail,
+    `提示：如需排查中间细节，请使用 grep 或按行号范围读取 ${refPath}。`,
+  ].join('\n');
+}
+
+/**
+ * 阶段二：寻找安全的压缩切分索引，保证：
+ * 1) 保留尾部至少 protectedTailTokens 的近期上下文；
+ * 2) 绝不把 assistant(tool_use) 与随后的 user(tool_result) 拆在切分线两侧。
+ */
+export function findSafeCompactionSplitIndex(
+  messages: Message[],
+  protectedTailTokens: number
+): number {
+  // 第一步：将消息聚合成不可分割的原子组
+  const groups: number[][] = [];
+  let i = 0;
+  while (i < messages.length) {
+    const msg = messages[i];
+    const hasToolUse =
+      msg.role === 'assistant' &&
+      msg.content.some((b) => b.type === 'tool_use');
+
+    if (hasToolUse && i + 1 < messages.length) {
+      const next = messages[i + 1];
+      const hasToolResult =
+        next.role === 'user' &&
+        next.content.some((b) => b.type === 'tool_result');
+      if (hasToolResult) {
+        groups.push([i, i + 1]);
+        i += 2;
+        continue;
+      }
+    }
+    groups.push([i]);
+    i += 1;
+  }
+
+  // 第二步：从尾部反向累计受保护 Token，至少保留最后 1 个原子组
+  let keptTokens = 0;
+  let splitGroupIdx = groups.length - 1;
+  for (let g = groups.length - 1; g >= 1; g--) {
+    const groupTokens = groups[g].reduce(
+      (acc, idx) => acc + messages[idx].estimatedTokens,
+      0
+    );
+    keptTokens += groupTokens;
+    splitGroupIdx = g;
+    if (keptTokens >= protectedTailTokens) {
+      break;
+    }
+  }
+
+  // 返回安全切分的消息下标：messages[0..splitIdx-1] 被压缩，messages[splitIdx..] 原样保留
+  return groups[splitGroupIdx]?.[0] ?? 0;
+}
+```
+
+压缩完成后，用一条携带 `CompactionSnapshot` 的结构化用户侧上下文块替换 `messages[0 .. splitIdx - 1]`，并紧接 `messages[splitIdx ..]` 继续 Append-Only 执行。注意两条协议细节：第一，若目标模型 API 严格要求 `user`/`assistant` 角色严格交替且 `messages[splitIdx]` 本身也是 `user` 消息，应把 `CompactionSnapshot` 合并为该 `user` 消息的首个内容块，而不是拼接两条连续 `user`；第二，压缩前后必须对 `tool_use.id` 与 `tool_result.toolUseId` 做一次完整性断言，确保新历史里不存在任何孤立引用。
+
+## 上下文治理策略工程权衡
+
+<TradeoffMatrix
+  caption="主流上下文控制策略对比"
+  columns={['KV Cache 命中率', '关键信息保真度', '延迟与工程复杂度', '适用边界']}
+  rows={[
+    {
+      label: '逐轮滑动窗口（Sliding Window）',
+      cells: [
+        '极低（满窗后几乎每轮头部漂移，历史命中率趋近 0%）',
+        '差（早期用户约束与关键发现会被机械踢出）',
+        '实现极简，但线上 TTFT 与账单反常偏高',
+        '仅适合极短无状态闲聊，不适合多步工具 Agent',
+      ],
+    },
+    {
+      label: '朴素自由摘要（Naive Summary）',
+      cells: [
+        '中等（若按固定频率频繁重摘要仍会频繁失活）',
+        '中低（自由文本易丢失精确路径、报错码与否定约束，多轮递归摘要会信息塌缩）',
+        '需额外一次摘要 LLM 调用，延迟抖动明显',
+        '适合开放式长对话闲聊，不适合高精度代码/排障任务',
+      ],
+    },
+    {
+      label: '大输出落盘 + 阈值安全压缩',
+      badge: '生产推荐',
+      cells: [
+        '高（双阶段配合滞回阈值，大部分轮次保持严格 Append-Only）',
+        '高（原始日志可通过文件指针回查，结构化快照硬保留标识符与工具配对完整性）',
+        '中等（需工作区落盘能力、原子边界切分与结构化压缩模板）',
+        'Coding Agent、复杂运维排障与长程任务主循环的默认基线',
+      ],
+    },
+    {
+      label: '子智能体上下文隔离（Subagent Offload）',
+      cells: [
+        '主循环极高（探索噪声不进主窗，但子循环需各自冷启动前缀）',
+        '中高（取决于主从契约设计；自然语言汇报过粗会引入传话失真）',
+        '较高（引入编排协调税、并发管理与链路追踪复杂度）',
+        '大规模并行只读探索、深度调研或跨仓库检索场景',
+      ],
+    },
+  ]}
+/>
+
+<PriorityBlock level="P2" label="多断点 Cache Control、规范化序列化与线上可观测指标">
+  在需要把 KV Cache 命中率从 60% 推向 85% 以上的高吞吐系统里，还有三个容易被忽略的底层细节：
+
+  1. **显式缓存断点（Cache Breakpoints）分层摆放**：在支持显式标记缓存断点的推理平台上，通常设置 2–3 个层级断点——第一处放在 `System Prompt + Stable Tools` 末尾（跨所有会话共享命中），第二处放在最近一次 Compaction 快照末尾，第三处随当前会话尾部滚动前进（复用上一轮完整对话前缀）。
+  2. **跨语言 JSON 键序规范化**：动态拼装工具 Schema 或结构化参数时，不同运行时序列化出的 JSON 键顺序、缩进空格差异都会导致 Tokenizer 切分出不同 Token ID。对进入前缀的结构化定义统一执行 canonical JSON 序列化，并在 CI 中加一条前缀字节快照回归测试。
+  3. **把 Cache Hit Ratio 纳入核心 OTel 观测指标**：在每次 LLM Span 中持续上报 `cache_read_input_tokens / (input_tokens + cache_read_input_tokens + cache_creation_input_tokens)`（见 [可观测性与追踪体系](/knowledge/07-observability-ops/observability-and-tracing/)）。多步工具 Agent 正常运行区间通常应稳定在 70%–90%；一旦新版本发布后该指标骤降超过 15 个百分点，基本可以立即锁定某处代码破坏了前缀稳定性。
+</PriorityBlock>

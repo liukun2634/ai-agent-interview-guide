@@ -1,0 +1,158 @@
+---
+import type { DomainSummary } from '@lib/navigation';
+import HomepageLifecycleSvg from '@diagrams/HomepageLifecycleSvg.astro';
+import PriorityBadge from './PriorityBadge.astro';
+
+interface Props {
+  domains: DomainSummary[];
+}
+
+const { domains } = Astro.props;
+
+const svgDomains = domains.map((d) => ({
+  id: d.id,
+  num: d.num,
+  label: d.label,
+  shortLabel: d.shortLabel,
+  priority: d.priority,
+  href: d.href,
+  tagline: d.tagline,
+  count: d.totalCount + d.questionCount,
+  p0Count: d.p0Count,
+}));
+
+const firstDomain = domains[0];
+---
+
+<section class="homepage-map surface-card p-4 sm:p-6" data-homepage-map data-active-mode="all">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight" style="color: var(--text-primary)">
+        AI Agent 工程生命周期全景图
+      </h2>
+      <p class="text-xs sm:text-sm mt-0.5" style="color: var(--text-muted)">
+        8 大核心知识域按“执行闭环 + 生产保障”组织，切换视角快速定位复习重点
+      </p>
+    </div>
+
+    <div class="map-mode-group inline-flex rounded-lg border p-1" role="group" aria-label="视图模式切换">
+      <button type="button" class="map-mode-btn is-active" data-map-mode="all" aria-pressed="true">
+        全景
+      </button>
+      <button type="button" class="map-mode-btn" data-map-mode="p0" aria-pressed="false">
+        P0 突击
+      </button>
+      <button type="button" class="map-mode-btn" data-map-mode="deep" aria-pressed="false">
+        L5-L6 深潜
+      </button>
+    </div>
+  </div>
+
+  <!-- Desktop Interactive SVG Map (>= 768px) -->
+  <div class="hidden md:block">
+    <div class="overflow-hidden rounded-xl border" style="border-color: var(--border-subtle); background-color: var(--diag-canvas)">
+      <HomepageLifecycleSvg domains={svgDomains} />
+    </div>
+
+    <!-- Live Hover / Focus Preview Strip -->
+    {firstDomain && (
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3" style="background-color: var(--bg-subtle); border-color: var(--border-subtle)">
+        <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+          <span class="priority-badge priority-badge--compact priority-badge--p0" data-preview-badge>
+            ● P0 必考
+          </span>
+          <strong class="text-sm font-semibold" style="color: var(--text-primary)" data-preview-title>
+            {firstDomain.num} · {firstDomain.label}
+          </strong>
+          <span class="text-xs sm:text-sm" style="color: var(--text-secondary)" data-preview-tagline>
+            {firstDomain.tagline}
+          </span>
+        </div>
+        <div class="flex items-center gap-3 shrink-0">
+          <span class="text-xs font-mono" style="color: var(--text-muted)" data-preview-meta>
+            P0 核心 {firstDomain.p0Count} · 知识篇 {firstDomain.totalCount} · 关联真题 {firstDomain.questionCount}
+          </span>
+          <a
+            href={firstDomain.href}
+            class="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+            style="background-color: var(--accent); color: #ffffff"
+            data-preview-link
+          >
+            进入该域 →
+          </a>
+        </div>
+      </div>
+    )}
+  </div>
+
+  <!-- Mobile Interactive Vertical Stepper (< 768px) -->
+  <div class="md:hidden space-y-2.5" data-mobile-stepper>
+    {domains.map((d) => (
+      <a
+        href={d.href}
+        class="mobile-step-card block rounded-xl border p-3.5 transition-opacity"
+        data-domain={d.id}
+        data-priority={d.priority}
+      >
+        <div class="flex items-center justify-between gap-2 mb-1">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="step-num font-mono text-xs font-bold px-1.5 py-0.5 rounded">
+              {d.num}
+            </span>
+            <span class="text-sm font-bold truncate" style="color: var(--text-primary)">
+              {d.label}
+            </span>
+          </div>
+          <PriorityBadge level={d.priority} compact />
+        </div>
+        <p class="text-xs leading-relaxed mb-2" style="color: var(--text-secondary)">
+          {d.tagline}
+        </p>
+        <div class="flex items-center justify-between text-[11px]" style="color: var(--text-muted)">
+          <span>知识 {d.totalCount} 篇 · 真题 {d.questionCount} 道 · P0 {d.p0Count} 项</span>
+          <span class="font-semibold" style="color: var(--accent)">进入 →</span>
+        </div>
+      </a>
+    ))}
+  </div>
+
+  <script type="application/json" data-domains-json set:html={JSON.stringify(domains)} />
+</section>
+
+<style>
+  .map-mode-group {
+    background-color: var(--bg-subtle);
+    border-color: var(--border-subtle);
+  }
+  .map-mode-btn {
+    padding: 0.34rem 0.72rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    border-radius: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .map-mode-btn:hover {
+    color: var(--text-primary);
+  }
+  .map-mode-btn.is-active {
+    background-color: var(--bg-surface);
+    color: var(--accent);
+    box-shadow: var(--shadow-sm);
+  }
+  .mobile-step-card {
+    background-color: var(--bg-elevated);
+    border-color: var(--border-subtle);
+    text-decoration: none;
+  }
+  .mobile-step-card[data-dimmed='true'] {
+    opacity: 0.34;
+  }
+  .step-num {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+</style>

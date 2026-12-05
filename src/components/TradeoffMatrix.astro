@@ -1,0 +1,100 @@
+---
+export interface TradeoffRow {
+  label: string;
+  cells: string[];
+  badge?: string;
+}
+
+interface Props {
+  columns: string[];
+  rows: TradeoffRow[];
+  caption?: string;
+  snapshotNote?: string;
+}
+
+const { columns, rows, caption, snapshotNote } = Astro.props;
+---
+
+<figure class="tradeoff-matrix my-6 surface-card overflow-hidden">
+  {caption && (
+    <div class="border-b px-4 py-2.5 text-sm font-bold" style="border-color: var(--border-subtle); background-color: var(--bg-subtle); color: var(--text-primary)">
+      {caption}
+    </div>
+  )}
+
+  <div class="overflow-x-auto">
+    <table class="tm-table !m-0 !border-0 !rounded-none w-full">
+      <thead>
+        <tr>
+          <th class="min-w-[140px]">方案 / 维度</th>
+          {columns.map((col) => (
+            <th class="min-w-[130px]">{col}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr>
+            <td class="font-semibold" style="color: var(--text-primary)">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span>{row.label}</span>
+                {row.badge && (
+                  <span class="tm-badge">{row.badge}</span>
+                )}
+              </div>
+            </td>
+            {row.cells.map((cell) => (
+              <td>{cell}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+
+  {snapshotNote && (
+    <figcaption class="border-t px-4 py-2 text-[11px]" style="border-color: var(--border-subtle); color: var(--text-muted); background-color: var(--bg-page)">
+      {snapshotNote}
+    </figcaption>
+  )}
+</figure>
+
+<style>
+  .tm-table {
+    display: table !important;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+    line-height: 1.55;
+  }
+
+  .tm-table thead {
+    background-color: var(--bg-subtle);
+  }
+
+  .tm-table th,
+  .tm-table td {
+    padding: 0.68rem 0.9rem;
+    border-bottom: 1px solid var(--border-subtle);
+    vertical-align: top;
+    text-align: left;
+    color: var(--text-secondary);
+  }
+
+  .tm-table th {
+    color: var(--text-primary);
+    font-weight: 650;
+  }
+
+  .tm-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .tm-badge {
+    font-size: 0.68rem;
+    font-weight: 600;
+    padding: 0.12rem 0.42rem;
+    border-radius: 4px;
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+</style>

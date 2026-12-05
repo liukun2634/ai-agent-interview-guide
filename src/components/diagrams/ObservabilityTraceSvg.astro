@@ -1,0 +1,246 @@
+---
+// ObservabilityTraceSvg.astro — OpenTelemetry GenAI Trace Waterfall Span Tree
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 475"
+  class="diagram-svg w-full h-auto block otel-trace-svg"
+  role="img"
+  aria-labelledby="otel-trace-title otel-trace-desc"
+>
+  <title id="otel-trace-title">OpenTelemetry GenAI Trace 瀑布树视图</title>
+  <desc id="otel-trace-desc">
+    时间轴甘特风格的 OpenTelemetry GenAI 分布式追踪瀑布树：展示 Session、Turn 1 的 LLM Span（区分 Cached 与 Uncached Token 及 TTFT）、并行执行的 Tool Span A 与含失败重试的 Tool Span B、Guardrail Check 护栏检查、高缓存命中的 Turn 2 以及异步 Eval Score Tag。
+  </desc>
+
+  <defs>
+    <clipPath id="otel-trace-bar-llm1">
+      <rect x="339" y="176" width="177" height="22" rx="5" />
+    </clipPath>
+    <clipPath id="otel-trace-bar-llm2">
+      <rect x="695" y="336" width="127" height="22" rx="5" />
+    </clipPath>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="473"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    OpenTelemetry GenAI Trace 瀑布树（Waterfall Span View）
+  </text>
+  <rect x="614" y="14" width="280" height="24" rx="12" fill="var(--diag-obs-fill)" stroke="var(--diag-obs-stroke)" stroke-opacity="0.45" />
+  <text x="754" y="30" text-anchor="middle" font-size="11" font-weight="600" class="diag-mono" fill="var(--diag-obs-stroke)">
+    Total 2,420ms · Cost $0.014 · Cache 84%
+  </text>
+  <line x1="24" y1="46" x2="896" y2="46" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- Waterfall Table Frame -->
+  <rect
+    x="24"
+    y="56"
+    width="872"
+    height="368"
+    rx="10"
+    fill="var(--diag-node-fill)"
+    stroke="var(--border-subtle)"
+    stroke-width="1.2"
+  />
+
+  <!-- Table Header Strip -->
+  <rect x="25" y="57" width="870" height="30" rx="9" fill="var(--diag-canvas)" />
+  <line x1="24" y1="87" x2="896" y2="87" stroke="var(--border-subtle)" stroke-width="1" />
+  <line x1="308" y1="56" x2="308" y2="424" stroke="var(--border-subtle)" stroke-width="1.2" />
+
+  <text x="38" y="76" font-size="11.5" font-weight="700" fill="var(--text-secondary)">
+    Span 层级树（gen_ai.* 语义约定）
+  </text>
+
+  <!-- Timeline Axis Ticks (0ms=330, 500ms=438, 1000ms=546, 1500ms=654, 2000ms=762, 2500ms=870) -->
+  <g class="diag-mono" font-size="10.5" fill="var(--text-muted)">
+    <text x="330" y="76" text-anchor="middle">0ms</text>
+    <text x="438" y="76" text-anchor="middle">500ms</text>
+    <text x="546" y="76" text-anchor="middle">1000ms</text>
+    <text x="654" y="76" text-anchor="middle">1500ms</text>
+    <text x="762" y="76" text-anchor="middle">2000ms</text>
+    <text x="870" y="76" text-anchor="middle">2500ms</text>
+  </g>
+
+  <!-- Vertical Grid Lines -->
+  <g stroke="var(--border-subtle)" stroke-width="1" stroke-dasharray="3 3">
+    <line x1="330" y1="87" x2="330" y2="424" />
+    <line x1="438" y1="87" x2="438" y2="424" />
+    <line x1="546" y1="87" x2="546" y2="424" />
+    <line x1="654" y1="87" x2="654" y2="424" />
+    <line x1="762" y1="87" x2="762" y2="424" />
+    <line x1="870" y1="87" x2="870" y2="424" />
+  </g>
+
+  <!-- Horizontal Row Dividers (Row height = 40px, rows at y=87..407) -->
+  <g stroke="var(--border-subtle)" stroke-width="0.8" stroke-opacity="0.7">
+    <line x1="24" y1="127" x2="896" y2="127" />
+    <line x1="24" y1="167" x2="896" y2="167" />
+    <line x1="24" y1="207" x2="896" y2="207" />
+    <line x1="24" y1="247" x2="896" y2="247" />
+    <line x1="24" y1="287" x2="896" y2="287" />
+    <line x1="24" y1="327" x2="896" y2="327" />
+    <line x1="24" y1="367" x2="896" y2="367" />
+  </g>
+
+  <!-- Tree Connecting Guides (Left Column) -->
+  <g stroke="var(--border-subtle)" stroke-width="1.3" fill="none">
+    <!-- Session vertical spine -->
+    <path d="M 46 116 L 46 388 L 58 388" />
+    <line x1="46" y1="147" x2="58" y2="147" />
+    <line x1="46" y1="347" x2="58" y2="347" />
+    <!-- Turn 1 children spine -->
+    <path d="M 68 156 L 68 307 L 80 307" />
+    <line x1="68" y1="187" x2="80" y2="187" />
+    <line x1="68" y1="227" x2="80" y2="227" />
+    <line x1="68" y1="267" x2="80" y2="267" />
+  </g>
+
+  <!-- ==================== ROW 0: SESSION (0..2420ms -> x=330, w=523) ==================== -->
+  <circle cx="46" cy="107" r="4.5" fill="var(--diag-control-stroke)" />
+  <text x="58" y="111" font-size="12" font-weight="700" fill="var(--text-primary)">Session</text>
+  <text x="112" y="111" font-size="10.5" class="diag-mono" fill="var(--text-muted)">trace_id=9f3a</text>
+  <rect x="330" y="101" width="523" height="12" rx="4" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.3" />
+  <text x="859" y="111" font-size="10" class="diag-mono" fill="var(--text-muted)">2.42s</text>
+
+  <!-- ==================== ROW 1: TURN 1 (20..1680ms -> x=334, w=359) ==================== -->
+  <circle cx="68" cy="147" r="4" fill="var(--diag-control-stroke)" />
+  <text x="80" y="151" font-size="12" font-weight="700" fill="var(--text-primary)">Turn 1</text>
+  <text x="128" y="151" font-size="10.5" class="diag-mono" fill="var(--text-muted)">agent.turn #1</text>
+  <rect x="334" y="141" width="359" height="12" rx="4" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.2" />
+  <text x="701" y="151" font-size="10.5" class="diag-mono" fill="var(--text-secondary)">1,660ms</text>
+
+  <!-- ==================== ROW 2: LLM SPAN #1 (40..860ms -> x=339, w=177) ==================== -->
+  <circle cx="88" cy="187" r="4" fill="var(--diag-data-stroke)" />
+  <text x="100" y="191" font-size="12" font-weight="700" fill="var(--diag-data-stroke)">LLM Span #1</text>
+  <text x="186" y="191" font-size="10.5" class="diag-mono" fill="var(--text-muted)">TTFT 210ms</text>
+
+  <!-- Two-tone bar: Cached Prefill (w=45) + Uncached/Decode (w=132) -->
+  <g clip-path="url(#otel-trace-bar-llm1)">
+    <rect x="339" y="176" width="45" height="22" fill="var(--diag-control-fill)" />
+    <rect x="384" y="176" width="132" height="22" fill="var(--diag-data-fill)" />
+  </g>
+  <rect x="339" y="176" width="177" height="22" rx="5" fill="none" stroke="var(--diag-data-stroke)" stroke-width="1.5" />
+  <!-- TTFT vertical marker line -->
+  <line x1="384" y1="173" x2="384" y2="201" stroke="var(--diag-control-stroke)" stroke-width="1.8" />
+  <text x="524" y="191" font-size="10.5" class="diag-mono" fill="var(--text-secondary)">
+    820ms · Cached 6.2k / Uncached 1.1k
+  </text>
+
+  <!-- ==================== ROW 3: TOOL SPAN A (880..1240ms -> x=520, w=78, Parallel) ==================== -->
+  <circle cx="88" cy="227" r="4" fill="var(--diag-exec-stroke)" />
+  <text x="100" y="231" font-size="12" font-weight="700" fill="var(--text-primary)">Tool Span A</text>
+  <text x="180" y="231" font-size="10.5" class="diag-mono" fill="var(--text-muted)">search_docs</text>
+
+  <rect x="520" y="216" width="78" height="22" rx="5" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.5" />
+  <text x="559" y="231" text-anchor="middle" font-size="10" font-weight="700" class="diag-mono" fill="var(--diag-exec-stroke)">OK</text>
+  <text x="606" y="231" font-size="10.5" fill="var(--text-secondary)">
+    360ms（与 Tool B 并行扇出）
+  </text>
+
+  <!-- ==================== ROW 4: TOOL SPAN B WITH RETRY (880..1540ms) ==================== -->
+  <circle cx="88" cy="267" r="4" fill="var(--diag-threat-stroke)" />
+  <text x="100" y="271" font-size="12" font-weight="700" fill="var(--text-primary)">Tool Span B</text>
+  <text x="180" y="271" font-size="10.5" class="diag-mono" fill="var(--diag-threat-stroke)">query_db (Retry)</text>
+
+  <!-- Attempt 1 (429 Fail) -->
+  <rect x="520" y="256" width="65" height="22" rx="5" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-width="1.5" stroke-dasharray="4 2" />
+  <text x="552" y="271" text-anchor="middle" font-size="10" font-weight="700" class="diag-mono" fill="var(--diag-threat-stroke)">429 ✕</text>
+  <!-- Backoff connector -->
+  <line x1="585" y1="267" x2="598" y2="267" stroke="var(--diag-threat-stroke)" stroke-width="1.4" stroke-dasharray="2 2" />
+  <!-- Attempt 2 (OK) -->
+  <rect x="598" y="256" width="65" height="22" rx="5" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.5" />
+  <text x="630" y="271" text-anchor="middle" font-size="10" font-weight="700" class="diag-mono" fill="var(--diag-exec-stroke)">Retry ✓</text>
+  <text x="671" y="271" font-size="10.5" fill="var(--text-secondary)">
+    660ms（指数退避重试 ×1）
+  </text>
+
+  <!-- ==================== ROW 5: GUARDRAIL CHECK (1550..1670ms -> x=665, w=26) ==================== -->
+  <circle cx="88" cy="307" r="4" fill="var(--diag-guard-stroke)" />
+  <text x="100" y="311" font-size="12" font-weight="700" fill="var(--diag-guard-stroke)">Guardrail Check</text>
+  <text x="206" y="311" font-size="10.5" class="diag-mono" fill="var(--text-muted)">PII / Inj</text>
+
+  <rect x="665" y="296" width="28" height="22" rx="5" fill="var(--diag-guard-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.5" stroke-dasharray="3 2" />
+  <text x="701" y="311" font-size="10.5" fill="var(--diag-guard-stroke)">
+    120ms · Pass（无敏感外泄）
+  </text>
+
+  <!-- ==================== ROW 6: TURN 2 / FINAL LLM (1690..2280ms -> x=695, w=127) ==================== -->
+  <circle cx="68" cy="347" r="4" fill="var(--diag-data-stroke)" />
+  <text x="80" y="351" font-size="12" font-weight="700" fill="var(--text-primary)">Turn 2 (Final)</text>
+  <text x="172" y="351" font-size="10.5" class="diag-mono" fill="var(--text-muted)">LLM Span #2</text>
+
+  <g clip-path="url(#otel-trace-bar-llm2)">
+    <rect x="695" y="336" width="102" height="22" fill="var(--diag-control-fill)" />
+    <rect x="797" y="336" width="25" height="22" fill="var(--diag-data-fill)" />
+  </g>
+  <rect x="695" y="336" width="127" height="22" rx="5" fill="none" stroke="var(--diag-data-stroke)" stroke-width="1.5" />
+  <text x="687" y="351" text-anchor="end" font-size="10.5" class="diag-mono" fill="var(--diag-control-stroke)">
+    590ms · 92% Cached Hit
+  </text>
+
+  <!-- ==================== ROW 7: EVAL SCORE TAG (2300..2420ms -> x=827, w=26) ==================== -->
+  <circle cx="68" cy="387" r="4" fill="var(--diag-obs-stroke)" />
+  <text x="80" y="391" font-size="12" font-weight="700" fill="var(--diag-obs-stroke)">Eval Score Tag</text>
+  <text x="178" y="391" font-size="10.5" class="diag-mono" fill="var(--text-muted)">async_judge</text>
+
+  <rect x="827" y="376" width="26" height="22" rx="11" fill="var(--diag-obs-fill)" stroke="var(--diag-obs-stroke)" stroke-width="1.5" />
+  <text x="840" y="391" text-anchor="middle" font-size="10" font-weight="700" fill="var(--diag-obs-stroke)">★</text>
+  <text x="819" y="391" text-anchor="end" font-size="10.5" class="diag-mono" fill="var(--diag-obs-stroke)">
+    quality=0.96 · tool_ok=true · grounded=1.0
+  </text>
+
+  <!-- Bottom Legend -->
+  <g transform="translate(26, 444)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="16" y="11" font-size="11" fill="var(--text-muted)">Session / Cached 前缀</text>
+
+    <rect x="148" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="164" y="11" font-size="11" fill="var(--text-muted)">LLM Uncached / Decode</text>
+
+    <rect x="308" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
+    <text x="324" y="11" font-size="11" fill="var(--text-muted)">工具执行</text>
+
+    <rect x="386" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
+    <text x="402" y="11" font-size="11" fill="var(--text-muted)">失败与重试</text>
+
+    <rect
+      x="474"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-dasharray="3 2"
+      stroke-width="1.2"
+    />
+    <text x="490" y="11" font-size="11" fill="var(--text-muted)">护栏校验</text>
+
+    <rect x="552" y="2" width="10" height="10" rx="2.5" fill="var(--diag-obs-stroke)" />
+    <text x="568" y="11" font-size="11" fill="var(--text-muted)">异步评测打标</text>
+  </g>
+</svg>
+
+<style>
+  .otel-trace-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

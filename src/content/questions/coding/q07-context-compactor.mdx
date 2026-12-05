@@ -1,0 +1,768 @@
+---
+title: "手写题：实现保护 KV Cache 前缀且保持工具调用配对完整的上下文压缩器"
+shortTitle: "手写 KV 友好上下文压缩器"
+summary: "围绕前缀 KV Cache 稳定性与工具调用原子配对两大硬不变量，先对齐 5 个边界澄清问题，再用 TypeScript 与 Python 实现大输出入窗前落盘、原子组切分与滞回批量压缩器。"
+priority: P0
+order: 7
+estimatedMinutes: 20
+tags:
+  - 上下文压缩
+  - KV Cache 保护
+  - 工具配对完整性
+  - Artifact 落盘
+  - TypeScript & Python
+questionType: coding
+domain: 03-context-memory
+targetLevels:
+  - L5
+  - L6
+interviewerSignal: "考察候选人能否把上下文工程原则落实为不破坏前缀缓存、绝不撕裂 tool_use/tool_result 协议、且具备失败降级能力的严谨算法。"
+codeLanguages:
+  - ts
+  - python
+relatedKnowledge:
+  - 03-context-memory/context-engineering
+  - 03-context-memory/files-and-memory-systems
+  - 01-runtime/agent-loop
+relatedQuestions:
+  - conceptual/q02-context-kv-cache
+  - coding/q06-bare-metal-agent-loop
+  - debugging/q09-tool-loop-and-cost-spike
+relatedCases:
+  - coding-agent
+  - postmortems
+postmortems:
+  - PM-02
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+
+## 面试官评估信号
+
+<SignalCard
+  passBar={[
+    '明确区分「不可变前缀（System + Tools + 锚定硬约束）」与「可压缩对话体」，压缩绝不改写前缀区',
+    '正确实现原子消息组（Atomic Turn Group）切分，把 assistant(tool_use) 与其全部对应 tool_result 绑定为不可分割单元',
+    '采用滞回双水位批量压缩（如 80% 压到 45%）并在工具大输出入窗前先落盘为 Artifact 指针，而非逐轮头部淘汰'
+  ]}
+  differentiators={[
+    '额外写出协议完整性校验器（validatePairing），显式断言零孤立 tool_result、零悬空 tool_use',
+    '对摘要模型超时/报错或「摘要反而比原文更长」设计确定性结构化降级兜底，确保压缩器永不拖垮主循环',
+    '把 Artifact 指针与硬约束单独保留在结构化摘要骨架里，避免多轮连续压缩造成递归失真'
+  ]}
+  redFlags={[
+    '按消息条数或字符数直接 slice 截取后半段，刚好切在 assistant(tool_use) 和 tool_result 中间导致下游 API 报 400',
+    '每超长一轮就踢掉头部 1–2 条历史消息（逐轮滑窗），导致后续每轮历史部分 KV Cache 命中率归零（PM-02）',
+    '事后回头修改第 3 轮的旧 tool_result 做截断（In-Place Mutation），静默击穿第 3 轮之后全部已热缓存'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+一个生产级上下文压缩器不是简单的「超长就删前面、调 LLM 总结」，而是严格维护**四条硬不变量**的数据结构与状态变换：
+
+1. **不可变前缀锁定（Immutable Prefix Pinning）**：System Prompt、冻结工具定义与用户核心硬约束永不参与压缩改写；
+2. **入窗前大输出落盘（Pre-Append Offloading）**：大工具结果在首次写入历史前即落盘到 Artifact Store，只把紧凑预览与 `artifact://` 指针追加入历史，绝不事后原地篡改旧消息；
+3. **原子交互组边界切分（Atomic Group Partitioning）**：单个 `assistant(tool_calls)` 及其后续全部对应 `tool_result` 绑定为最小切分单元，绝不劈开制造孤立回执；
+4. **滞回双水位批量压缩（Hysteresis Batch Compaction）**：低于高水位（如 80%）原样返回吃满 KV Cache；越线时一次性将旧原子组压回低水位（如 45%），并配备摘要失败确定性降级兜底（背景原理见 [上下文工程与 KV Cache](/knowledge/03-context-memory/context-engineering/) 与 [PM-02](/cases/postmortems/#pm-02)）。
+
+</div>
+
+<div slot="s180">
+
+### 第一步：写代码前必须向面试官确认的 5 个澄清问题
+
+1. **不可变前缀边界**：除了 `system` 消息与静态 `tools` 定义，用户的首轮核心硬约束（如「严禁修改公开 API」）是否也锁在不可变前缀内，确保多轮压缩永不丢失？
+2. **并发工具配对规则**：一条 `assistant` 消息可能并发包含 3 个 `tool_calls`，紧跟 3 条 `tool` 消息——切分点是否必须严格落在完整原子交互组边界，宁可多留或全压也不拆散？
+3. **大输出落盘时机**：超大 `tool_result` 是在**首次追加进历史前**就落盘换指针（严守 Append-Only），还是允许压缩时回头改写旧历史？
+4. **滞回双水位与保底尾长**：高水位触发线（例如 80%）与压后目标水位（例如 45%）各是多少？尾部最近至少强制保留几组完整原文以保证当前推理连贯？
+5. **摘要器失败与膨胀兜底**：若调用摘要 LLM 超时、报错，或者吐出的摘要 Token 比被替换原文还长，是否需要确定性结构化降级方案保证必然瘦身？
+
+### 第二步：TypeScript 无框架完整实现
+
+完整包含「入窗前大输出落盘」「原子交互组切分」「协议配对校验器」「滞回阈值批量压缩」与「摘要异常确定性兜底」五大模块：
+
+```ts
+export interface ToolCallRef {
+  id: string;
+  name: string;
+}
+
+export type ContextMessage =
+  | { role: 'system'; content: string; pinned?: boolean }
+  | { role: 'user'; content: string; pinned?: boolean }
+  | { role: 'assistant'; content: string; toolCalls?: ToolCallRef[] }
+  | { role: 'tool'; toolCallId: string; name: string; content: string; artifactRef?: string };
+
+export interface ArtifactStore {
+  put(content: string, meta: { toolName: string; toolCallId: string }): string;
+}
+
+export interface CompactorConfig {
+  maxContextTokens: number;
+  triggerRatio: number; // 例如 0.80
+  targetRatio: number; // 例如 0.45
+  summaryReserveTokens: number; // 为新摘要预留预算
+  minKeepRecentGroups: number; // 尾部至少保留最近 N 个完整原子组
+  offloadCharThreshold: number; // 大工具输出入窗前落盘阈值
+  previewEdgeChars: number; // 落盘后首尾各保留的预览字符数
+}
+
+export type TokenEstimator = (msg: ContextMessage) => number;
+export type Summarizer = (groups: ContextMessage[][], pinnedConstraints: string[]) => Promise<string>;
+
+export interface CompactionResult {
+  compacted: boolean;
+  prefixPreserved: boolean;
+  evictedGroupCount: number;
+  beforeTokens: number;
+  afterTokens: number;
+  messages: ContextMessage[];
+}
+
+/** 默认保守估算器：生产环境可替换为 tiktoken 等精确 tokenizer */
+export function defaultTokenEstimator(msg: ContextMessage): number {
+  const base = Math.ceil(msg.content.length / 3.5) + 12;
+  if (msg.role === 'assistant' && msg.toolCalls?.length) {
+    return base + msg.toolCalls.length * 24;
+  }
+  return base;
+}
+
+/**
+ * 铁律一：入窗前先落盘（Pre-Append Offloading）
+ * 在消息首次写入历史前拦截超大工具输出，保证历史写入后严格 Append-Only、永不原地改写。
+ */
+export function prepareMessageForAppend(
+  msg: ContextMessage,
+  store: ArtifactStore,
+  cfg: Pick<CompactorConfig, 'offloadCharThreshold' | 'previewEdgeChars'>
+): ContextMessage {
+  if (msg.role !== 'tool' || msg.content.length <= cfg.offloadCharThreshold) {
+    return msg;
+  }
+
+  const refId = store.put(msg.content, { toolName: msg.name, toolCallId: msg.toolCallId });
+  const lines = msg.content.split('\n').length;
+  const edge = cfg.previewEdgeChars;
+  const head = msg.content.slice(0, edge);
+  const tail = msg.content.slice(-edge);
+
+  return {
+    ...msg,
+    artifactRef: refId,
+    content: [
+      `[OFFLOADED_TOOL_OUTPUT ref="${refId}" tool="${msg.name}" chars=${msg.content.length} lines=${lines}]`,
+      '--- HEAD PREVIEW ---',
+      head,
+      '--- TAIL PREVIEW ---',
+      tail,
+      `Use read_artifact("${refId}", start_line, limit) if exact detail is needed.`,
+    ].join('\n'),
+  };
+}
+
+/**
+ * 铁律二：按原子交互组切分（Atomic Turn-Group Partitioning）
+ * 任何包含 toolCalls 的 assistant 消息必须与后续所有匹配 tool_result 绑定在同一组内。
+ */
+export function partitionAtomicGroups(messages: ContextMessage[]): ContextMessage[][] {
+  const groups: ContextMessage[][] = [];
+  let i = 0;
+
+  while (i < messages.length) {
+    const cur = messages[i];
+    if (cur.role === 'assistant' && cur.toolCalls && cur.toolCalls.length > 0) {
+      const pendingIds = new Set(cur.toolCalls.map((c) => c.id));
+      const group: ContextMessage[] = [cur];
+      i++;
+
+      while (i < messages.length && messages[i].role === 'tool') {
+        const toolMsg = messages[i] as Extract<ContextMessage, { role: 'tool' }>;
+        if (!pendingIds.has(toolMsg.toolCallId)) break;
+        group.push(toolMsg);
+        pendingIds.delete(toolMsg.toolCallId);
+        i++;
+      }
+
+      if (pendingIds.size > 0) {
+        throw new Error(
+          `Corrupted tool pairing: missing tool_result for [${Array.from(pendingIds).join(', ')}]`
+        );
+      }
+      groups.push(group);
+      continue;
+    }
+
+    if (cur.role === 'tool') {
+      throw new Error(`Orphaned tool_result detected for toolCallId="${cur.toolCallId}"`);
+    }
+
+    groups.push([cur]);
+    i++;
+  }
+
+  return groups;
+}
+
+/** 独立协议不变量校验器：确保压缩结果零悬空 tool_use、零孤立 tool_result */
+export function validatePairing(messages: ContextMessage[]): void {
+  const nonPinned = messages.filter((m) => !(m.role === 'system'));
+  partitionAtomicGroups(nonPinned);
+}
+
+/** 当摘要 LLM 超时、抛错或输出膨胀时，提供零模型依赖的确定性结构化降级骨架 */
+function deterministicFallbackSummary(
+  evictedGroups: ContextMessage[][],
+  pinnedConstraints: string[]
+): string {
+  const toolHistory: string[] = [];
+  const artifactRefs = new Set<string>();
+
+  for (const group of evictedGroups) {
+    for (const msg of group) {
+      if (msg.role === 'tool') {
+        if (msg.artifactRef) artifactRefs.add(msg.artifactRef);
+        const snippet = msg.content.replace(/\s+/g, ' ').slice(0, 120);
+        toolHistory.push(`- ${msg.name}(${msg.toolCallId}): ${snippet}`);
+      } else if (msg.role === 'user') {
+        toolHistory.push(`- user: ${msg.content.replace(/\s+/g, ' ').slice(0, 120)}`);
+      }
+    }
+  }
+
+  return [
+    '[COMPACTED_HISTORY_LEDGER mode="deterministic_fallback"]',
+    pinnedConstraints.length > 0 ? `Hard Constraints:\n${pinnedConstraints.map((c) => `- ${c}`).join('\n')}` : '',
+    artifactRefs.size > 0 ? `Preserved Artifacts: ${Array.from(artifactRefs).join(', ')}` : '',
+    'Recent Evicted Events:',
+    ...toolHistory.slice(-12),
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function compactContext(
+  messages: ContextMessage[],
+  cfg: CompactorConfig,
+  summarizer: Summarizer,
+  estimateTokens: TokenEstimator = defaultTokenEstimator
+): Promise<CompactionResult> {
+  // 1. 分离头部不可变前缀（连续的 system 与显式 pinned 约束）
+  let prefixEnd = 0;
+  while (prefixEnd < messages.length) {
+    const head = messages[prefixEnd];
+    if (head.role === 'system' || (head.role === 'user' && head.pinned === true)) {
+      prefixEnd++;
+    } else {
+      break;
+    }
+  }
+
+  const pinnedPrefix = messages.slice(0, prefixEnd);
+  const conversation = messages.slice(prefixEnd);
+  const pinnedConstraints = pinnedPrefix
+    .filter((m) => m.role === 'user' && m.pinned)
+    .map((m) => m.content);
+
+  const sumTokens = (list: ContextMessage[]) => list.reduce((acc, m) => acc + estimateTokens(m), 0);
+  const prefixTokens = sumTokens(pinnedPrefix);
+  const beforeTokens = prefixTokens + sumTokens(conversation);
+  const triggerTokens = Math.floor(cfg.maxContextTokens * cfg.triggerRatio);
+
+  // 2. 未达高水位：零改写直接返回，100% 保持前缀 KV Cache 命中
+  if (beforeTokens <= triggerTokens) {
+    return {
+      compacted: false,
+      prefixPreserved: true,
+      evictedGroupCount: 0,
+      beforeTokens,
+      afterTokens: beforeTokens,
+      messages,
+    };
+  }
+
+  // 3. 滞回批量切分：将历史划分为不可分割的原子组，从尾部反向保留至目标水位
+  const groups = partitionAtomicGroups(conversation);
+  if (groups.length <= cfg.minKeepRecentGroups) {
+    return {
+      compacted: false,
+      prefixPreserved: true,
+      evictedGroupCount: 0,
+      beforeTokens,
+      afterTokens: beforeTokens,
+      messages,
+    };
+  }
+
+  const targetTokens = Math.floor(cfg.maxContextTokens * cfg.targetRatio);
+  const tailBudget = Math.max(0, targetTokens - prefixTokens - cfg.summaryReserveTokens);
+
+  let keepStartIdx = groups.length;
+  let keptTokens = 0;
+
+  for (let idx = groups.length - 1; idx >= 0; idx--) {
+    const groupTokens = sumTokens(groups[idx]);
+    const keptCount = groups.length - keepStartIdx;
+    const mustKeep = keptCount < cfg.minKeepRecentGroups;
+    if (mustKeep || keptTokens + groupTokens <= tailBudget) {
+      keptTokens += groupTokens;
+      keepStartIdx = idx;
+    } else {
+      break;
+    }
+  }
+
+  if (keepStartIdx === 0) {
+    return {
+      compacted: false,
+      prefixPreserved: true,
+      evictedGroupCount: 0,
+      beforeTokens,
+      afterTokens: beforeTokens,
+      messages,
+    };
+  }
+
+  const evictedGroups = groups.slice(0, keepStartIdx);
+  const keptGroups = groups.slice(keepStartIdx);
+  const evictedTokens = sumTokens(evictedGroups.flat());
+
+  // 4. 生成结构化摘要，并对异常或摘要膨胀执行确定性降级
+  let summaryText: string;
+  try {
+    const candidate = await summarizer(evictedGroups, pinnedConstraints);
+    const candidateMsg: ContextMessage = { role: 'user', content: candidate };
+    summaryText =
+      candidate.trim().length > 0 && estimateTokens(candidateMsg) < evictedTokens
+        ? candidate
+        : deterministicFallbackSummary(evictedGroups, pinnedConstraints);
+  } catch {
+    summaryText = deterministicFallbackSummary(evictedGroups, pinnedConstraints);
+  }
+
+  // 自动补录被淘汰组里引用过的所有 Artifact 指针，防止摘要模型漏抄 ID
+  const evictedArtifacts = new Set<string>();
+  for (const m of evictedGroups.flat()) {
+    if (m.role === 'tool' && m.artifactRef) evictedArtifacts.add(m.artifactRef);
+  }
+  const artifactFooter =
+    evictedArtifacts.size > 0
+      ? `\n\n[VERIFIED_ARTIFACT_REFS]: ${Array.from(evictedArtifacts).join(', ')}`
+      : '';
+
+  const summaryMessage: ContextMessage = {
+    role: 'user',
+    content: `[COMPACTED_HISTORY evicted_groups=${evictedGroups.length}]\n${summaryText}${artifactFooter}`,
+  };
+
+  const nextMessages: ContextMessage[] = [
+    ...pinnedPrefix,
+    summaryMessage,
+    ...keptGroups.flat(),
+  ];
+
+  // 5. 提交前强制校验工具配对完整性
+  validatePairing(nextMessages);
+
+  return {
+    compacted: true,
+    prefixPreserved: true,
+    evictedGroupCount: evictedGroups.length,
+    beforeTokens,
+    afterTokens: sumTokens(nextMessages),
+    messages: nextMessages,
+  };
+}
+```
+
+### 第三步：Python 完整实现
+
+```python
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+from typing import Awaitable, Callable, Literal, Protocol, Sequence
+
+
+@dataclass(frozen=True)
+class ToolCallRef:
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class ContextMessage:
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str
+    pinned: bool = False
+    tool_calls: tuple[ToolCallRef, ...] = ()
+    tool_call_id: str | None = None
+    name: str | None = None
+    artifact_ref: str | None = None
+
+
+class ArtifactStore(Protocol):
+    def put(self, content: str, *, tool_name: str, tool_call_id: str) -> str: ...
+
+
+@dataclass(frozen=True)
+class CompactorConfig:
+    max_context_tokens: int = 64_000
+    trigger_ratio: float = 0.80
+    target_ratio: float = 0.45
+    summary_reserve_tokens: int = 1_500
+    min_keep_recent_groups: int = 2
+    offload_char_threshold: int = 3_000
+    preview_edge_chars: int = 400
+
+
+@dataclass(frozen=True)
+class CompactionResult:
+    compacted: bool
+    prefix_preserved: bool
+    evicted_group_count: int
+    before_tokens: int
+    after_tokens: int
+    messages: list[ContextMessage] = field(default_factory=list)
+
+
+TokenEstimator = Callable[[ContextMessage], int]
+Summarizer = Callable[[Sequence[Sequence[ContextMessage]], Sequence[str]], Awaitable[str]]
+
+
+def default_token_estimator(msg: ContextMessage) -> int:
+    base = math.ceil(len(msg.content) / 3.5) + 12
+    if msg.role == "assistant" and msg.tool_calls:
+        return base + len(msg.tool_calls) * 24
+    return base
+
+
+def prepare_message_for_append(
+    msg: ContextMessage,
+    store: ArtifactStore,
+    cfg: CompactorConfig,
+) -> ContextMessage:
+    """入窗前拦截超大工具输出并落盘，保持历史消息 Append-Only 永不原地改写。"""
+    if msg.role != "tool" or len(msg.content) <= cfg.offload_char_threshold:
+        return msg
+
+    tool_name = msg.name or "unknown_tool"
+    tool_call_id = msg.tool_call_id or "unknown_call"
+    ref_id = store.put(msg.content, tool_name=tool_name, tool_call_id=tool_call_id)
+    line_count = msg.content.count("\n") + 1
+    edge = cfg.preview_edge_chars
+
+    compact_body = "\n".join(
+        [
+            f'[OFFLOADED_TOOL_OUTPUT ref="{ref_id}" tool="{tool_name}" chars={len(msg.content)} lines={line_count}]',
+            "--- HEAD PREVIEW ---",
+            msg.content[:edge],
+            "--- TAIL PREVIEW ---",
+            msg.content[-edge:],
+            f'Use read_artifact("{ref_id}", start_line, limit) for exact slices.',
+        ]
+    )
+    return replace(msg, content=compact_body, artifact_ref=ref_id)
+
+
+def partition_atomic_groups(messages: Sequence[ContextMessage]) -> list[list[ContextMessage]]:
+    """将对话切分为不可拆分的原子交互组，严禁分离 assistant(tool_calls) 与其 tool_result。"""
+    groups: list[list[ContextMessage]] = []
+    idx = 0
+    total = len(messages)
+
+    while idx < total:
+        cur = messages[idx]
+        if cur.role == "assistant" and cur.tool_calls:
+            pending_ids = {tc.id for tc in cur.tool_calls}
+            group = [cur]
+            idx += 1
+
+            while idx < total and messages[idx].role == "tool":
+                tmsg = messages[idx]
+                if tmsg.tool_call_id not in pending_ids:
+                    break
+                group.append(tmsg)
+                pending_ids.remove(tmsg.tool_call_id)
+                idx += 1
+
+            if pending_ids:
+                missing = ", ".join(sorted(pending_ids))
+                raise ValueError(f"Corrupted tool pairing: missing tool_result for [{missing}]")
+            groups.append(group)
+            continue
+
+        if cur.role == "tool":
+            raise ValueError(f'Orphaned tool_result detected for tool_call_id="{cur.tool_call_id}"')
+
+        groups.append([cur])
+        idx += 1
+
+    return groups
+
+
+def validate_pairing(messages: Sequence[ContextMessage]) -> None:
+    non_system = [m for m in messages if m.role != "system"]
+    partition_atomic_groups(non_system)
+
+
+def _deterministic_fallback_summary(
+    evicted_groups: Sequence[Sequence[ContextMessage]],
+    pinned_constraints: Sequence[str],
+) -> str:
+    lines = ['[COMPACTED_HISTORY_LEDGER mode="deterministic_fallback"]']
+    if pinned_constraints:
+        lines.append("Hard Constraints:")
+        lines.extend(f"- {c}" for c in pinned_constraints)
+
+    artifacts: list[str] = []
+    events: list[str] = []
+    for group in evicted_groups:
+        for m in group:
+            if m.role == "tool":
+                if m.artifact_ref and m.artifact_ref not in artifacts:
+                    artifacts.append(m.artifact_ref)
+                snippet = " ".join(m.content.split())[:120]
+                events.append(f"- {m.name}({m.tool_call_id}): {snippet}")
+            elif m.role == "user":
+                snippet = " ".join(m.content.split())[:120]
+                events.append(f"- user: {snippet}")
+
+    if artifacts:
+        lines.append(f"Preserved Artifacts: {', '.join(artifacts)}")
+    lines.append("Recent Evicted Events:")
+    lines.extend(events[-12:])
+    return "\n".join(lines)
+
+
+async def compact_context(
+    messages: Sequence[ContextMessage],
+    cfg: CompactorConfig,
+    summarizer: Summarizer,
+    estimate_tokens: TokenEstimator = default_token_estimator,
+) -> CompactionResult:
+    # 1. 锁定头部不可变前缀
+    prefix_end = 0
+    while prefix_end < len(messages) and (
+        messages[prefix_end].role == "system" or messages[prefix_end].pinned
+    ):
+        prefix_end += 1
+
+    pinned_prefix = list(messages[:prefix_end])
+    conversation = list(messages[prefix_end:])
+    pinned_constraints = [m.content for m in pinned_prefix if m.role == "user" and m.pinned]
+
+    def sum_tokens(seq: Sequence[ContextMessage]) -> int:
+        return sum(estimate_tokens(m) for m in seq)
+
+    prefix_tokens = sum_tokens(pinned_prefix)
+    before_tokens = prefix_tokens + sum_tokens(conversation)
+    trigger_tokens = int(cfg.max_context_tokens * cfg.trigger_ratio)
+
+    # 2. 未越过高水位：零改动返回，保住整段 KV Cache 前缀
+    if before_tokens <= trigger_tokens:
+        return CompactionResult(
+            compacted=False,
+            prefix_preserved=True,
+            evicted_group_count=0,
+            before_tokens=before_tokens,
+            after_tokens=before_tokens,
+            messages=list(messages),
+        )
+
+    groups = partition_atomic_groups(conversation)
+    if len(groups) <= cfg.min_keep_recent_groups:
+        return CompactionResult(
+            compacted=False,
+            prefix_preserved=True,
+            evicted_group_count=0,
+            before_tokens=before_tokens,
+            after_tokens=before_tokens,
+            messages=list(messages),
+        )
+
+    # 3. 从尾部按完整原子组反向累加至目标低水位（滞回区间）
+    target_tokens = int(cfg.max_context_tokens * cfg.target_ratio)
+    tail_budget = max(0, target_tokens - prefix_tokens - cfg.summary_reserve_tokens)
+
+    keep_start = len(groups)
+    kept_tokens = 0
+    for idx in range(len(groups) - 1, -1, -1):
+        group_tokens = sum_tokens(groups[idx])
+        must_keep = (len(groups) - keep_start) < cfg.min_keep_recent_groups
+        if must_keep or (kept_tokens + group_tokens <= tail_budget):
+            kept_tokens += group_tokens
+            keep_start = idx
+        else:
+            break
+
+    if keep_start == 0:
+        return CompactionResult(
+            compacted=False,
+            prefix_preserved=True,
+            evicted_group_count=0,
+            before_tokens=before_tokens,
+            after_tokens=before_tokens,
+            messages=list(messages),
+        )
+
+    evicted_groups = groups[:keep_start]
+    kept_groups = groups[keep_start:]
+    evicted_flat = [m for g in evicted_groups for m in g]
+    evicted_tokens = sum_tokens(evicted_flat)
+
+    # 4. 生成摘要并防失败/防膨胀兜底
+    try:
+        candidate = await summarizer(evicted_groups, pinned_constraints)
+        cand_msg = ContextMessage(role="user", content=candidate)
+        if candidate.strip() and estimate_tokens(cand_msg) < evicted_tokens:
+            summary_text = candidate
+        else:
+            summary_text = _deterministic_fallback_summary(evicted_groups, pinned_constraints)
+    except Exception:
+        summary_text = _deterministic_fallback_summary(evicted_groups, pinned_constraints)
+
+    # 确定性补录被压缩历史中的所有 Artifact 指针，防止摘要遗漏引用 ID
+    artifact_refs = list(dict.fromkeys(m.artifact_ref for m in evicted_flat if m.artifact_ref))
+    footer = f"\n\n[VERIFIED_ARTIFACT_REFS]: {', '.join(artifact_refs)}" if artifact_refs else ""
+
+    summary_msg = ContextMessage(
+        role="user",
+        content=f"[COMPACTED_HISTORY evicted_groups={len(evicted_groups)}]\n{summary_text}{footer}",
+    )
+
+    next_messages = [*pinned_prefix, summary_msg, *[m for g in kept_groups for m in g]]
+    validate_pairing(next_messages)
+
+    return CompactionResult(
+        compacted=True,
+        prefix_preserved=True,
+        evicted_group_count=len(evicted_groups),
+        before_tokens=before_tokens,
+        after_tokens=sum_tokens(next_messages),
+        messages=next_messages,
+    )
+```
+
+### 第四步：复杂度与 5 个必讲的边界测试用例
+
+- **时间与空间复杂度**：`partitionAtomicGroups`、`compactContext` 与 `validatePairing` 均为单遍线性扫描 $O(M)$（$M$ 为消息条数）；相邻两次压缩之间若有 $K$ 轮对话，单次可控 Cache Miss 的摊还开销为 $O(1/K)$。
+- **面试收尾时主动写出 5 个核心边界用例（极强加分项）**：
+  1. **并发工具调用横跨 45% 水位线**：`[assistant(tc1, tc2, tc3), tool(tc1), tool(tc2), tool(tc3)]` 恰好卡在截断边界 -> 必须作为一个整体要么全保留、要么全进摘要，`validatePairing` 通过；
+  2. **100KB 巨型工具返回**：`prepareMessageForAppend` 在入窗前自动落盘并生成 `artifact://` 指针，单轮甚至不触发压缩，前缀零改动；
+  3. **滞回防抖验证**：第 12 轮占满 81% 触发一次批量压缩回落至 43%；第 13–19 轮持续 Append-Only 全部跳过压缩，前缀字节级稳定；
+  4. **摘要器抛错或膨胀**：`summarizer` 抛出网络超时或吐出比原文更长的啰嗦文本 -> 自动切换 `deterministicFallbackSummary`，且 `VERIFIED_ARTIFACT_REFS` 零丢失；
+  5. **头部硬约束跨 3 次压缩不漂移**：带 `pinned: true` 的用户硬性禁令一直停留在 `pinnedPrefix` 中，不随历史摘要被二次转述冲淡。
+
+</div>
+
+<div slot="prod">
+
+### 生产指标与适用边界
+
+上线后用四项指标验证压缩器处于健康区间（对照 [PM-02](/cases/postmortems/#pm-02)）：
+
+- **`prompt_cache_hit_rate`**：多轮工具会话应维持在 70%–85% 以上；若压缩触发太频繁（例如每 2 轮压一次），说明 `triggerRatio` 与 `targetRatio` 间距过窄或工具单次输出未做入窗前落盘。
+- **`compaction_compression_ratio`**：`afterTokens / beforeTokens` 目标区间在 0.45–0.60；若频繁接近 0.85 说明尾部的某单组消息异常庞大。
+- **`orphaned_tool_api_400_count == 0`**：任何工具配对校验异常都必须在发送给上游 LLM 前被本地捕获。
+- **`artifact_rehydration_rate`**：观察 Agent 调用 `read_artifact` 回读落盘数据的频率——若超过 60% 的落盘文件下一轮又立刻被全量读回，说明 `offloadCharThreshold` 设得太激进，把真正必需的摘要信息也过早清掉了。
+
+### 什么时候不该用有损 LLM 摘要压缩？
+
+在**法律条款逐字核对、精确财务对账单或合规取证**等对逐字保真度零容忍的场景中，绝不能用有损自然语言摘要去替换原始单据——应当把原始文档全部存放在工作区文件中（[Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)），主上下文仅保留精简索引与明确引用指针，按需精确检索原文片段。
+
+</div>
+</AnswerLadder>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸答法把消息数组当普通聊天字符串切片，一刀切穿 tool_use/tool_result 协议且每轮破坏前缀缓存；高分答法用入窗前落盘、原子交互组切分、滞回双水位、确定性降级与引用指针补录把上下文工程落到代码级严谨。">
+<div slot="weak">
+
+```ts
+// 常见踩坑写法：逐轮滑窗 + 按索引硬切，同时炸缓存与炸工具协议
+function trimMessages(messages: Message[], maxTokens: number) {
+  while (countTokens(messages) > maxTokens && messages.length > 2) {
+    messages.splice(1, 1); // 每次删掉第 2 条，前缀每轮全变 + 轻松留下孤立 tool_result
+  }
+  return messages;
+}
+```
+
+*面试官扣分点*：每次只踢 1 条导致 KV Cache 连续归零；直接 `splice(1, 1)` 会把 `assistant(tool_use)` 删掉却把紧随其后的 `tool_result` 留在原地，直接触发模型 API 400 拒绝请求；也没有处理超大工具输出入窗前的落盘问题。
+
+</div>
+
+<div slot="strong">
+
+我的实现围绕两条不可妥协的系统不变量展开：**KV 前缀零扰动**与**工具配对零撕裂**。
+
+在写入侧，`prepareMessageForAppend` 在新消息首次进入历史前就拦截超大工具输出并落盘为 `artifact://` 指针，绝不事后原地篡改旧历史；在压缩侧，先锁死头部 `pinnedPrefix`，未越过 80% 滞回高水位直接原样返回，越线后通过 `partitionAtomicGroups` 把每条 `assistant(tool_calls)` 与其对应的全部 `tool_result` 绑定成原子块，从尾部反向保留至 45% 低水位，一次性批量摘要旧块。最后在代码层自动补录被淘汰块里的所有 `artifactRef`，为摘要模型异常或输出膨胀提供确定性降级账本，并用 `validatePairing` 强校验后再返回。
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官连环追问：当约束条件变化时">
+<FollowupItem
+  round={1}
+  shift="超长任务触发第 3 次连续压缩（摘要的摘要逐渐失真）"
+  question="你的代码把旧历史压成了一条 [COMPACTED_HISTORY] 消息，等再跑 15 轮触发第 2、第 3 次压缩时，上一轮的摘要又会被喂进 summarizer 做二次压缩，关键细节会不会越压越糊？"
+>
+
+**会！递归自由文本摘要是长程 Agent 记忆漂移的经典根源。** 升级做法是把自由散文摘要替换为**固定 Schema 的结构化工作账本（Delta-Merged State Ledger）**：
+
+- 维护独立的结构化状态对象 `{ verifiedFacts: Fact[], modifiedFiles: string[], artifactRefs: string[], openQuestions: string[] }`。
+- 触发第 $k$ 次压缩时，不把旧摘要当普通聊天文本重述，而是把「现有 JSON 账本 + 本次新淘汰的原始原子组」交给模型输出**增量 Patch**（增删改具体条目），同时精确实体 ID 与 `artifactRefs` 由确定性代码合并校验——确保跑 5 次压缩后早期已验证事实仍保持零失真。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="落盘细节需要按需回读（Artifact Rehydration）"
+  question="你把 50KB 的测试日志在写入前落盘成了 artifact://log_17，结果 3 轮之后模型排查根因时真的需要看这份日志第 180 到 240 行的堆栈，怎么设计回读机制又不把整个 50KB 再次灌爆窗口？"
+>
+
+配套提供两个窄窗口回读原语（见 [Files-as-Memory 工作区架构](/knowledge/03-context-memory/files-and-memory-systems/)）：
+
+1. **`search_artifact(ref_id, pattern, max_matches=20)`**：在服务端对落盘文本做正则/关键词检索，只返回命中行号与上下 3 行上下文；
+2. **`read_artifact(ref_id, start_line, line_count)`**：强制限制单次 `line_count <= 80`（或单次不超过 2500 字符），让模型按定位后的行号精确切出所需堆栈片段——既不丢失原始证据，又杜绝二次灌爆工作内存。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="多模态 Computer-Use 场景（消息中夹带 15 张高分辨率截图）"
+  question="如果这个压缩器用在浏览器/桌面 Computer-Use Agent 上，每轮工具返回都带一张 1920x1080 截图，你默认的 `content.length / 3.5` 估算器彻底失效，而且图片把窗口撑爆得极快，怎么改造？"
+>
+
+针对多模态内容扩展两点：
+
+1. **多模态感知的 `TokenEstimator`**：消息块扩展为多模态 `ContentPart`（文本块 + 图像块），图像 Token 按目标厂商的瓦片公式（分辨率分块数 $\times$ 每块固定 Token，例如高分辨率单图约 1,000–1,600 Tokens）精确计费，不再看 Base64 字符串长度。
+2. **图像专属短期保留窗口**：浏览器操作通常只需要最近 2–3 帧原始截图观察当前界面状态；早期的截图在批量压缩（甚至在写入历史时配好文字 DOM/Accessibility 摘要）时，立即把旧图像块替换为「页面状态文字描述 + `artifact://screenshot_xx.png`」，只保住最近 2 帧原图，瞬间释放 70% 以上的视觉 Token 占用。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="底层切换为带 Thinking 签名块的推理模型"
+  question="如果主循环用的是支持 Interleaved Thinking 的推理模型，assistant 消息里除了 toolCalls 还有带加密签名的 thinking 块，你的压缩器能不能直接删掉旧轮次的 thinking 块省 Token？"
+>
+
+**必须严格区分「当前未完成的工具调用回合」与「已完结的历史原子组」：**
+
+- **当前进行中的回合**（以及保留在尾部原文中的近期未完结推理链）：绝对禁止修改、截断或剥离 `thinking` 块与加密签名，否则厂商 API 会直接报签名校验失败，或破坏模型跨工具的连贯推理。
+- **已被归入 `evictedGroups` 准备淘汰的完结历史组**：随整组一起压缩成文本摘要时，可以安全丢弃其原始 `thinking` 块，只保留最终经过工具验证的结论与行动结果；而留在 `keptGroups` 原文区的组则完整保留原始消息结构。
+
+</FollowupItem>
+</FollowupChain>

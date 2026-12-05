@@ -1,0 +1,368 @@
+---
+// MultiAgentTopologiesSvg.astro — 2x2 Comparison of Multi-Agent Topologies & Context Isolation
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 515"
+  class="diagram-svg w-full h-auto block multi-agent-svg"
+  role="img"
+  aria-labelledby="multi-agent-title multi-agent-desc"
+>
+  <title id="multi-agent-title">四种多智能体拓扑与上下文隔离对比</title>
+  <desc id="multi-agent-desc">
+    2×2 网格对比四种 Agent 拓扑架构：左上 Single Agent + Clean Tools 基准零协调税；右上 Orchestrator-Worker 主从并行与独立虚线上下文隔离；左下 Handoff 路由交接及状态丢包风险警示；右下 Evaluator-Optimizer 评审优化隔离闭环。
+  </desc>
+
+  <defs>
+    <marker
+      id="multi-agent-arrow-edge"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6"
+      markerHeight="6"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-edge)" />
+    </marker>
+    <marker
+      id="multi-agent-arrow-control"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6"
+      markerHeight="6"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-control-stroke)" />
+    </marker>
+    <marker
+      id="multi-agent-arrow-threat"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6"
+      markerHeight="6"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-threat-stroke)" />
+    </marker>
+    <marker
+      id="multi-agent-arrow-obs"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6"
+      markerHeight="6"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-obs-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="513"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    四种 Agent 拓扑与上下文隔离对比（2×2 选型矩阵）
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    虚线框 = 独立上下文隔离域 · 标注协调税与状态丢失风险
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- ==================== QUADRANT 1 (TOP-LEFT): SINGLE AGENT + CLEAN TOOLS ==================== -->
+  <rect
+    x="24"
+    y="56"
+    width="426"
+    height="204"
+    rx="12"
+    fill="var(--diag-node-fill)"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.5"
+  />
+  <rect x="36" y="66" width="214" height="24" rx="6" fill="var(--diag-control-fill)" />
+  <text x="46" y="82" font-size="12" font-weight="700" fill="var(--diag-control-stroke)">
+    ① Single Agent + Clean Tools
+  </text>
+  <text x="436" y="82" text-anchor="end" font-size="11" font-weight="600" fill="var(--diag-control-stroke)">
+    默认首选 · 零协调税
+  </text>
+
+  <!-- Unified Context Boundary -->
+  <rect
+    x="42"
+    y="102"
+    width="216"
+    height="112"
+    rx="9"
+    fill="var(--diag-control-fill)"
+    fill-opacity="0.22"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.3"
+    stroke-dasharray="5 3"
+  />
+  <text x="54" y="120" font-size="10.5" font-weight="600" fill="var(--diag-control-stroke)">
+    单一完整上下文（无信息损耗）
+  </text>
+  <rect x="64" y="134" width="172" height="58" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.6" />
+  <text x="150" y="160" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-primary)">主控单 Agent</text>
+  <text x="150" y="179" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">全局状态一致 · 易调试</text>
+
+  <!-- Clean Tools Stack -->
+  <line x1="258" y1="130" x2="310" y2="122" stroke="var(--diag-edge)" stroke-width="1.6" marker-end="url(#multi-agent-arrow-edge)" />
+  <line x1="258" y1="158" x2="310" y2="158" stroke="var(--diag-edge)" stroke-width="1.6" marker-end="url(#multi-agent-arrow-edge)" />
+  <line x1="258" y1="186" x2="310" y2="194" stroke="var(--diag-edge)" stroke-width="1.6" marker-end="url(#multi-agent-arrow-edge)" />
+
+  <rect x="314" y="106" width="118" height="30" rx="6" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.2" />
+  <text x="373" y="125" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">正交工具 A</text>
+
+  <rect x="314" y="143" width="118" height="30" rx="6" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.2" />
+  <text x="373" y="162" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">正交工具 B</text>
+
+  <rect x="314" y="180" width="118" height="30" rx="6" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.2" />
+  <text x="373" y="199" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">只读检索工具 C</text>
+
+  <text x="42" y="242" font-size="11" fill="var(--text-secondary)">
+    适用：90% 常规任务；只要上下文未爆窗，优先把单 Agent 与工具打磨好
+  </text>
+
+  <!-- ==================== QUADRANT 2 (TOP-RIGHT): ORCHESTRATOR-WORKER ==================== -->
+  <rect
+    x="470"
+    y="56"
+    width="426"
+    height="204"
+    rx="12"
+    fill="var(--diag-node-fill)"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.5"
+  />
+  <rect x="482" y="66" width="246" height="24" rx="6" fill="var(--diag-data-fill)" />
+  <text x="492" y="82" font-size="12" font-weight="700" fill="var(--diag-data-stroke)">
+    ② Orchestrator-Worker（主从隔离）
+  </text>
+  <text x="882" y="82" text-anchor="end" font-size="11" font-weight="600" fill="var(--diag-data-stroke)">
+    并行探索 · 隔离上下文
+  </text>
+
+  <!-- Orchestrator Node -->
+  <rect x="598" y="98" width="170" height="38" rx="8" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.6" />
+  <text x="683" y="121" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">Orchestrator 主编排</text>
+
+  <!-- Coordination Tax Dispatch / Summary Arrows -->
+  <path d="M 632 136 L 578 164" fill="none" stroke="var(--diag-control-stroke)" stroke-width="1.6" marker-end="url(#multi-agent-arrow-control)" />
+  <path d="M 734 136 L 788 164" fill="none" stroke="var(--diag-control-stroke)" stroke-width="1.6" marker-end="url(#multi-agent-arrow-control)" />
+
+  <rect x="603" y="141" width="160" height="18" rx="9" fill="var(--diag-canvas)" stroke="var(--border-subtle)" />
+  <text x="683" y="153" text-anchor="middle" font-size="10" font-weight="600" fill="var(--text-secondary)">
+    协调税：拆解任务 ↔ 返回摘要
+  </text>
+
+  <!-- Worker 1 Isolated Box -->
+  <rect
+    x="488"
+    y="166"
+    width="180"
+    height="54"
+    rx="8"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.4"
+    stroke-dasharray="5 3"
+  />
+  <text x="578" y="187" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">Worker A（独立上下文）</text>
+  <text x="578" y="206" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">读海量日志 → 只回 200 字结论</text>
+
+  <!-- Worker 2 Isolated Box -->
+  <rect
+    x="698"
+    y="166"
+    width="180"
+    height="54"
+    rx="8"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.4"
+    stroke-dasharray="5 3"
+  />
+  <text x="788" y="187" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">Worker B（独立上下文）</text>
+  <text x="788" y="206" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">并行查代码 → 脏噪声不进主窗</text>
+
+  <text x="488" y="242" font-size="11" fill="var(--text-secondary)">
+    适用：可并行子任务、深度检索；用隔离窗口防止中间噪声污染主编排器
+  </text>
+
+  <!-- ==================== QUADRANT 3 (BOTTOM-LEFT): HANDOFF ROUTING ==================== -->
+  <rect
+    x="24"
+    y="276"
+    width="426"
+    height="204"
+    rx="12"
+    fill="var(--diag-node-fill)"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.5"
+  />
+  <rect x="36" y="286" width="186" height="24" rx="6" fill="var(--diag-exec-fill)" />
+  <text x="46" y="302" font-size="12" font-weight="700" fill="var(--diag-exec-stroke)">
+    ③ Handoff（路由交接）
+  </text>
+  <text x="436" y="302" text-anchor="end" font-size="11" font-weight="600" fill="var(--diag-threat-stroke)">
+    警惕上下文丢包风险
+  </text>
+
+  <!-- Triage / Router Node -->
+  <rect x="42" y="346" width="114" height="62" rx="8" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.5" />
+  <text x="99" y="372" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">分诊 / 路由</text>
+  <text x="99" y="392" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">识别意图交权</text>
+
+  <!-- Handoff Edges with Packet-Loss Warning -->
+  <path d="M 156 364 L 288 338" fill="none" stroke="var(--diag-threat-stroke)" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#multi-agent-arrow-threat)" />
+  <path d="M 156 390 L 288 412" fill="none" stroke="var(--diag-edge)" stroke-width="1.7" marker-end="url(#multi-agent-arrow-edge)" />
+
+  <!-- Packet Loss Warning Badge -->
+  <rect x="166" y="352" width="114" height="44" rx="7" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-width="1.3" />
+  <text x="223" y="371" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--diag-threat-stroke)">
+    ⚠ 状态交接丢包
+  </text>
+  <text x="223" y="387" text-anchor="middle" font-size="10" fill="var(--text-secondary)">
+    隐式前提/约束易截断
+  </text>
+
+  <!-- Specialist A & B -->
+  <rect x="292" y="318" width="140" height="44" rx="8" fill="var(--diag-guard-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.3" stroke-dasharray="4 2" />
+  <text x="362" y="338" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">专才 Agent A</text>
+  <text x="362" y="354" text-anchor="middle" font-size="10" fill="var(--text-secondary)">退款 / 账单域</text>
+
+  <rect x="292" y="388" width="140" height="44" rx="8" fill="var(--diag-guard-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.3" stroke-dasharray="4 2" />
+  <text x="362" y="408" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">专才 Agent B</text>
+  <text x="362" y="424" text-anchor="middle" font-size="10" fill="var(--text-secondary)">技术排查域</text>
+
+  <text x="42" y="462" font-size="11" fill="var(--text-secondary)">
+    注意：多跳 Handoff 需强制传递结构化 State Object，避免纯自然语言转述失真
+  </text>
+
+  <!-- ==================== QUADRANT 4 (BOTTOM-RIGHT): EVALUATOR-OPTIMIZER ==================== -->
+  <rect
+    x="470"
+    y="276"
+    width="426"
+    height="204"
+    rx="12"
+    fill="var(--diag-node-fill)"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.5"
+  />
+  <rect x="482" y="286" width="226" height="24" rx="6" fill="var(--diag-obs-fill)" />
+  <text x="492" y="302" font-size="12" font-weight="700" fill="var(--diag-obs-stroke)">
+    ④ Evaluator-Optimizer（评审闭环）
+  </text>
+  <text x="882" y="302" text-anchor="end" font-size="11" font-weight="600" fill="var(--diag-obs-stroke)">
+    独立审查 · 迭代收敛
+  </text>
+
+  <!-- Generator Isolated Box -->
+  <rect
+    x="488"
+    y="324"
+    width="148"
+    height="76"
+    rx="8"
+    fill="var(--diag-exec-fill)"
+    fill-opacity="0.35"
+    stroke="var(--diag-exec-stroke)"
+    stroke-width="1.5"
+  />
+  <text x="562" y="352" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">Generator 生成器</text>
+  <text x="562" y="373" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">起草代码 / 方案草案</text>
+
+  <!-- Forward Artifact Arrow -->
+  <line x1="636" y1="350" x2="690" y2="350" stroke="var(--diag-edge)" stroke-width="1.8" marker-end="url(#multi-agent-arrow-edge)" />
+  <rect x="642" y="330" width="44" height="16" rx="4" fill="var(--diag-canvas)" />
+  <text x="664" y="342" text-anchor="middle" font-size="10" font-weight="600" fill="var(--text-secondary)">产物</text>
+
+  <!-- Evaluator Isolated Box (Clean Rubric Context) -->
+  <rect
+    x="694"
+    y="324"
+    width="148"
+    height="76"
+    rx="8"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.5"
+    stroke-dasharray="5 3"
+  />
+  <text x="768" y="350" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--diag-obs-stroke)">Evaluator 评审器</text>
+  <text x="768" y="370" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">独立评分标准上下文</text>
+  <text x="768" y="388" text-anchor="middle" font-size="10" fill="var(--diag-guard-stroke)">防自我确认偏差</text>
+
+  <!-- Feedback Loop Back -->
+  <path
+    d="M 768 400 L 768 424 L 562 424 L 562 404"
+    fill="none"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.7"
+    stroke-dasharray="5 3"
+    marker-end="url(#multi-agent-arrow-obs)"
+  />
+  <rect x="598" y="414" width="136" height="19" rx="9" fill="var(--diag-canvas)" stroke="var(--diag-obs-stroke)" stroke-opacity="0.5" />
+  <text x="666" y="427" text-anchor="middle" font-size="10" font-weight="600" fill="var(--diag-obs-stroke)">
+    缺陷清单回灌（Max N 轮）
+  </text>
+
+  <!-- Pass Exit Arrow -->
+  <line x1="842" y1="362" x2="880" y2="362" stroke="var(--diag-control-stroke)" stroke-width="1.8" marker-end="url(#multi-agent-arrow-control)" />
+  <text x="862" y="352" text-anchor="middle" font-size="10" font-weight="700" fill="var(--diag-control-stroke)">通过</text>
+
+  <text x="488" y="462" font-size="11" fill="var(--text-secondary)">
+    适用：明确验收标准的高质量产出（代码审查/报告精修）；需设严格轮次上限
+  </text>
+
+  <!-- Footer Legend -->
+  <g transform="translate(26, 492)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="16" y="11" font-size="11" fill="var(--text-muted)">编排/单智能体</text>
+
+    <rect x="108" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
+    <text x="124" y="11" font-size="11" fill="var(--text-muted)">工具/生成面</text>
+
+    <rect
+      x="206"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-dasharray="3 2"
+      stroke-width="1.2"
+    />
+    <text x="222" y="11" font-size="11" fill="var(--text-muted)">虚线 = 上下文隔离域</text>
+
+    <rect x="348" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
+    <text x="364" y="11" font-size="11" fill="var(--text-muted)">交接丢包风险</text>
+
+    <rect x="454" y="2" width="10" height="10" rx="2.5" fill="var(--diag-obs-stroke)" />
+    <text x="470" y="11" font-size="11" fill="var(--text-muted)">独立评审闭环</text>
+  </g>
+</svg>
+
+<style>
+  .multi-agent-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+</style>

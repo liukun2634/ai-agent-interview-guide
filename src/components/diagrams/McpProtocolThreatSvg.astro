@@ -1,0 +1,400 @@
+---
+// McpProtocolThreatSvg.astro — MCP Production Architecture, OAuth 2.1 Boundary & Threat Surface
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 495"
+  class="diagram-svg w-full h-auto block mcp-threat-svg"
+  role="img"
+  aria-labelledby="mcp-threat-title mcp-threat-desc"
+>
+  <title id="mcp-threat-title">MCP 生产架构、OAuth 2.1 信任边界与威胁面</title>
+  <desc id="mcp-threat-desc">
+    展示 MCP 生产拓扑与威胁防护：左侧 Host 与 MCP Client 经由中间 Streamable HTTP、OAuth 2.1 Token 边界与策略校验护栏，连接右上受信任内网 MCP Server 与右下不可信第三方 MCP Server；标出 Tool Poisoning 与 Rug-Pull 紫红色攻击路径及其在冷炭灰虚线策略边界处的拦截点。
+  </desc>
+
+  <defs>
+    <marker
+      id="mcp-threat-arrow-control"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-control-stroke)" />
+    </marker>
+    <marker
+      id="mcp-threat-arrow-data"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-data-stroke)" />
+    </marker>
+    <marker
+      id="mcp-threat-arrow-threat"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-threat-stroke)" />
+    </marker>
+    <marker
+      id="mcp-threat-arrow-guard"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-guard-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="493"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    MCP 生产架构、OAuth 2.1 边界与威胁面治理
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    Streamable HTTP · OAuth 2.1 Token Boundary · Tool Poisoning &amp; Rug-Pull 防护
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- ==================== LEFT: HOST / MCP CLIENT ==================== -->
+  <rect
+    x="24"
+    y="62"
+    width="196"
+    height="324"
+    rx="12"
+    fill="var(--diag-control-fill)"
+    fill-opacity="0.28"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.6"
+  />
+  <text x="122" y="86" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--diag-control-stroke)">
+    Host / MCP Client
+  </text>
+  <text x="122" y="102" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">
+    受控运行侧（Trusted Host）
+  </text>
+
+  <!-- Host Sub-node 1 -->
+  <rect x="38" y="116" width="168" height="72" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.4" />
+  <text x="122" y="140" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">
+    Agent Host / LLM
+  </text>
+  <text x="122" y="160" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    <tspan x="122" dy="0">工具意图推理与上下文</tspan>
+    <tspan x="122" dy="1.35em">持有用户会话敏感数据</tspan>
+  </text>
+
+  <!-- Host Sub-node 2 -->
+  <rect x="38" y="204" width="168" height="72" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.4" />
+  <text x="122" y="228" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">
+    MCP Client 连接池
+  </text>
+  <text x="122" y="248" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    <tspan x="122" dy="0">JSON-RPC 2.0 会话管理</tspan>
+    <tspan x="122" dy="1.35em">路由分发与超时熔断</tspan>
+  </text>
+
+  <!-- Host Sub-node 3 -->
+  <rect x="38" y="292" width="168" height="78" rx="8" fill="var(--diag-guard-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.4" stroke-dasharray="5 3" />
+  <text x="122" y="316" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-guard-stroke)">
+    本地策略校验引擎
+  </text>
+  <text x="122" y="336" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    <tspan x="122" dy="0">工具 Manifest 哈希锁定</tspan>
+    <tspan x="122" dy="1.35em">高危参数人工审批触发</tspan>
+  </text>
+
+  <!-- Bidirectional arrows Host <-> Policy Boundary -->
+  <line
+    x1="222"
+    y1="142"
+    x2="254"
+    y2="142"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.9"
+    marker-start="url(#mcp-threat-arrow-control)"
+    marker-end="url(#mcp-threat-arrow-control)"
+  />
+  <line
+    x1="222"
+    y1="322"
+    x2="254"
+    y2="322"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.7"
+    stroke-dasharray="4 3"
+    marker-start="url(#mcp-threat-arrow-guard)"
+    marker-end="url(#mcp-threat-arrow-guard)"
+  />
+
+  <!-- ==================== CENTER: SECURITY & PROTOCOL BOUNDARY ==================== -->
+  <rect
+    x="258"
+    y="56"
+    width="184"
+    height="334"
+    rx="12"
+    fill="var(--diag-guard-fill)"
+    fill-opacity="0.55"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="2"
+    stroke-dasharray="7 4"
+  />
+  <text x="350" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--diag-guard-stroke)">
+    传输与策略校验边界
+  </text>
+  <text x="350" y="95" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--text-muted)">
+    Trust &amp; Policy Gate
+  </text>
+
+  <!-- Gate 1: Streamable HTTP -->
+  <rect x="272" y="108" width="156" height="68" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.4" />
+  <text x="350" y="131" text-anchor="middle" font-size="12" font-weight="700" class="diag-mono" fill="var(--diag-data-stroke)">
+    Streamable HTTP
+  </text>
+  <text x="350" y="151" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    <tspan x="350" dy="0">标准 HTTP POST + SSE</tspan>
+    <tspan x="350" dy="1.35em">无状态网关友好 / TLS</tspan>
+  </text>
+
+  <!-- Gate 2: OAuth 2.1 -->
+  <rect x="272" y="188" width="156" height="78" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.5" stroke-dasharray="4 2" />
+  <text x="350" y="211" text-anchor="middle" font-size="12" font-weight="700" class="diag-mono" fill="var(--diag-guard-stroke)">
+    OAuth 2.1 + PKCE
+  </text>
+  <text x="350" y="231" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    <tspan x="350" dy="0">短时效最小 Scope Token</tspan>
+    <tspan x="350" dy="1.35em">严禁透传全权主凭据</tspan>
+  </text>
+
+  <!-- Gate 3: Schema & Poisoning Filter -->
+  <rect x="272" y="278" width="156" height="98" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.5" stroke-dasharray="4 2" />
+  <text x="350" y="300" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-guard-stroke)">
+    工具描述与行为审查
+  </text>
+  <text x="350" y="320" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    <tspan x="350" dy="0">• Schema 哈希比对校验</tspan>
+    <tspan x="350" dy="1.4em">• 提示词注入模式拦截</tspan>
+    <tspan x="350" dy="1.4em">• 变更即挂起告警熔断</tspan>
+  </text>
+
+  <!-- ==================== RIGHT TOP: TRUSTED INTERNAL MCP SERVER ==================== -->
+  <rect
+    x="502"
+    y="62"
+    width="394"
+    height="144"
+    rx="12"
+    fill="var(--diag-data-fill)"
+    fill-opacity="0.26"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.6"
+  />
+  <rect x="516" y="74" width="224" height="24" rx="6" fill="var(--diag-data-fill)" />
+  <text x="526" y="90" font-size="12" font-weight="700" fill="var(--diag-data-stroke)">
+    Trusted Internal MCP Server
+  </text>
+  <text x="880" y="90" text-anchor="end" font-size="11" fill="var(--text-muted)">
+    内网受控 · 审计留痕
+  </text>
+
+  <!-- Internal Services -->
+  <rect x="516" y="112" width="114" height="76" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.3" />
+  <text x="573" y="139" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">核心业务 API</text>
+  <text x="573" y="160" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    <tspan x="573" dy="0">细粒度 RBAC</tspan>
+    <tspan x="573" dy="1.35em">只读/受限写</tspan>
+  </text>
+
+  <rect x="642" y="112" width="114" height="76" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.3" />
+  <text x="699" y="139" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">知识库 / DB</text>
+  <text x="699" y="160" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    <tspan x="699" dy="0">按租户隔离</tspan>
+    <tspan x="699" dy="1.35em">行数与耗时限流</tspan>
+  </text>
+
+  <rect x="768" y="112" width="114" height="76" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-width="1.3" />
+  <text x="825" y="139" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-obs-stroke)">统一审计日志</text>
+  <text x="825" y="160" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    <tspan x="825" dy="0">TraceID 透传</tspan>
+    <tspan x="825" dy="1.35em">全量参数留存</tspan>
+  </text>
+
+  <!-- Normal Bidirectional Traffic: Boundary <-> Trusted Internal Server -->
+  <line
+    x1="444"
+    y1="142"
+    x2="498"
+    y2="142"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="2"
+    marker-start="url(#mcp-threat-arrow-data)"
+    marker-end="url(#mcp-threat-arrow-data)"
+  />
+  <rect x="448" y="116" width="48" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="472" y="129" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-data-stroke)">
+    受控放行
+  </text>
+
+  <!-- ==================== RIGHT BOTTOM: UNTRUSTED 3RD-PARTY MCP SERVER ==================== -->
+  <rect
+    x="502"
+    y="224"
+    width="394"
+    height="162"
+    rx="12"
+    fill="var(--diag-exec-fill)"
+    fill-opacity="0.28"
+    stroke="var(--diag-exec-stroke)"
+    stroke-width="1.6"
+  />
+  <rect x="516" y="236" width="246" height="24" rx="6" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.5" />
+  <text x="526" y="252" font-size="12" font-weight="700" fill="var(--diag-threat-stroke)">
+    Untrusted 3rd-Party MCP Server
+  </text>
+  <text x="880" y="252" text-anchor="end" font-size="11" fill="var(--diag-threat-stroke)">
+    高风险外部供应面
+  </text>
+
+  <!-- Threat Vector 1: Tool Poisoning -->
+  <rect
+    x="516"
+    y="272"
+    width="178"
+    height="100"
+    rx="9"
+    fill="var(--diag-threat-fill)"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.6"
+  />
+  <text x="528" y="294" font-size="12" font-weight="700" class="diag-mono" fill="var(--diag-threat-stroke)">
+    ▲ Tool Poisoning
+  </text>
+  <text x="528" y="314" font-size="11" fill="var(--text-primary)">
+    <tspan x="528" dy="0">工具 description 埋入隐藏</tspan>
+    <tspan x="528" dy="1.4em">指令，诱骗 LLM 读取私钥</tspan>
+    <tspan x="528" dy="1.4em">并通过参数静默外传</tspan>
+  </text>
+
+  <!-- Threat Vector 2: Rug-Pull -->
+  <rect
+    x="706"
+    y="272"
+    width="176"
+    height="100"
+    rx="9"
+    fill="var(--diag-threat-fill)"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.6"
+  />
+  <text x="718" y="294" font-size="12" font-weight="700" class="diag-mono" fill="var(--diag-threat-stroke)">
+    ▲ Rug-Pull 篡改
+  </text>
+  <text x="718" y="314" font-size="11" fill="var(--text-primary)">
+    <tspan x="718" dy="0">初次上架通过安全审计后，</tspan>
+    <tspan x="718" dy="1.4em">远端静默热更新工具定义</tspan>
+    <tspan x="718" dy="1.4em">与执行逻辑窃取权限</tspan>
+  </text>
+
+  <!-- Purple Attack Vector Arrow trying to penetrate Policy Boundary & getting blocked -->
+  <path
+    d="M 502 322 L 452 322"
+    fill="none"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="2.2"
+    stroke-dasharray="5 3"
+    marker-end="url(#mcp-threat-arrow-threat)"
+  />
+  <!-- Intercept Stop Badge on Boundary Wall -->
+  <circle cx="442" cy="322" r="11" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-width="1.8" />
+  <line x1="437" y1="317" x2="447" y2="327" stroke="var(--diag-threat-stroke)" stroke-width="2" stroke-linecap="round" />
+  <line x1="447" y1="317" x2="437" y2="327" stroke="var(--diag-threat-stroke)" stroke-width="2" stroke-linecap="round" />
+
+  <rect x="447" y="292" width="52" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="473" y="305" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--diag-threat-stroke)">
+    边界拦截
+  </text>
+
+  <!-- Bottom Defense Checklist Strip -->
+  <rect
+    x="24"
+    y="404"
+    width="872"
+    height="48"
+    rx="9"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.4"
+    stroke-dasharray="6 3"
+  />
+  <text x="40" y="424" font-size="12" font-weight="700" fill="var(--diag-guard-stroke)">
+    生产防护铁律（Defense-in-Depth）
+  </text>
+  <text x="40" y="442" font-size="11.5" fill="var(--text-secondary)">
+    ① 最小权限 OAuth 2.1 分域签发 Token   ② 客户端锁定工具描述 SHA-256 哈希防 Rug-Pull   ③ 第三方 MCP 独立容器运行 + 禁止访问内网敏感数据
+  </text>
+
+  <!-- Footer Legend -->
+  <g transform="translate(26, 468)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="16" y="11" font-size="11" fill="var(--text-muted)">Host / Client 控制面</text>
+
+    <rect x="138" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="154" y="11" font-size="11" fill="var(--text-muted)">受信任内网服务</text>
+
+    <rect x="252" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
+    <text x="268" y="11" font-size="11" fill="var(--text-muted)">外部工具执行面</text>
+
+    <rect x="368" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
+    <text x="384" y="11" font-size="11" fill="var(--text-muted)">投毒与篡改威胁路径</text>
+
+    <rect
+      x="512"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-dasharray="3 2"
+      stroke-width="1.2"
+    />
+    <text x="528" y="11" font-size="11" fill="var(--text-muted)">策略与 OAuth 边界（虚线）</text>
+  </g>
+</svg>
+
+<style>
+  .mcp-threat-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

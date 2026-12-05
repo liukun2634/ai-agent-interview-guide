@@ -1,0 +1,29 @@
+---
+import type { Priority } from '@lib/navigation';
+
+interface Props {
+  level: Priority;
+  compact?: boolean;
+}
+
+const { level, compact = false } = Astro.props;
+
+const LABELS: Record<Priority, { full: string; compact: string; cls: string }> = {
+  P0: { full: '● P0 必考', compact: '● P0', cls: 'priority-badge--p0' },
+  P1: { full: '◆ P1 进阶', compact: '◆ P1', cls: 'priority-badge--p1' },
+  P2: { full: '▲ P2 架构', compact: '▲ P2', cls: 'priority-badge--p2' },
+};
+
+const meta = LABELS[level] ?? LABELS.P1;
+---
+
+<span
+  class:list={[
+    'priority-badge',
+    meta.cls,
+    compact && 'priority-badge--compact',
+  ]}
+  data-priority-level={level}
+>
+  {compact ? meta.compact : meta.full}
+</span>

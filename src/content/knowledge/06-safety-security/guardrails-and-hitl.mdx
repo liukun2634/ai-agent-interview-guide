@@ -1,0 +1,269 @@
+---
+title: "纵深防御护栏、动作审批流（HITL）与工具风控"
+shortTitle: "纵深护栏与 HITL 审批"
+summary: "用 Policy-as-Code 确定性策略网关替代单点大模型护栏，建立 Tier 0–3 风险分级、Durable 异步挂起/恢复 HITL 审批与 ETag 过期校验，兼顾风控严谨性与审批效率。"
+priority: P1
+order: 15
+estimatedMinutes: 15
+tags: ["Policy-as-Code", "纵深防御", "HITL审批", "权限控制", "DLP脱敏"]
+domain: "06-safety-security"
+mentalHurdle: "把护栏等同于在模型前后套一个 LLM 审查器，或把所有写操作都弹窗让人类点确认——前者能被绕过且不感知租户权限，后者会迅速引发审批疲劳导致形同虚设。"
+hasCode: true
+hasMath: false
+relatedKnowledge: ["06-safety-security/prompt-injection-trifecta", "01-runtime/durable-execution", "02-tools-mcp/mcp-architecture-and-security", "07-observability-ops/observability-and-tracing"]
+relatedQuestions: ["debugging/q10-prompt-injection-exfiltration", "coding/q08-idempotent-checkpoint-runner", "system-design/q13-enterprise-support-agent"]
+relatedCases: ["computer-use-agent", "postmortems"]
+postmortems: ["PM-03", "PM-04"]
+---
+
+import Callout from '@components/Callout.astro';
+import DecisionFlow from '@components/DecisionFlow.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+聊到 Agent 风控，最常见的初阶架构是“在主模型前后各包一层 LLM Guardrail”：输入先过一遍大模型审查器判断安不安全，输出再过一遍判断是否合规。到了企业生产环境，这种单点概率护栏会立刻暴露三重硬伤：额外叠加数百毫秒串行延迟、无法防御自适应绕过，最关键的是**它根本不知道当前用户属于哪个租户、今天已经退了多少钱、目标订单此刻有没有被别的客服改过状态**。
+
+生产级 Agent 风控必须采用**纵深防御（Defense-in-Depth）**架构：核心权限与风控边界由**确定性 Policy-as-Code 工具网关**强制裁决，辅以**动作风险分级（Tier 0–3）**、**带状态前置校验的异步 HITL 审批流**以及**双向 DLP 脱敏与不可篡改审计链**；概率型护栏模型只作为外围的信号补充与语义告警层。
+
+## Policy-as-Code 确定性策略闸门：绝不信任模型传入的身份参数
+
+在微服务安全中，最经典的漏洞是对象级越权（BOLA / IDOR）。搬到 Agent 场景后，这个漏洞被成倍放大：如果工具 Schema 把 `tenant_id`、`user_id` 或 `requester_role` 暴露成普通参数让大模型去填，无论是模型幻觉填错了一个数字，还是遭遇 [间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)，Agent 都能瞬间跨租户读取甚至篡改他人数据。
+
+**确定性工具网关（Tool Policy Gateway）的核心原则**：
+
+1. **服务端强制绑定主体身份**：面向大模型暴露的工具 Schema 中**彻底剔除 `tenant_id`、`actor_id` 与权限声明字段**；由网关从已验签的会话上下文（JWT / OAuth 2.1 Subject / 委派令牌）直接注入 `PrincipalContext`。
+2. **策略即代码（Policy-as-Code）**：将 RBAC（角色权限）与 ABAC（属性权限：资源归属租户、单笔金额上限、24 小时滚动额度、目标域名白名单、工作时间窗口）编写为可单元测试、可版本化审计的确定性代码或 OPA/Rego 规则，在每次工具执行前同步裁决。
+3. **拒绝信息结构化回传**：策略拦截时返回清晰的错误码与可恢复边界（例如 `POLICY_DENIED: refund_limit_exceeded`，提示可转交审批或降级为草稿），防止模型误以为是网络抖动而疯狂重试。
+
+下面是一段生产级 TypeScript 工具风控网关实现，演示如何在代码层完成**租户强注入、ABAC 额度检查、风险分级路由，以及在触发 HITL 前捕获资源 `etag` 快照**：
+
+```ts
+type RiskTier = 0 | 1 | 2 | 3;
+
+interface PrincipalContext {
+  tenantId: string;
+  actorId: string;
+  roles: string[];
+  dailyRefundUsedCents: number;
+}
+
+interface PolicyDecision {
+  action: 'allow' | 'deny' | 'require_hitl';
+  reason: string;
+  preconditionEtag?: string;
+  approvalPayload?: Record<string, unknown>;
+}
+
+interface OrderRecord {
+  orderId: string;
+  tenantId: string;
+  status: 'PAID' | 'REFUNDED' | 'DISPUTED';
+  amountCents: number;
+  etag: string;
+}
+
+const AUTO_REFUND_SINGLE_CAP_CENTS = 20_000; // 200 USD
+const AUTO_REFUND_DAILY_CAP_CENTS = 100_000; // 1,000 USD
+
+export async function evaluateRefundPolicy(
+  principal: PrincipalContext,
+  llmArgs: { orderId: string; amountCents: number; reason: string },
+  fetchOrder: (tenantId: string, orderId: string) => Promise<OrderRecord | null>
+): Promise<PolicyDecision> {
+  // 1. Always scope lookup by server-injected tenantId (never trust LLM args)
+  const order = await fetchOrder(principal.tenantId, llmArgs.orderId);
+  if (!order) {
+    return { action: 'deny', reason: 'order_not_found_in_tenant_scope' };
+  }
+
+  // 2. Deterministic business state invariants
+  if (order.status !== 'PAID') {
+    return { action: 'deny', reason: `invalid_order_status:${order.status}` };
+  }
+  if (llmArgs.amountCents <= 0 || llmArgs.amountCents > order.amountCents) {
+    return { action: 'deny', reason: 'refund_amount_out_of_bounds' };
+  }
+
+  // 3. Risk tier escalation: Tier 2 (bounded auto-allow) vs Tier 3 (mandatory HITL)
+  const exceedsSingleCap = llmArgs.amountCents > AUTO_REFUND_SINGLE_CAP_CENTS;
+  const exceedsDailyCap =
+    principal.dailyRefundUsedCents + llmArgs.amountCents > AUTO_REFUND_DAILY_CAP_CENTS;
+
+  if (exceedsSingleCap || exceedsDailyCap) {
+    return {
+      action: 'require_hitl',
+      reason: exceedsSingleCap ? 'single_refund_cap_exceeded' : 'daily_refund_cap_exceeded',
+      // Capture optimistic concurrency token for stale-state check upon async resume
+      preconditionEtag: order.etag,
+      approvalPayload: {
+        orderId: order.orderId,
+        currentStatus: order.status,
+        proposedRefundCents: llmArgs.amountCents,
+        orderTotalCents: order.amountCents,
+        justification: llmArgs.reason,
+      },
+    };
+  }
+
+  return {
+    action: 'allow',
+    reason: 'tier2_within_policy_bounds',
+    preconditionEtag: order.etag,
+  };
+}
+```
+
+<Callout type="must-know" priority="P1" title="Tool Gateway 三条底线：身份服务端注入、策略代码裁决、返回先脱敏再入上下文">
+大模型是不可信的“请求发起方”，永远不是鉴权主体。任何涉及租户隔离、资金额度、状态前置条件的约束，必须写在 Tool Gateway 的确定性代码里，绝不靠 Prompt 提醒模型“只查当前客户的订单”。
+</Callout>
+
+## 动作风险分级矩阵（Tier 0 – Tier 3）
+
+把所有工具一视同仁——要么全放行、要么全弹窗——都会导致灾难。成熟的风控网关将每个注册工具（包括外部 MCP Tool）显式标注到四级风险梯队中，并配套差异化的执行与恢复机制：
+
+<TradeoffMatrix
+  caption="Agent 工具动作四级风险治理矩阵（Tier 0 – Tier 3）"
+  columns={['典型工具示例', '默认执行策略', '状态与幂等保障', '典型失控后果']}
+  rows={[
+    {
+      label: 'Tier 0 · 只读查询',
+      badge: '自动放行',
+      cells: [
+        'search_kb、get_order_status、read_repo_file',
+        'ABAC 租户范围校验 + 读速率限流，自动执行',
+        '工具返回进入上下文前经 DLP 脱敏，无需写幂等键',
+        '跨租户越权读、敏感凭证/PII 泄漏进上下文'
+      ]
+    },
+    {
+      label: 'Tier 1 · 可逆草稿 / Dry-Run',
+      badge: '推荐首选降级面',
+      cells: [
+        'create_email_draft、open_draft_pr、sql_explain、沙箱改文件',
+        '自动放行，但产物仅停留在草稿态或隔离沙箱，零外部影响',
+        '记录可回滚操作日志与清晰 Diff 预览，供人类按需一键发布',
+        '仅消耗局部算力与草稿队列噪音，无真实业务资损'
+      ]
+    },
+    {
+      label: 'Tier 2 · 受控外部写 / 额度内变更',
+      badge: '策略限额 / 可补偿',
+      cells: [
+        '额度内退款、更新工单状态、向已验证客户发标准回复',
+        '满足 Policy-as-Code 额度与白名单时自动放行，超限自动升级 Tier 3',
+        '强制绑定 Idempotency Key + 补偿回滚 Hook + 异常突发熔断',
+        '错误退款或误改状态，需通过补偿事务和告警及时止损'
+      ]
+    },
+    {
+      label: 'Tier 3 · 不可逆 / 高危破坏 / 越权操作',
+      badge: '强制 HITL 门禁',
+      cells: [
+        '大额退款、删除生产数据、授予管理员权限、群发全量客户邮件',
+        '强制挂起走异步 HITL（高密级需双人复核），绝不允许模型自审批',
+        '强校验 ETag 状态一致性 + 审批 TTL 过期失效 + 不可篡改审计存证',
+        '不可逆数据销毁、重大资损或合规监管处罚'
+      ]
+    }
+  ]}
+/>
+
+## 生产级 HITL 工程：异步挂起、ETag 过期校验与对抗审批疲劳
+
+教科书里的 HITL（Human-in-the-Loop）只有一句话：“高危操作前弹个框让人类点同意”。但真正上线跑三个月，团队会立刻撞上三个极硬的工程难题。
+
+### 1. 基于 Durable Checkpoint 的异步挂起与恢复
+
+人工审批绝不是 3 秒完成的同步 RPC——审批人可能在开会，4 个小时甚至次日早上才会点击确认。如果用同步 HTTP 长连接或常驻 Worker 线程干等，不仅耗尽连接池，一旦容器发版重启，整条执行上下文直接丢失。
+
+生产标准做法是复用 [持久化执行与 Checkpoint 状态机](/knowledge/01-runtime/durable-execution/)：
+
+- 当 Tool Gateway 返回 `require_hitl` 时，Harness 将当前消息历史、待执行 `tool_call_id`、规范化参数哈希、`preconditionEtag` 以及审批截止时间（`expires_at`）原子持久化为 `SUSPENDED_WAITING_APPROVAL` 检查点，并立即释放计算进程。
+- 系统向审批渠道（Slack / 飞书卡片 / 工单后台）推送带验签回调的审批单。
+- 人类点击批准或驳回后，回调网关校验审批人权限与签名，通过幂等键唤醒异步 Worker 恢复执行；若驳回，则把人类填写的驳回原因作为结构化 Tool Result 喂回 Agent，让其调整方案或体面结束任务。
+
+### 2. 状态漂移与 ETag 前置强校验（Stale-State Verification）
+
+这是面试中区分“纸上谈兵”与“真做过企业审批”的杀手级细节：**上午 10:00 Agent 提议对订单 `#8821` 退款 300 美元，下午 2:00 主管才点击“同意”——但在中午 12:30，另一位人工客服已经手动把这笔订单退完了！**
+
+如果恢复执行时直接按 4 小时前保存的参数调用退款接口，就会酿成“经过合法人工授权的双重退款事故”。解决方案是在审批恢复的瞬间强制执行**乐观并发与策略二次校验**：
+
+1. **重查底层资源版本（`If-Match: etag` 或 `expected_state_hash`）**：若当前订单状态或 `etag` 与挂起快照不一致，立即中止执行。
+2. **重跑策略与 TTL 检查**：确认审批单未超时过期，且过去 4 小时内租户当日累计退款额未被其他并发任务打满。
+3. **冲突优雅回退**：将 `STATE_CONFLICT_AFTER_APPROVAL`（附最新状态摘要）回传给 Agent 重新规划，而不是盲目报错或强制覆盖。
+
+<Callout type="pitfall" priority="P1" title="无 ETag 校验的异步审批 = 合法授权的并发事故">
+人类在审批卡片上同意的是“基于当时快照事实的动作”，不是一张永久有效的空白支票。所有跨分钟级延迟的 HITL 恢复，必须在工具执行前把 `preconditionEtag`、审批 TTL 与实时额度策略再验一遍。
+</Callout>
+
+### 3. 对抗审批疲劳（Combating Approval Fatigue）
+
+如果风控团队因为不放心模型，把每笔 10 美元操作、每次回复修改都塞进 HITL 队列，审批人每天面对上百条密密麻麻的原始 JSON 参数，不出两周就会演变成“看都不看、0.8 秒狂点同意”的橡皮图章（Rubber-Stamping）。**陷入审批疲劳的 HITL 比没有 HITL 更危险，因为它让组织误以为自己有安全兜底。**
+
+四条经实战验证的反疲劳设计：
+
+- **把高频中低风险推向 Tier 1 草稿态**：不要让 Agent 在循环中途打断人类，优先自动生成邮件草稿、Draft PR 或只读变更计划（Terraform Plan 思路），让人类按自己的工作节奏批量审核合并。
+- **展示“影响面 Diff 摘要”而非原始工具 JSON**：审批卡片必须用人话高亮 **Before -> After 变更对比、受影响对象数、金额影响、外部接收方域名** 以及触发该动作的证据摘录，绝不把嵌套 JSON 直接甩给业务主管。
+- **低危合规动作策略放行 + 同质批量聚合**：对可验证边界内的 Tier 2 动作配置滚动限额自动放行；对同一批次的同类 Tier 2 变更支持聚合清单与单条剔除，大幅压低每日中断次数。
+- **把“审批质量”做成安全 KPI**：持续监控审批队列的 **Median Decision Time（警惕低于 2 秒的盲点秒过率）**、拒绝率与审批超时率；当盲点秒过率飙升时，立刻倒查分级阈值是否过严。
+
+## 纵深防御选型、双向 DLP 与不可篡改审计链
+
+<DecisionFlow
+  title="工具风控、护栏与审批策略选型流"
+  nodes={[
+    {
+      condition: '需要校验身份归属、租户边界、金额限额、外发域名或参数范围',
+      recommendation: '纯确定性 Policy-as-Code（工具网关硬校验）',
+      badge: '第一防线 · 零概率妥协',
+      rationale: '毫秒级执行、零幻觉、可写全覆盖单元测试，是企业合规审计唯一认可的硬权限边界。',
+      pitfall: '不要把这类硬规则只写在 System Prompt 里或交给 LLM Guardrail 代劳。'
+    },
+    {
+      condition: '需要防范语义级越狱、仇恨言论、品牌禁用词或复杂隐蔽提示注入告警',
+      recommendation: '轻量级专用 Guard 分类器 / 规则引擎作为外围纵深层（配合异步审计）',
+      badge: '辅助感知层',
+      rationale: '针对非结构化语义风险补充检测信号，在同步路径仅做极低延迟初筛，复杂语义检测放异步风控告警与数据飞轮回流。',
+      pitfall: '避免在单次多步 Agent 循环中每一步都串行调用昂贵的大模型护栏，导致端到端延迟翻倍。'
+    },
+    {
+      condition: '工具具备外部状态变更能力且单次失败代价高，但可以通过草稿/预览让人类异步复核',
+      recommendation: '优先降级为 Tier 1 草稿产物，而非阻塞式 Tier 3 弹窗审批',
+      badge: '最高效人机协同',
+      rationale: '既保留了 100% 人类把关，又彻底消除审批阻塞与弹窗疲劳，特别适合客服邮件、代码 PR 与报表发送。',
+      pitfall: '确保草稿接口与正式发送接口在权限令牌层面彻底分离，防止 Agent 绕过草稿直接调用发送接口。'
+    },
+    {
+      condition: '必须由 Agent 在闭环内直接触发资金、删改或高密级权限变更',
+      recommendation: 'Durable 异步 HITL + ETag 状态前置校验 + Diff 影响面卡片',
+      badge: '高危硬闸门',
+      rationale: '通过持久化挂起解放算力，通过 ETag 杜绝并发状态漂移，通过人类可读摘要压低误点概率。',
+      pitfall: '必须设定合理的审批 TTL（如 2–24 小时），超时自动作废并通知发起方，防止僵尸审批单几天后被误点生效。'
+    }
+  ]}
+/>
+
+<PriorityBlock level="P2" label="P2 进阶：双向 DLP PII 脱敏与不可篡改审计追踪">
+
+### 双向 DLP（Data Loss Prevention）脱敏流水线
+
+企业级 Agent 的敏感数据泄漏既可能发生在**输出端**，也可能发生在**工具返回注入第三方大模型 API 的瞬间**。成熟的工具网关会部署双向 DLP 管线：
+
+- **入上下文脱敏（Ingress / Tool-Return Redaction）**：下游 CRM 或日志工具返回的数据在写入模型消息历史前，经过确定性正则 + 轻量 NER 扫描，将银行卡号、身份证/SSN、AK/SK 密钥与隐私邮箱替换为**带会话内一致性的可逆代号**（例如 `[CARD_TOKEN_01]`、`[EMAIL_TOKEN_02]`）。如果后续授权工具确实需要真实值（例如向本人手机号发验证码），由工具网关在调用下游服务的最后一跳从加密 Vault 还原，真实密钥全程不离开企业内网、不进入外部模型推理日志。
+- **出站脱敏（Egress Redaction）**：在最终回复渲染给终端用户或写入外部工单系统前，再次执行出站扫描，拦截任何意外拼凑出来的敏感凭据或跨租户实体标识。
+
+### 不可篡改审计追踪（Immutable Audit Trail）
+
+面向金融、医疗与大型企业客户的 Agent 系统，必须能够回答监管与事故复盘的五个问题：**是谁发起的、代表哪个租户、依据哪一版策略放行的、具体传了什么参数、最终改变了什么状态**。
+
+因此 Tool Gateway 每次决策（无论放行、拒绝还是挂起审批）都应异步写入只追加（Append-Only / WORM）审计存储，强制记录以下字段并与 [OpenTelemetry Trace](/knowledge/07-observability-ops/observability-and-tracing/) 通过 `trace_id` 关联：
+
+- `trace_id` / `span_id` / `session_id`
+- `principal_id`、`tenant_id` 与 `delegated_agent_id`
+- `tool_name`、`risk_tier`、规范化 `tool_args_sha256`（脱敏参数摘要）
+- `policy_version`、`policy_decision`、`triggered_rules`
+- `approval_id`、`approver_id`、`precondition_etag` 与 `execution_outcome`
+
+这套审计链不仅是合规刚需，也是发生工具误调用（[PM-04](/cases/postmortems/#pm-04)）或注入外泄（[PM-03](/cases/postmortems/#pm-03)）时实现分钟级影响面定界与回滚的唯一事实依据。
+
+</PriorityBlock>

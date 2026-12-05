@@ -1,0 +1,171 @@
+---
+import '../styles/global.css';
+import 'katex/dist/katex.min.css';
+import SiteHeader from '@components/SiteHeader.astro';
+import SearchModal from '@components/SearchModal.astro';
+import { canonicalUrl, withBase } from '@lib/paths';
+
+interface Props {
+  title: string;
+  description?: string;
+  hasSidebar?: boolean;
+  isHome?: boolean;
+}
+
+const {
+  title,
+  description = '面向工程实战的 AI Agent 面试知识库：8 大核心知识域、14 道高频真题与生产级故障复盘。',
+  hasSidebar = false,
+  isHome = false,
+} = Astro.props;
+
+const fullTitle = isHome ? title : `${title} · AI Agent 工程面试指南`;
+const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
+---
+
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-p0-only="false">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" type="image/svg+xml" href={withBase('/favicon.svg')} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+
+    <!-- Prevent theme and P0-only flash before first paint -->
+    <script is:inline>
+      (function () {
+        try {
+          var raw = localStorage.getItem('aig_v1_prefs');
+          var prefs = raw ? JSON.parse(raw) : {};
+          var theme = prefs.theme;
+          if (theme !== 'dark' && theme !== 'light') {
+            theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          }
+          document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.setAttribute('data-p0-only', prefs.p0Only ? 'true' : 'false');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+
+  <body>
+    <SiteHeader hasSidebar={hasSidebar}>
+      <slot name="mobile-sidebar" slot="mobile-sidebar" />
+    </SiteHeader>
+
+    <main>
+      <slot />
+    </main>
+
+    <footer class="site-footer border-t mt-auto" style="border-color: var(--border-subtle); background-color: var(--bg-surface)">
+      <div class="mx-auto max-w-[1500px] px-4 sm:px-6 py-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs" style="color: var(--text-muted)">
+        <div class="space-y-1">
+          <div class="font-semibold" style="color: var(--text-primary)">
+            AI Agent 工程面试指南
+          </div>
+          <div>
+            代码遵循
+            <a href="https://github.com/liukun2634/ai-agent-interview-guide/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
+            许可 · 原创内容与 SVG 图表遵循
+            <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-4">
+          <a href={withBase('/guides/')}>备考路线</a>
+          <a href={withBase('/knowledge/')}>知识体系</a>
+          <a href={withBase('/questions/')}>实战真题</a>
+          <a href={withBase('/cases/')}>生产案例</a>
+          <a href={withBase('/priority-index/')}>考点检索</a>
+          <a
+            href="https://github.com/liukun2634/ai-agent-interview-guide"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub 仓库 ↗
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <SearchModal />
+
+    <!-- Shared Native Diagram Lightbox -->
+    <dialog
+      id="diagram-lightbox"
+      class="site-dialog diagram-lightbox"
+      aria-label="架构图放大预览"
+    >
+      <div class="flex h-full flex-col">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+          <span class="text-sm font-bold truncate" style="color: var(--text-primary)" data-lightbox-title>
+            架构图预览
+          </span>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" class="lb-btn" data-zoom-step="-0.25" aria-label="缩小">−</button>
+            <button type="button" class="lb-btn" data-zoom-preset="0.75">0.75×</button>
+            <button type="button" class="lb-btn is-active" data-zoom-preset="1">1×</button>
+            <button type="button" class="lb-btn" data-zoom-preset="1.5">1.5×</button>
+            <button type="button" class="lb-btn" data-zoom-preset="2">2×</button>
+            <button type="button" class="lb-btn" data-zoom-step="0.25" aria-label="放大">+</button>
+            <span class="font-mono text-xs px-1.5" style="color: var(--text-muted)" data-lightbox-zoom-label>100%</span>
+            <button type="button" class="lb-btn lb-btn--close" data-lightbox-close aria-label="关闭大图预览">
+              关闭 Esc
+            </button>
+          </div>
+        </div>
+
+        <div class="lightbox-stage" data-lightbox-stage>
+          <div class="lightbox-transform" data-lightbox-transform></div>
+        </div>
+
+        <div class="flex items-center justify-between gap-3 border-t px-4 py-2 text-xs" style="border-color: var(--border-subtle); background-color: var(--bg-surface); color: var(--text-muted)">
+          <span class="truncate" data-lightbox-caption></span>
+          <span class="shrink-0 hidden sm:inline">拖拽平移 · 滚轮或 +/- 缩放 · 0 重置</span>
+        </div>
+      </div>
+    </dialog>
+
+    <script>
+      import '@scripts/prefs';
+      import '@scripts/search';
+      import '@scripts/lightbox';
+    </script>
+  </body>
+</html>
+
+<style>
+  .lb-btn {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.24rem 0.52rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+
+  .lb-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .lb-btn.is-active {
+    background-color: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .lb-btn--close {
+    margin-left: 0.35rem;
+  }
+</style>

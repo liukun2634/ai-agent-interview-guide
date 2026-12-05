@@ -1,0 +1,55 @@
+---
+import { render, type CollectionEntry } from 'astro:content';
+import DocLayout from '@layouts/DocLayout.astro';
+import {
+  buildSidebarGroups,
+  getAllContent,
+  getPrevNext,
+  resolveRelatedItems,
+} from '@lib/navigation';
+import { withBase } from '@lib/paths';
+
+export async function getStaticPaths() {
+  const bundle = await getAllContent();
+  return bundle.guides.map((entry) => ({
+    params: { slug: entry.id },
+    props: { entry },
+  }));
+}
+
+interface Props {
+  entry: CollectionEntry<'guides'>;
+}
+
+const { entry } = Astro.props;
+const bundle = await getAllContent();
+const { Content, headings } = await render(entry);
+const sidebarGroups = buildSidebarGroups(bundle);
+const relatedItems = resolveRelatedItems(entry.data, bundle);
+const { prev, next } = getPrevNext('guides', bundle.guides, entry.id);
+
+const breadcrumbs = [
+  { label: '首页', href: withBase('/') },
+  { label: '备考路线', href: withBase('/guides/') },
+  { label: entry.data.shortTitle ?? entry.data.title },
+];
+---
+
+<DocLayout
+  title={entry.data.title}
+  description={entry.data.summary}
+  collection="guides"
+  entryId={entry.id}
+  priority={entry.data.priority}
+  estimatedMinutes={entry.data.estimatedMinutes}
+  tags={entry.data.tags}
+  breadcrumbs={breadcrumbs}
+  headings={headings}
+  sidebarGroups={sidebarGroups}
+  relatedItems={relatedItems}
+  prev={prev}
+  next={next}
+  metaPill={entry.data.guideType === 'cheat-sheet' ? '考前速查手册' : '备考路线规划'}
+>
+  <Content />
+</DocLayout>

@@ -1,0 +1,436 @@
+---
+// DurableExecutionSvg.astro — Append-only Event Log, Checkpoint, Crash Replay, Idempotency & HITL
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 490"
+  class="diagram-svg w-full h-auto block durable-exec-svg"
+  role="img"
+  aria-labelledby="durable-exec-title durable-exec-desc"
+>
+  <title id="durable-exec-title">持久化执行（Durable Execution）与故障恢复机制</title>
+  <desc id="durable-exec-desc">
+    展示基于只追加事件日志（Append-only Event Log）与检查点快照（Checkpoint Snapshot）的持久化执行架构：Worker 崩溃后由新 Worker 加载快照并确定性回放，幂等键缓存拦截外部副作用工具避免重复执行，纯推理步骤复用已提交结果，以及 HITL 人工审批挂起与唤醒。
+  </desc>
+
+  <defs>
+    <marker
+      id="durable-exec-arrow-edge"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-edge)" />
+    </marker>
+    <marker
+      id="durable-exec-arrow-data"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-data-stroke)" />
+    </marker>
+    <marker
+      id="durable-exec-arrow-control"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-control-stroke)" />
+    </marker>
+    <marker
+      id="durable-exec-arrow-exec"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-exec-stroke)" />
+    </marker>
+    <marker
+      id="durable-exec-arrow-guard"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-guard-stroke)" />
+    </marker>
+    <marker
+      id="durable-exec-arrow-threat"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-threat-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="488"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    持久化执行（Durable Execution）与故障回放恢复
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    Event Log · Checkpoint · Replay · Idempotency Cache · HITL Pause/Resume
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- BAND 1: Append-Only Event Log & Checkpoint Store -->
+  <rect
+    x="24"
+    y="56"
+    width="872"
+    height="104"
+    rx="12"
+    fill="var(--diag-data-fill)"
+    fill-opacity="0.32"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.5"
+  />
+  <text x="40" y="77" font-size="12.5" font-weight="700" fill="var(--diag-data-stroke)">
+    Append-only Event Log（不可变事件溯源日志）
+  </text>
+  <text x="706" y="77" text-anchor="end" font-size="11" fill="var(--text-muted)">
+    每步结果先持久化再推进
+  </text>
+
+  <!-- Event Log Tape Blocks -->
+  <!-- E1 -->
+  <rect x="40" y="90" width="96" height="52" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.3" />
+  <text x="88" y="111" text-anchor="middle" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-data-stroke)">E1 Start</text>
+  <text x="88" y="130" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">任务入队</text>
+  <line x1="136" y1="116" x2="150" y2="116" stroke="var(--diag-data-stroke)" stroke-width="1.5" marker-end="url(#durable-exec-arrow-data)" />
+
+  <!-- E2 -->
+  <rect x="152" y="90" width="96" height="52" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.3" />
+  <text x="200" y="111" text-anchor="middle" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-control-stroke)">E2 LLM</text>
+  <text x="200" y="130" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">推理计划</text>
+  <line x1="248" y1="116" x2="262" y2="116" stroke="var(--diag-data-stroke)" stroke-width="1.5" marker-end="url(#durable-exec-arrow-data)" />
+
+  <!-- E3 -->
+  <rect x="264" y="90" width="102" height="52" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.3" />
+  <text x="315" y="111" text-anchor="middle" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-exec-stroke)">E3 Tool(k1)</text>
+  <text x="315" y="130" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">外部写调用</text>
+  <line x1="366" y1="116" x2="380" y2="116" stroke="var(--diag-data-stroke)" stroke-width="1.5" marker-end="url(#durable-exec-arrow-data)" />
+
+  <!-- E4 -->
+  <rect x="382" y="90" width="100" height="52" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.3" />
+  <text x="432" y="111" text-anchor="middle" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-exec-stroke)">E4 Result</text>
+  <text x="432" y="130" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">已提交结果</text>
+  <line x1="482" y1="116" x2="496" y2="116" stroke="var(--diag-data-stroke)" stroke-width="1.5" marker-end="url(#durable-exec-arrow-data)" />
+
+  <!-- E5 HITL Pause -->
+  <rect x="498" y="90" width="96" height="52" rx="7" fill="var(--diag-guard-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.3" stroke-dasharray="4 2" />
+  <text x="546" y="111" text-anchor="middle" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-guard-stroke)">E5 Pause</text>
+  <text x="546" y="130" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">审批挂起</text>
+  <line x1="594" y1="116" x2="608" y2="116" stroke="var(--diag-data-stroke)" stroke-width="1.5" marker-end="url(#durable-exec-arrow-data)" />
+
+  <!-- E6 Resume -->
+  <rect x="610" y="90" width="96" height="52" rx="7" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.3" />
+  <text x="658" y="111" text-anchor="middle" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-control-stroke)">E6 Resume</text>
+  <text x="658" y="130" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">唤醒续跑</text>
+
+  <!-- Checkpoint Snapshot Store -->
+  <line x1="706" y1="116" x2="730" y2="116" stroke="var(--diag-data-stroke)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#durable-exec-arrow-data)" />
+  <rect
+    x="734"
+    y="72"
+    width="148"
+    height="74"
+    rx="9"
+    fill="var(--diag-node-fill)"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.8"
+  />
+  <text x="808" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">
+    Checkpoint 快照
+  </text>
+  <text x="808" y="115" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--diag-data-stroke)">
+    snapshot@E4
+  </text>
+  <text x="808" y="134" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    加速长链路状态恢复
+  </text>
+
+  <!-- BAND 2: Worker Crash -> Replay Engine -> HITL Suspend/Resume -->
+  <!-- Worker #1 Crash -->
+  <rect
+    x="24"
+    y="194"
+    width="206"
+    height="112"
+    rx="10"
+    fill="var(--diag-node-fill)"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.7"
+  />
+  <text x="40" y="219" font-size="13" font-weight="700" fill="var(--text-primary)">
+    Worker #1 运行中断
+  </text>
+  <text x="40" y="241" font-size="11.5" fill="var(--text-secondary)">
+    <tspan x="40" dy="0">• 执行完 E4 后进程宕机</tspan>
+    <tspan x="40" dy="1.4em">• 内存上下文全部丢失</tspan>
+  </text>
+  <rect
+    x="38"
+    y="274"
+    width="176"
+    height="22"
+    rx="6"
+    fill="var(--diag-threat-fill)"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1"
+  />
+  <text x="126" y="289" text-anchor="middle" font-size="11" font-weight="700" fill="var(--diag-threat-stroke)">
+    ✕ Worker Crash / OOM / 超时
+  </text>
+
+  <!-- Crash Failover Arrow -->
+  <line
+    x1="230"
+    y1="250"
+    x2="294"
+    y2="250"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="2"
+    stroke-dasharray="5 3"
+    marker-end="url(#durable-exec-arrow-threat)"
+  />
+  <rect x="236" y="226" width="52" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="262" y="239" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-threat-stroke)">
+    故障接管
+  </text>
+
+  <!-- Replay Arrow Down from Event Log / Checkpoint into Worker #2 -->
+  <path
+    d="M 432 160 L 432 190"
+    fill="none"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.8"
+    marker-end="url(#durable-exec-arrow-data)"
+  />
+  <rect x="372" y="165" width="120" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="432" y="178" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-data-stroke)">
+    加载快照 + 重放日志
+  </text>
+
+  <!-- Worker #2 Deterministic Replay Engine -->
+  <rect
+    x="298"
+    y="194"
+    width="268"
+    height="112"
+    rx="10"
+    fill="var(--diag-control-fill)"
+    fill-opacity="0.45"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.8"
+  />
+  <text x="314" y="219" font-size="13.5" font-weight="700" fill="var(--text-primary)">
+    Worker #2 确定性回放引擎
+  </text>
+  <text x="314" y="238" font-size="11" font-weight="600" class="diag-mono" fill="var(--diag-control-stroke)">
+    Deterministic Replay Runtime
+  </text>
+  <text x="314" y="261" font-size="11.5" fill="var(--text-secondary)">
+    <tspan x="314" dy="0">1. 从 Checkpoint 重建当前步状态</tspan>
+    <tspan x="314" dy="1.45em">2. 区分已提交副作用 vs 待执行新步骤</tspan>
+  </text>
+
+  <!-- Worker #2 to HITL Suspend/Resume -->
+  <line
+    x1="566"
+    y1="250"
+    x2="634"
+    y2="250"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.8"
+    stroke-dasharray="5 3"
+    marker-end="url(#durable-exec-arrow-guard)"
+  />
+  <rect x="572" y="226" width="56" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="600" y="239" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-guard-stroke)">
+    高危挂起
+  </text>
+
+  <!-- HITL Pause / Resume Box -->
+  <rect
+    x="638"
+    y="194"
+    width="258"
+    height="112"
+    rx="10"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.7"
+    stroke-dasharray="6 3"
+  />
+  <text x="654" y="219" font-size="13.5" font-weight="700" fill="var(--text-primary)">
+    HITL 挂起与唤醒
+  </text>
+  <text x="654" y="238" font-size="11" font-weight="600" class="diag-mono" fill="var(--diag-guard-stroke)">
+    Pause / Webhook Resume
+  </text>
+  <text x="654" y="261" font-size="11.5" fill="var(--text-secondary)">
+    <tspan x="654" dy="0">• 写入 E5 后释放 Worker（零空转）</tspan>
+    <tspan x="654" dy="1.45em">• 人工审批回调写入 E6 触发新 Worker</tspan>
+  </text>
+
+  <!-- HITL Webhook Arrow UP to E6 Resume -->
+  <path
+    d="M 658 194 L 658 146"
+    fill="none"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.8"
+    stroke-dasharray="4 3"
+    marker-end="url(#durable-exec-arrow-control)"
+  />
+  <rect x="664" y="164" width="66" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="697" y="177" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-control-stroke)">
+    审批回调 E6
+  </text>
+
+  <!-- Replay Split Arrows Down to Band 3 -->
+  <path
+    d="M 380 306 L 380 324 L 236 324 L 236 346"
+    fill="none"
+    stroke="var(--diag-exec-stroke)"
+    stroke-width="1.9"
+    marker-end="url(#durable-exec-arrow-exec)"
+  />
+  <path
+    d="M 484 306 L 484 324 L 678 324 L 678 346"
+    fill="none"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.9"
+    marker-end="url(#durable-exec-arrow-control)"
+  />
+
+  <!-- BAND 3 LEFT: Idempotency Key Cache Intercepting Side-Effect Tools -->
+  <rect
+    x="24"
+    y="350"
+    width="430"
+    height="98"
+    rx="10"
+    fill="var(--diag-exec-fill)"
+    fill-opacity="0.4"
+    stroke="var(--diag-exec-stroke)"
+    stroke-width="1.6"
+  />
+  <text x="40" y="373" font-size="13" font-weight="700" fill="var(--text-primary)">
+    副作用工具：幂等键缓存拦截（Idempotency Key Cache）
+  </text>
+  <!-- 3 Mini Steps Inside -->
+  <rect x="38" y="386" width="112" height="48" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.2" />
+  <text x="94" y="407" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">写操作工具</text>
+  <text x="94" y="424" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--text-secondary)">pay / email</text>
+
+  <line x1="150" y1="410" x2="168" y2="410" stroke="var(--diag-exec-stroke)" stroke-width="1.6" marker-end="url(#durable-exec-arrow-exec)" />
+
+  <rect x="172" y="386" width="122" height="48" rx="7" fill="var(--diag-guard-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.3" stroke-dasharray="4 2" />
+  <text x="233" y="407" text-anchor="middle" font-size="11" font-weight="700" class="diag-mono" fill="var(--diag-guard-stroke)">key = k1 命中</text>
+  <text x="233" y="424" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">拦截外部重发</text>
+
+  <line x1="294" y1="410" x2="312" y2="410" stroke="var(--diag-exec-stroke)" stroke-width="1.6" marker-end="url(#durable-exec-arrow-exec)" />
+
+  <rect x="316" y="386" width="124" height="48" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.2" />
+  <text x="378" y="407" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--diag-control-stroke)">返回缓存 E4</text>
+  <text x="378" y="424" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">零重复扣款/外发</text>
+
+  <!-- BAND 3 RIGHT: Pure LLM Reasoning Replay -->
+  <rect
+    x="474"
+    y="350"
+    width="422"
+    height="98"
+    rx="10"
+    fill="var(--diag-obs-fill)"
+    fill-opacity="0.35"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.6"
+  />
+  <text x="490" y="373" font-size="13" font-weight="700" fill="var(--text-primary)">
+    纯 LLM 推理与状态步：日志复用与增量续跑
+  </text>
+
+  <rect x="490" y="386" width="184" height="48" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-width="1.2" />
+  <text x="582" y="406" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--diag-obs-stroke)">已提交步（E2）</text>
+  <text x="582" y="424" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">直接读日志 · 零重复计费</text>
+
+  <line x1="674" y1="410" x2="694" y2="410" stroke="var(--diag-obs-stroke)" stroke-width="1.6" marker-end="url(#durable-exec-arrow-edge)" />
+
+  <rect x="698" y="386" width="184" height="48" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.2" />
+  <text x="790" y="406" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--diag-control-stroke)">未提交新步（E6+）</text>
+  <text x="790" y="424" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">发起新 LLM 推理续跑</text>
+
+  <!-- Bottom Legend -->
+  <g transform="translate(26, 464)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="16" y="11" font-size="11" fill="var(--text-muted)">事件日志/快照</text>
+
+    <rect x="104" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="120" y="11" font-size="11" fill="var(--text-muted)">回放引擎</text>
+
+    <rect x="180" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
+    <text x="196" y="11" font-size="11" fill="var(--text-muted)">副作用幂等拦截</text>
+
+    <rect x="290" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
+    <text x="306" y="11" font-size="11" fill="var(--text-muted)">进程崩溃故障</text>
+
+    <rect
+      x="390"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-dasharray="3 2"
+      stroke-width="1.2"
+    />
+    <text x="406" y="11" font-size="11" fill="var(--text-muted)">HITL 审批挂起边界</text>
+
+    <text x="868" y="11" text-anchor="end" font-size="11" fill="var(--text-muted)">
+      关键保证：At-least-once 执行 + 幂等键 ≈ 外部副作用 Exactly-once
+    </text>
+  </g>
+</svg>
+
+<style>
+  .durable-exec-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

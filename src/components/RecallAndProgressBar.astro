@@ -1,0 +1,107 @@
+---
+interface Props {
+  itemId: string;
+  showRecallToggle?: boolean;
+}
+
+const { itemId, showRecallToggle = false } = Astro.props;
+---
+
+<div
+  class="recall-progress-bar surface-subtle flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 my-5"
+  data-progress-bar
+  data-item-id={itemId}
+>
+  <div class="flex flex-wrap items-center gap-2">
+    <span class="text-xs font-medium" style="color: var(--text-muted)">
+      学习状态
+    </span>
+    <button
+      type="button"
+      class="rp-btn rp-btn--mastered"
+      data-progress-action="mastered"
+      aria-pressed="false"
+    >
+      <span aria-hidden="true">✓</span>
+      <span>已掌握</span>
+    </button>
+    <button
+      type="button"
+      class="rp-btn rp-btn--flagged"
+      data-progress-action="flagged"
+      aria-pressed="false"
+    >
+      <span aria-hidden="true">⚑</span>
+      <span>重点标记</span>
+    </button>
+  </div>
+
+  {showRecallToggle && (
+    <div class="flex items-center gap-2.5">
+      <button
+        type="button"
+        class="rp-btn rp-btn--recall"
+        data-recall-toggle
+        aria-pressed="false"
+      >
+        <span class="rp-dot" aria-hidden="true"></span>
+        <span>自测遮罩模式</span>
+      </button>
+      <span class="hidden sm:inline text-xs" style="color: var(--text-muted)">
+        开启后先口述再点击揭晓
+      </span>
+    </div>
+  )}
+</div>
+
+<style>
+  .rp-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    padding: 0.32rem 0.68rem;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .rp-btn:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+  }
+
+  .rp-btn--mastered.is-active {
+    background-color: var(--pass-bg);
+    border-color: var(--pass-border);
+    color: var(--pass-fg);
+  }
+
+  .rp-btn--flagged.is-active {
+    background-color: var(--p1-bg);
+    border-color: var(--p1-border);
+    color: var(--p1-fg);
+  }
+
+  .rp-btn--recall.is-active {
+    background-color: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .rp-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background-color: var(--border-strong);
+    transition: background-color 0.15s ease;
+  }
+
+  .rp-btn--recall.is-active .rp-dot {
+    background-color: var(--accent);
+  }
+</style>

@@ -1,0 +1,60 @@
+---
+export interface TocHeading {
+  depth: number;
+  slug: string;
+  text: string;
+}
+
+interface Props {
+  headings: TocHeading[];
+  variant?: 'desktop' | 'mobile';
+}
+
+const { headings, variant = 'desktop' } = Astro.props;
+const filtered = headings.filter((h) => h.depth === 2 || h.depth === 3);
+---
+
+{filtered.length > 0 && variant === 'desktop' && (
+  <aside class="toc-desktop sticky top-[76px] max-h-[calc(100vh-92px)] overflow-y-auto px-4 py-5" aria-label="本页目录">
+    <p class="mb-2.5 text-[11px] font-bold uppercase tracking-wider" style="color: var(--text-muted)">
+      本页目录
+    </p>
+    <ul class="m-0 list-none p-0 space-y-0.5">
+      {filtered.map((h) => (
+        <li>
+          <a
+            href={`#${h.slug}`}
+            class:list={['toc-link', h.depth === 3 && 'is-depth-3']}
+            data-toc-link
+            data-toc-slug={h.slug}
+          >
+            {h.text}
+          </a>
+        </li>
+      ))}
+    </ul>
+  </aside>
+)}
+
+{filtered.length > 0 && variant === 'mobile' && (
+  <details class="mobile-toc-wrap xl:hidden surface-subtle mb-6" data-mobile-toc>
+    <summary class="flex items-center justify-between px-4 py-2.5 text-xs font-semibold cursor-pointer select-none" style="color: var(--text-primary)">
+      <span>本页目录（{filtered.length} 节）</span>
+      <span aria-hidden="true">▾</span>
+    </summary>
+    <ul class="m-0 list-none border-t px-3 py-2.5 space-y-0.5" style="border-color: var(--border-subtle)">
+      {filtered.map((h) => (
+        <li>
+          <a
+            href={`#${h.slug}`}
+            class:list={['toc-link', h.depth === 3 && 'is-depth-3']}
+            data-toc-link
+            data-toc-slug={h.slug}
+          >
+            {h.text}
+          </a>
+        </li>
+      ))}
+    </ul>
+  </details>
+)}

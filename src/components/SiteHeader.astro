@@ -1,0 +1,313 @@
+---
+import { stripBase, withBase } from '@lib/paths';
+
+interface Props {
+  hasSidebar?: boolean;
+}
+
+const { hasSidebar = false } = Astro.props;
+const currentPath = stripBase(Astro.url.pathname);
+
+const NAV_LINKS = [
+  { label: '首页', href: withBase('/'), match: (p: string) => p === '/' },
+  { label: '知识体系', href: withBase('/knowledge/'), match: (p: string) => p.startsWith('/knowledge') },
+  { label: '实战真题', href: withBase('/questions/'), match: (p: string) => p.startsWith('/questions') },
+  { label: '生产案例', href: withBase('/cases/'), match: (p: string) => p.startsWith('/cases') },
+  { label: '考点检索', href: withBase('/priority-index/'), match: (p: string) => p.startsWith('/priority-index') },
+];
+---
+
+<header class="site-header sticky top-0 z-40 border-b">
+  <div class="site-header-inner mx-auto flex h-[60px] max-w-[1500px] items-center justify-between gap-2 px-3 sm:px-5">
+    <!-- Left: Mobile trigger + Brand -->
+    <div class="flex items-center gap-2 min-w-0">
+      <button
+        type="button"
+        class="header-icon-btn lg:hidden"
+        data-mobile-nav-open
+        aria-label="打开导航菜单"
+        aria-expanded="false"
+        aria-controls="mobile-nav-drawer"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+
+      <a href={withBase('/')} class="brand-link flex items-center gap-2.5 min-w-0">
+        <svg class="shrink-0" width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="var(--accent)" />
+          <circle cx="32" cy="18" r="5" fill="var(--bg-page)" />
+          <circle cx="19" cy="44" r="5" fill="#5eead4" />
+          <circle cx="45" cy="44" r="5" fill="var(--bg-page)" />
+          <path d="M29.4 22.4L21.6 39.6M34.6 22.4L42.4 39.6M24 44H40" stroke="var(--bg-page)" stroke-width="2.6" stroke-linecap="round" />
+        </svg>
+        <span class="truncate text-sm sm:text-[15px] font-bold tracking-tight" style="color: var(--text-primary)">
+          AI Agent 面试指南
+        </span>
+      </a>
+    </div>
+
+    <!-- Center: 5 primary navigation links -->
+    <nav class="hidden lg:flex items-center gap-1" aria-label="主导航">
+      {NAV_LINKS.map((item) => {
+        const active = item.match(currentPath);
+        return (
+          <a
+            href={item.href}
+            class:list={['header-nav-link', active && 'is-active']}
+            aria-current={active ? 'page' : undefined}
+          >
+            {item.label}
+          </a>
+        );
+      })}
+    </nav>
+
+    <!-- Right: Search + Global P0 Toggle + Theme Toggle -->
+    <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <button
+        type="button"
+        class="header-search-btn"
+        data-search-open
+        aria-label="全站搜索 (Ctrl+K)"
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+        <span class="hidden sm:inline text-xs">搜索考点</span>
+        <kbd class="hidden md:inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-mono">
+          ⌘K
+        </kbd>
+      </button>
+
+      <button
+        type="button"
+        class="header-p0-btn"
+        data-p0-toggle
+        aria-pressed="false"
+        title="开启后全局聚焦 P0 核心必考内容"
+      >
+        <span class="p0-indicator" aria-hidden="true">●</span>
+        <span>仅看 P0</span>
+      </button>
+
+      <button
+        type="button"
+        class="header-icon-btn"
+        data-theme-toggle
+        aria-label="切换明暗主题"
+        aria-pressed="false"
+        title="切换明暗主题"
+      >
+        <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+        </svg>
+        <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<!-- Mobile Drawer -->
+<div
+  id="mobile-nav-drawer"
+  class="mobile-drawer fixed inset-0 z-50 lg:hidden"
+  data-open="false"
+  aria-hidden="true"
+>
+  <div class="mobile-drawer-backdrop absolute inset-0" data-mobile-nav-close></div>
+  <div class="mobile-drawer-panel relative z-10 flex h-full w-[min(86vw,320px)] flex-col border-r shadow-xl">
+    <div class="flex h-[60px] items-center justify-between border-b px-4" style="border-color: var(--border-subtle)">
+      <span class="text-sm font-bold" style="color: var(--text-primary)">导航目录</span>
+      <button
+        type="button"
+        class="header-icon-btn"
+        data-mobile-nav-close
+        aria-label="关闭导航菜单"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-4">
+      <nav class="flex flex-col gap-1 pb-4 mb-4 border-b" style="border-color: var(--border-subtle)" aria-label="移动端主导航">
+        {NAV_LINKS.map((item) => {
+          const active = item.match(currentPath);
+          return (
+            <a
+              href={item.href}
+              class:list={['mobile-top-link', active && 'is-active']}
+              aria-current={active ? 'page' : undefined}
+            >
+              {item.label}
+            </a>
+          );
+        })}
+        <a href={withBase('/guides/')} class:list={['mobile-top-link', currentPath.startsWith('/guides') && 'is-active']}>
+          备考路线
+        </a>
+      </nav>
+
+      {hasSidebar && (
+        <div class="mobile-sidebar-slot">
+          <slot name="mobile-sidebar" />
+        </div>
+      )}
+    </div>
+  </div>
+</div>
+
+<style>
+  .site-header {
+    background-color: color-mix(in srgb, var(--bg-page) 88%, transparent);
+    backdrop-filter: blur(10px);
+    border-color: var(--border-subtle);
+  }
+
+  .brand-link {
+    text-decoration: none;
+  }
+
+  .header-nav-link {
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    padding: 0.42rem 0.78rem;
+    border-radius: 7px;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+
+  .header-nav-link:hover {
+    color: var(--text-primary);
+    background-color: var(--bg-subtle);
+  }
+
+  .header-nav-link.is-active {
+    color: var(--accent);
+    background-color: var(--accent-soft);
+    font-weight: 600;
+  }
+
+  .header-search-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    height: 34px;
+    padding: 0 0.65rem;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface);
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .header-search-btn:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+  }
+
+  .header-search-btn kbd {
+    border-color: var(--border-subtle);
+    background-color: var(--bg-subtle);
+    color: var(--text-muted);
+  }
+
+  .header-p0-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 34px;
+    padding: 0 0.72rem;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+  }
+
+  .header-p0-btn:hover {
+    border-color: var(--p0-border);
+    color: var(--p0-fg);
+  }
+
+  .header-p0-btn .p0-indicator {
+    color: var(--p0-fg);
+    font-size: 0.7rem;
+  }
+
+  .header-p0-btn.is-active {
+    background-color: var(--p0-bg);
+    border-color: var(--p0-border);
+    color: var(--p0-fg);
+  }
+
+  .header-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .header-icon-btn:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+  }
+
+  /* Theme icon swap */
+  .icon-sun {
+    display: none;
+  }
+  .icon-moon {
+    display: block;
+  }
+  :global(:root[data-theme='dark']) .icon-sun {
+    display: block;
+  }
+  :global(:root[data-theme='dark']) .icon-moon {
+    display: none;
+  }
+
+  /* Mobile Drawer */
+  .mobile-drawer[data-open='false'] {
+    display: none;
+  }
+  .mobile-drawer-backdrop {
+    background-color: var(--bg-overlay);
+  }
+  .mobile-drawer-panel {
+    background-color: var(--bg-page);
+    border-color: var(--border-subtle);
+  }
+  .mobile-top-link {
+    display: block;
+    padding: 0.5rem 0.75rem;
+    border-radius: 7px;
+    font-size: 0.9rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+  .mobile-top-link.is-active {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+</style>

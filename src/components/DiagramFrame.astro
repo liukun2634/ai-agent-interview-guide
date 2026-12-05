@@ -1,0 +1,88 @@
+---
+interface Props {
+  id: string;
+  title: string;
+  caption: string;
+  wide?: boolean;
+}
+
+const { id, title, caption, wide = false } = Astro.props;
+const figId = id.startsWith('fig-') ? id : `fig-${id}`;
+---
+
+<figure
+  id={figId}
+  class:list={['diagram-frame', wide && 'diagram-wide']}
+  data-diagram-frame
+  data-diagram-title={title}
+  data-diagram-caption={caption}
+>
+  <div
+    class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
+    style="border-color: var(--border-subtle); background-color: var(--bg-subtle)"
+  >
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="text-xs font-mono font-bold px-1.5 py-0.5 rounded" style="background-color: var(--accent-soft); color: var(--accent)">
+        FIG
+      </span>
+      <span class="text-sm font-semibold truncate" style="color: var(--text-primary)">
+        {title}
+      </span>
+    </div>
+
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        class="df-btn"
+        data-copy-permalink={`#${figId}`}
+        title="复制本图锚点链接"
+      >
+        # 锚点
+      </button>
+      <button
+        type="button"
+        class="df-btn df-btn--primary"
+        data-diagram-zoom
+        aria-label={`放大查看 ${title}`}
+      >
+        ⤢ 放大查看
+      </button>
+    </div>
+  </div>
+
+  <div class="diagram-viewport">
+    <slot />
+  </div>
+
+  <figcaption
+    class="border-t px-4 py-2.5 text-xs leading-relaxed"
+    style="border-color: var(--border-subtle); color: var(--text-muted); background-color: var(--bg-surface)"
+  >
+    {caption}
+  </figcaption>
+</figure>
+
+<style>
+  .df-btn {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.24rem 0.58rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .df-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .df-btn--primary {
+    border-color: var(--accent-border);
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+</style>

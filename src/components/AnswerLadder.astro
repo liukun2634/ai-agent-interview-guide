@@ -1,0 +1,109 @@
+---
+interface Props {
+  tldrLabel?: string;
+}
+
+const { tldrLabel = '30 秒定调' } = Astro.props;
+
+const hasS30 = Astro.slots.has('s30');
+const hasS180 = Astro.slots.has('s180');
+const hasProd = Astro.slots.has('prod');
+---
+
+<section class="answer-ladder my-6 space-y-3.5" aria-label="分层答题阶梯">
+  {hasS30 && (
+    <div class="al-stage surface-card overflow-hidden">
+      <div class="al-head al-head--s30">
+        <span class="al-step">01</span>
+        <span class="al-title">{tldrLabel}</span>
+        <span class="al-hint">先给结论与核心边界，建立第一印象</span>
+      </div>
+      <div class="al-body" data-recall-target>
+        <div class="al-content">
+          <slot name="s30" />
+        </div>
+      </div>
+    </div>
+  )}
+
+  {hasS180 && (
+    <div class="al-stage surface-card overflow-hidden">
+      <div class="al-head al-head--s180">
+        <span class="al-step">02</span>
+        <span class="al-title">3 分钟深度展开</span>
+        <span class="al-hint">拆解机制、关键取舍与工程实现细节</span>
+      </div>
+      <div class="al-body" data-recall-target>
+        <div class="al-content">
+          <slot name="s180" />
+        </div>
+      </div>
+    </div>
+  )}
+
+  {hasProd && (
+    <div class="al-stage surface-card overflow-hidden">
+      <div class="al-head al-head--prod">
+        <span class="al-step">03</span>
+        <span class="al-title">生产边界与反例</span>
+        <span class="al-hint">亮出线上踩坑、量级边界与不适用场景</span>
+      </div>
+      <div class="al-body" data-recall-target>
+        <div class="al-content">
+          <slot name="prod" />
+        </div>
+      </div>
+    </div>
+  )}
+</section>
+
+<style>
+  .al-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.65rem 1rem;
+    border-bottom: 1px solid var(--border-subtle);
+    background-color: var(--bg-subtle);
+  }
+
+  .al-step {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.14rem 0.45rem;
+    border-radius: 5px;
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .al-head--prod .al-step {
+    background-color: var(--p1-bg);
+    color: var(--p1-fg);
+  }
+
+  .al-title {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .al-hint {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin-left: auto;
+  }
+
+  .al-body {
+    padding: 1rem 1.15rem;
+  }
+
+  .al-content :global(> :first-child) {
+    margin-top: 0;
+  }
+
+  .al-content :global(> :last-child) {
+    margin-bottom: 0;
+  }
+</style>

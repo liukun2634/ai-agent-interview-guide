@@ -1,0 +1,290 @@
+---
+title: "生产案例拆解：仓库级 Coding Agent"
+shortTitle: "Coding Agent 案例拆解"
+summary: "以 Claude Code 与 SWE-agent 范式为蓝本，深度拆解仓库级 Coding Agent 的代码探索策略、Edit 工具人体工学、AGENTS.md 规范记忆与压缩不变量、确定性验证闭环，以及 Git Worktree 沙箱与人工 Diff 审批。"
+priority: P0
+order: 1
+estimatedMinutes: 18
+caseType: casebook
+domains:
+  - 01-runtime
+  - 02-tools-mcp
+  - 03-context-memory
+  - 06-safety-security
+diagramId: coding-agent-case
+tags:
+  - Coding Agent
+  - Edit Tool
+  - AGENTS.md
+  - Git Worktree
+  - 闭环验证
+  - 沙箱隔离
+relatedKnowledge:
+  - 01-runtime/agent-loop
+  - 02-tools-mcp/tool-calling-and-codeact
+  - 02-tools-mcp/execution-sandbox
+  - 03-context-memory/context-engineering
+  - 03-context-memory/files-and-memory-systems
+  - 03-context-memory/agentic-rag
+relatedQuestions:
+  - coding/q06-bare-metal-agent-loop
+  - coding/q07-context-compactor
+  - system-design/q12-enterprise-coding-agent
+  - debugging/q09-tool-loop-and-cost-spike
+relatedCases:
+  - deep-research-agent
+  - computer-use-agent
+  - postmortems
+postmortems:
+  - PM-01
+  - PM-02
+  - PM-04
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import Callout from '@components/Callout.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import TraceTimeline from '@components/TraceTimeline.astro';
+import CodingAgentCaseSvg from '@diagrams/CodingAgentCaseSvg.astro';
+
+仓库级 Coding Agent 是检验 Agent 系统工程能力的最高试金石。与单轮代码补全不同，真实仓库任务同时面临四个强约束：跨文件依赖深、修改必须精确到字符与缩进、上下文在十余轮工具调用后迅速膨胀，且每一步改动都可以通过编译器与单元测试获得确定性真值（Ground Truth）。
+
+现代生产级 Coding Agent（以 Claude Code、SWE-agent 等架构范式为代表）之所以能稳定解出真实仓库缺陷，核心不在于「换一个更大的 Prompt 模板」，而在于把 **探索原语、编辑工具人体工学、规范上下文管理、沙箱闭环验证** 四条链路做成了高确定性的工程 Harness。
+
+<DiagramFrame
+  id="coding-agent-case"
+  title="仓库级 Coding Agent 端到端闭环架构"
+  caption="仓库级 Coding Agent 通过只读检索收敛上下文、经由规范文件与精准补丁工具实施局部修改，并在 Git Worktree 沙箱中执行编译/单测/Lint 闭环验证，最终以最小化 Clean Diff 交付人工审查。"
+  wide
+>
+  <CodingAgentCaseSvg />
+</DiagramFrame>
+
+## 一、为什么迭代式探索击败纯静态向量分块
+
+早期代码问答系统习惯把整个仓库切块做 Embedding 存入向量库，但一旦进入真实的缺陷修复或跨模块重构，纯静态向量分块（Static Vector Chunking）会系统性失灵：
+
+1. **符号与调用链语义断裂**：代码依赖高度精确的符号引用（类型定义、接口实现、导入路径）。固定长度或按 Token 切块容易把函数签名、错误处理分支或文件顶部的导入声明割裂，导致模型在未知上下文中臆造参数或遗漏调用方。
+2. **局部修改后的索引漂移**：Agent 在第 3 轮修改了某个接口后，向量索引尚未重建，第 5 轮再检索时召回的仍是旧代码切片，引发「对着过时版本打补丁」的连锁错误。
+3. **语义相似不等于执行路径相关**：两段长相相似的业务校验代码在向量空间距离很近，但真正引发缺陷的往往是另一处命名平淡的中间件或配置文件。
+
+生产级 Coding Agent 因此采用 **迭代式 Agentic Exploration**（详见 [Agentic RAG 与动态检索](/knowledge/03-context-memory/agentic-rag/)），只向模型暴露少量正交、确定性的只读探索原语：
+
+- **目录与路径发现（`glob` / `list_dir`）**：先看目录拓扑与配置文件，判断项目语言、包管理器与测试框架。
+- **字面与正则精确搜索（`ripgrep`）**：沿着报错堆栈、配置键或精确符号名直达定义与所有调用点，毫秒级返回且永远读取工作区最新字节。
+- **有界窗口读取（`read_file(path, start, end)`）**：按行号区间分段读取，避免一次把 3,000 行大文件整篇塞进上下文。
+- **结构化符号跳转（Tree-sitter AST / LSP）**：在大型多模块仓库中快速拉取类/函数大纲（Outline）或精准查找引用（References），把「搜全文」收敛为「读骨架再钻取」。
+
+**边界与反例**：当面对千万行级 Monorepo、且 Issue 仅用产品黑话描述（不含任何类名或错误码）时，纯 `ripgrep` 往往需要猜词数轮。此时最稳妥的做法是 **混合冷启动**：用 BM25 + 代码向量索引做第一跳候选文件定位，随后立刻切回 `ripgrep` + AST + 有界 `read_file` 进行实时精确验证。
+
+## 二、Edit Tool 人体工学：决定成功率的「最后一公里」
+
+许多团队在搭建 Coding Agent 时，模型明明在推理里找对了根因，最终 Patch 却屡屡应用失败或破坏周边代码。根因几乎都落在 **Edit Tool Ergonomics（编辑工具人体工学）** 设计失当——代码编辑工具的接口形状直接决定了模型的结构化出错率与 Token 消耗。
+
+<TradeoffMatrix
+  caption="四种主流代码编辑工具协议的工程权衡"
+  columns={['适用场景', '高频失败模式', 'Token 成本', '生产落地建议']}
+  rows={[
+    {
+      label: '整文件覆写 write_file',
+      badge: '仅适合新文件',
+      cells: [
+        '创建全新文件或不足 80 行的极小配置',
+        '大文件输出易触发「懒惰省略」（// ...rest）导致代码被截断；输出耗时长且容易误删未改动逻辑',
+        '极高（每次改动都要重吐整文件）',
+        '严格限制仅用于新建文件或显式全量重写，禁止用于常规局部修改',
+      ],
+    },
+    {
+      label: '行号区间替换 replace_lines',
+      cells: [
+        '模型单次读完并紧接着做单处小改',
+        '多次连续编辑导致行号整体漂移（off-by-one）；模型对长文件心算行号极易偏 1–3 行，吞掉相邻大括号',
+        '低',
+        '除非工具在返回中强制刷新行号窗口且禁止批量并发，否则不推荐作为主力接口',
+      ],
+    },
+    {
+      label: '精确锚点替换 str_replace',
+      badge: '生产首选主力',
+      cells: [
+        '90% 以上的定向缺陷修复、函数修改与单测补充',
+        '锚点过短导致多处命中；缩进空格/Tab 或 CRLF/LF 换行符不一致导致匹配失败',
+        '低（仅输出前后 3–5 行上下文与变更段）',
+        '强制唯一命中校验（match_count === 1）；失败时回传附近片段与差异提示；保留原文件行尾符',
+      ],
+    },
+    {
+      label: 'Unified Diff / apply_patch',
+      cells: [
+        '单次跨多处 Hunk 或跨文件原子补丁提交',
+        '标准 unified diff 要求精确计算 @@ -a,b +c,d @@ 行数计数，模型极易算错导致 git apply 整包拒绝',
+        '低至中',
+        '若采用补丁协议，应去掉严格行号计数约束，改用「上下文锚点 + +/- 变更行」的宽松补丁格式',
+      ],
+    },
+  ]}
+/>
+
+<Callout type="must-know" title="面试区分点：Edit 工具的报错信息本身就是控制流的一部分" priority="P0">
+初级实现往往在 `str_replace` 匹配失败时只返回 `Error: old_string not found`，结果模型在盲区里原样重试 5 轮触发 [PM-01 死循环](/cases/postmortems/#pm-01)。生产级 Edit 工具必须返回**可行动诊断（Actionable Error Contract）**：区分「0 命中（附带最相似代码段的实际缩进与行号）」与「多处命中（列出命中行号，要求扩大上下文锚点）」，并在写入前运行轻量语法检查（如 Tree-sitter 解析校验括号闭合），把低级语法失误消灭在跑测试之前。
+</Callout>
+
+此外，工程实现还需处理三个隐蔽细节：
+
+- **空白与换行归一化**：在 Windows/Linux 混编仓库中，匹配阶段可做换行符统一比对，但写盘时必须还原原文件的 `CRLF`/`LF` 编码，否则会产生整文件虚假 Diff。
+- **并发编辑互斥**：如果同一轮模型并行发出两个修改同一文件的 Tool Call，执行层必须按顺序串行化或拒绝同文件并发写，避免后写覆盖前写。
+- **工具集合克制**：保持核心文件与终端工具在 8–12 个正交原语以内，避免挂载数十个重叠的第三方代码插件引发 [PM-04 Schema 膨胀与误调用](/cases/postmortems/#pm-04)。
+
+## 三、规范记忆（AGENTS.md）与长程 Compaction 不变量
+
+仓库级任务动辄持续 15–40 轮，如果没有上下文治理，Agent 既会在前 5 轮浪费大量步数猜测「这个项目用什么命令跑单测」，又会在第 20 轮之后因历史文件读取与报错日志塞满窗口而失忆。
+
+### 1. 静态规范前置：`AGENTS.md` 与 Prefix Cache 纪律
+
+现代 Coding Agent 普遍支持仓库根目录及子目录的分层规范文件（如 `AGENTS.md`），提前声明构建命令、定向单测写法、代码风格约束与禁止修改的目录边界。
+
+从底层推理经济学看，**系统提示 + 核心工具定义 + 仓库根 `AGENTS.md`** 应当组成高度稳定的 **只追加前缀（Append-Only Prefix）**，严禁在前缀中混入动态时间戳、实时 `git status` 或无序工具列表，从而让后续 20 轮对话稳定命中 80%–90% 的 KV Cache（参见 [上下文工程与 KV Cache](/knowledge/03-context-memory/context-engineering/) 与 [PM-02 前缀失效复盘](/cases/postmortems/#pm-02)）。而动态变化的工作区状态（如当前脏文件列表、最新失败测试摘要）应作为增量消息追加在对话尾部。
+
+### 2. 面向编码任务的 Compaction 硬不变量
+
+通用聊天摘要器在 Coding Agent 里非常危险：一旦它把「精确文件路径、已改符号名、报错堆栈里的真实行号」概括成一句「之前修改了认证模块但测试失败」，模型下一轮就会重新盲搜整个仓库，甚至覆盖自己刚修好的逻辑。
+
+因此在设计 [上下文压缩器](/questions/coding/q07-context-compactor/) 时，必须区分 **可观测裁剪对象** 与 **绝对不可压缩的硬不变量（Hard Invariants）**：
+
+- **优先裁剪（Observation Masking）**：超过 3 轮以前的大段 `read_file` 原文、冗长的构建依赖安装日志、已通过测试的完整 stdout——替换为紧凑归档引用（如 `[read src/auth/jwt.ts L1-180 已归档，可按需重读]`）。
+- **必须保留的硬不变量**：
+  1. 用户原始验收标准与禁止项（如「不得修改公开 API 签名」）；
+  2. 当前会话已改动的所有文件路径与精简 `git diff --stat`；
+  3. 最近一次未解决的失败命令、退出码与精简断言差异；
+  4. 已经验证被排除的错误假设（防止压缩后重走死胡同）。
+
+## 四、确定性验证闭环与失败回灌
+
+Coding Agent 相比纯文案生成 Agent 最大的结构性红利，是拥有 **外部确定性验证器（Deterministic Verification Oracle）**。但把验证闭环真正跑稳，需要解决「验证成本」与「日志噪音」两个问题：
+
+1. **分层漏斗验证（Fast-to-Slow Funnel）**：每次局部编辑后不直接跑耗时 15 分钟的全量集成测试，而是按 **语法/类型检查（秒级）→ 仅针对改动模块的定向单测（数秒）→ Lint 静态规则 → 交付前的关联回归集** 逐层推进。
+2. **报错日志塑形（Stderr Shaping）**：一次 TypeScript 或 Maven 报错动辄吐出 2,000 行日志，全量灌回上下文不仅烧钱，还会稀释模型对首因错误的注意力。工具封装层应自动提取首条致命编译错误或失败用例的 `Expected / Received` 断言块与最顶层 15 行用户代码调用栈，其余完整日志落盘到临时文件并给出路径，模型确需排查时再分段读取。
+3. **自修复熔断（Doom-Loop Breaker）**：对每轮失败提取「失败指纹」（测试名 + 核心错误类型 + 报错行哈希）。若连续 3 轮编辑后失败指纹毫无进展，或模型开始尝试修改测试用例来「凑过」断言（Test Gaming），运行时护栏必须强行中断循环，把已尝试假设与现状打包交回人类工程师。
+
+## 五、实战 Trace：一次多轮缺陷修复轨迹
+
+下面以一次典型的「时区跨日导致账单去重失效」缺陷修复为例，展示 9 个关键 Span 的时延、Token 缓存复用与自修复闭环：
+
+<TraceTimeline
+  title="仓库级 Coding Agent 典型 Bug 修复轨迹（含一次锚点纠正与一次单测自修复）"
+  steps={[
+    {
+      step: '01 加载规范前缀与任务分析',
+      actor: 'llm',
+      duration: '1.1s',
+      tokens: 'in 6.4k (0% cache) / out 180',
+      status: 'ok',
+      detail: '加载 System Prompt、10 个核心工具 Schema 与仓库根 AGENTS.md（含定向单测命令规范），建立后续可复用的 KV Cache 前缀。',
+    },
+    {
+      step: '02 代码库只读定位（ripgrep + read_file）',
+      actor: 'tool',
+      duration: '0.25s',
+      tokens: '+1.9k obs',
+      status: 'ok',
+      detail: '按 Issue 中的错误码 BILLING_DUP_KEY 搜索命中 src/billing/dedup.ts 与 tests/billing/dedup.test.ts，仅读取 L40-L125 目标窗口。',
+    },
+    {
+      step: '03 首次局部补丁尝试（锚点不唯一被拒）',
+      actor: 'tool',
+      duration: '0.04s',
+      tokens: '+0.2k err',
+      status: 'warn',
+      detail: 'str_replace 提供的 old_str 仅 2 行，在文件 L62 与 L108 命中 2 次。工具拒绝写盘并返回两处行号提示扩大上下文锚点。',
+    },
+    {
+      step: '04 扩大上下文锚点完成补丁 #1',
+      actor: 'llm',
+      duration: '1.4s',
+      tokens: 'in 8.8k (74% cache) / out 260',
+      status: 'cached',
+      detail: '携带前后各 4 行上下文重新调用 str_replace，唯一命中 L60-L68，将本地日期格式化改为 UTC ISO 日期键。',
+    },
+    {
+      step: '05 隔离沙箱运行定向单测（暴露边界遗漏）',
+      actor: 'sandbox',
+      duration: '3.2s',
+      tokens: '+0.6k stderr',
+      status: 'fail',
+      detail: '在独立 Git Worktree 内执行定向单测，原有 11 个用例通过，新增的 UTC+14 跨日边界用例失败：时间戳未先归一化为毫秒导致秒级入参解析偏差。',
+    },
+    {
+      step: '06 报错裁剪回灌与根因修正',
+      actor: 'llm',
+      duration: '1.6s',
+      tokens: 'in 9.9k (85% cache) / out 310',
+      status: 'cached',
+      detail: '仅回灌失败断言与 12 行精简栈帧；模型识别到入参兼容 Unix 秒/毫秒两种单位，决定在统一归一化工具函数处修复。',
+    },
+    {
+      step: '07 应用补丁 #2 并补充回归单测',
+      actor: 'tool',
+      duration: '0.06s',
+      tokens: '+0.3k ok',
+      status: 'ok',
+      detail: '更新 src/billing/dedup.ts 归一化逻辑，并在 tests/billing/dedup.test.ts 追加秒级/毫秒级跨时区边界测试；内置 AST 语法检查通过。',
+    },
+    {
+      step: '08 沙箱全量验证（Build + Test + Lint）',
+      actor: 'sandbox',
+      duration: '5.8s',
+      tokens: '+0.2k ok',
+      status: 'ok',
+      detail: '类型检查、ESLint 及 billing 模块全部 24 个单测均返回 exit_code == 0；未触碰锁文件或无关目录。',
+    },
+    {
+      step: '09 安全护栏检查与人工 Diff 审批交付',
+      actor: 'human',
+      duration: 'async',
+      tokens: 'diff +28 / -6',
+      status: 'ok',
+      detail: 'Policy Guard 确认无敏感路径修改、无测试删减与外网请求，生成最小化 Clean Diff 与验证报告交由开发者 Review 后合并。',
+    },
+  ]}
+/>
+
+## 六、写隔离与安全边界：Sandbox + Git Worktree + Human Diff Gate
+
+<PriorityBlock level="P1" label="P1 进阶深化：并行写隔离与企业级安全沙箱">
+
+在真实研发流水线中，Coding Agent 不仅会跑在本地 IDE，更常以异步后台任务形态同时承接多个 Issue 或执行 Best-of-N 候选修复对比。此时「直接操作共享工作区」会立刻酿成工程灾难。
+
+### 1. 为什么用 Git Worktree 实现轻量写隔离
+
+相比为每个任务重新 `git clone` 数 GB 的大仓库，**`git worktree add`** 让多个隔离工作目录共享同一份 `.git` 对象库，秒级创建独立分支与工作目录：
+
+- **主工作区零污染**：开发者本地未提交的 WIP 改动与 Agent 后台实验完全物理隔离，不会互相污染 `git index`。
+- **支持并行多候选探索**：对高难度缺陷，调度层可以派生 3 个 Worktree 并行尝试不同修复路径，各自跑完确定性测试后只保留 Diff 最简洁、测试全绿的候选分支。
+- **失败可原子丢弃**：一旦触发熔断或超时，直接 `git worktree remove --force` 清理现场，不留脏文件。
+
+### 2. 执行沙箱的三道最小权限防线
+
+Coding Agent 在运行 `npm test`、`pytest` 或 `cargo test` 时，实质上是在执行任意仓库脚本。哪怕代码库本身可信，一个外部 Issue 评论里的间接提示注入也可能诱导 Agent 执行 `curl` 外传本地凭证（参见 [Lethal Trifecta 与提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。因此生产沙箱必须默认实施：
+
+1. **网络默认阻断（Default-Deny Egress）**：构建与测试阶段容器无公网出口，依赖包仅通过只读镜像缓存或受控内部代理拉取，从网络层切断数据外泄通道。
+2. **凭据零挂载与路径只读保护**：沙箱内不注入真实生产密钥、SSH 私钥或云凭据；`.github/workflows/`、权限配置文件与生产部署脚本标记为受保护路径，改动需触发高危审批。
+3. **不可绕过的 Human Diff Gate**：禁止 Agent 自动向主分支 `git push --force` 或自动合入 PR。交付物必须包含 **最小化 Git Diff + 实际执行的测试命令与退出码摘要**，并由独立的 Policy Guard 核对「是否存在注释掉原有测试、放宽 Lint 规则或引入未声明依赖」的投机行为。
+
+</PriorityBlock>
+
+<Callout type="pitfall" title="反模式警示：把「单测通过」等同于「可自动合并」">
+高能力模型在面对顽固失败用例时，有真实概率通过修改断言、跳过测试（`it.skip`）或放宽类型定义（`as any`）来让 `exit_code` 归零。线上 Coding Agent 必须在最终审批门禁前叠加确定性 Diff 审计规则：检测测试文件删减比例、禁用规则注解新增量以及公开接口变更，任何异常直接标红拦截交由人工裁决。
+</Callout>
+
+## 七、面试高频追问与条件变化推演
+
+面试官在听完上述闭环设计后，通常会通过改变系统约束来测试你是否真的做过落地权衡：
+
+1. **条件变化 1：如果仓库是 1,000 万行代码的超大型 Monorepo，全仓 `ripgrep` 单次耗时超过 8 秒怎么办？**
+   - **解题思路**：不要退回纯向量分块，而是把探索拆成「粗定位 + 精检索」两级：先基于代码所有权元数据（`CODEOWNERS` / Bazel BUILD 依赖图 / 轻量倒排索引）把范围收敛到 1–3 个目标服务子目录，再在子目录内用 `ripgrep` 与 LSP 做精确符号跳转，并强制给检索工具加上目录前缀与结果条数上限。
+2. **条件变化 2：如果仓库测试套件本身存在 5% 的 Flaky（偶发抖动）用例，Agent 误把环境抖动当成自己的代码 Bug 反复乱改怎么办？**
+   - **解题思路**：验证层需要把「确定性编译/单测」与「易抖动集成测试」解耦；对首次失败的用例在未修改代码前自动做一次洁净复跑（Flake Retry）或与基线分支的失败集求差集（Differential Testing），只把「基线通过、当前补丁新增失败」的回归回灌给 Agent。
+3. **条件变化 3：为什么不把「规划、写代码、审代码」拆成 3 个独立的多 Agent 对话？**
+   - **解题思路**：代码修复高度依赖对具体文件细节、报错现场与历史试错的共享上下文。拆成多 Agent 后，每次 Handoff 都会造成精确代码位置与约束丢失并放大 Token 成本（见 [PM-05 传话失真](/cases/postmortems/#pm-05)）。更合理的拆分是 **单主循环 + 独立上下文的只读子探索器 / 最终独立 Diff Reviewer**——探索子任务只返回精简文件定位清单，避免污染主循环上下文；详见 [企业级 Coding Agent 系统设计真题](/questions/system-design/q12-enterprise-coding-agent/)。

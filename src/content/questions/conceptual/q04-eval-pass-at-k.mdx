@@ -1,0 +1,241 @@
+---
+title: "面试官问：离线评测 90% 通过率的 Agent 为什么上线就崩？"
+shortTitle: "离线高分与线上崩塌 (pass^k)"
+summary: "从 pass@k 与 pass^k 的概率鸿沟、仅评最终文本忽略轨迹副作用、未校准 LLM-as-a-Judge 偏置及静态环境漂移四维拆解离线高分线上崩塌根因，并给出分层 CI 门禁体系。"
+priority: P0
+order: 4
+estimatedMinutes: 13
+tags:
+  - Agent 评测
+  - pass^k 可靠性
+  - Trajectory 评测
+  - LLM-as-a-Judge
+  - CI 回归门禁
+questionType: conceptual
+domain: 05-eval-posttraining
+targetLevels:
+  - L5
+  - L6
+interviewerSignal: "考察候选人能否用统计一致性指标与分层 Grader 识破离线虚假高分，建立真正拦住线上静默回归的评测与发布门禁。"
+codeLanguages: []
+relatedKnowledge:
+  - 05-eval-posttraining/agent-evaluation
+  - 05-eval-posttraining/data-flywheel-and-posttraining
+  - 07-observability-ops/observability-and-tracing
+relatedQuestions:
+  - debugging/q11-flaky-agent-regression
+  - conceptual/q01-workflow-vs-agent
+  - system-design/q13-enterprise-support-agent
+relatedCases:
+  - coding-agent
+  - postmortems
+postmortems:
+  - PM-06
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+
+## 面试官评估信号
+
+<SignalCard
+  passBar={[
+    '能准确写出并解释 pass@k（至少成功一次）与 pass^k（连续 k 次全过）的数学差异，并说明线上可靠性该看 pass^k',
+    '能指出「只评最终文本」会漏掉幸运蒙对（Lucky Guess）与隐蔽工具副作用，提出环境终态 + 轨迹（Trajectory）双层断言',
+    '能识别未校准 LLM-as-a-Judge 的常见偏置（长度/语气、位置、自我偏好）并提出人工校准与二值拆分 Rubric'
+  ]}
+  differentiators={[
+    '能现场算出直观数量级：单次 90% 的 Agent 在 pass^5 下骤降至 59.0%，若要 pass^5 达 85%，单次准确率必须推到 96.8% 以上',
+    '能落地成本可控的分层 CI 门禁（PR 快速确定性检查 → 夜间/发布前 pass^5 门禁 → 线上灰度监测与 Trace 回流飞轮）',
+    '能点明边界条件：清楚说明在带确定性单测验证器的 Coding Agent 中，pass@k 反而恰恰对齐产品本身的工作流'
+  ]}
+  redFlags={[
+    '把离线崩塌全归咎于「测试集太小，多加点 Case 就好了」，忽略评估指标与 Grader 本身失真',
+    '直接用更强的大模型给输出打 1–5 分当作发布门禁，却从未用人工盲评检验裁判的 Precision/Recall 与一致性',
+    '忽略离线干净 Mock 与生产噪声环境（限流 429、空字段、多轮模糊追问、模型版本暗改）之间的分布落差'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+离线 90% 通过率一上线就崩，本质上不是「测试题少了几道」，而是离线评测系统同时在四个维度上**制造了虚假高分**：
+
+1. **指标口径错配**：单次 90% 看起来很高，但多轮生产系统需要的是连续一致性 `pass^k`——当 $p = 0.90$ 时，$\text{pass}^5 = 0.90^5 = 59.0\%$，这意味着每 5 位连续用户里就有超过 4 成概率撞上故障；
+2. **只看最终文本，不看轨迹与终态**：放过了跳过风控工具靠猜蒙对、或先误删记录再礼貌回复的隐蔽副作用；
+3. **未校准的 LLM-as-a-Judge 裁判失真**：新 Prompt 输出更长更礼貌骗过了裁判（长度/语气偏置），却悄悄漏掉了关键工具调用（详见 [PM-06：未校准 Judge 放行线上静默回归](/cases/postmortems/#pm-06)）；
+4. **静态 Mock 温室效应**：离线接口 10ms 返回完美 JSON，线上充斥着 429 限流、脏数据与模糊多轮打断。
+
+</div>
+
+<div slot="s180">
+
+### 1. 概率鸿沟：`pass@k` 测的是上限，`pass^k` 测的才是线上可靠性
+
+设 Agent 在某类任务上的单次独立成功率为 $p$，连续独立采样运行 $k$ 次，两个指标衡量的是完全相反的工程属性（完整推导见 [Agent 评估体系与 pass^k](/knowledge/05-eval-posttraining/agent-evaluation/)）：
+
+$$
+\text{pass@}k = 1 - (1 - p)^k, \qquad \text{pass}^k = p^k
+$$
+
+用具体数字对比 $k = 5$ 时两组看似不错的单次通过率：
+
+| 单次成功率 $p$ | $\text{pass@}5$（5 次里蒙对 1 次） | $\text{pass}^5$（连续 5 次全过） | 工程含义解读 |
+| :--- | :--- | :--- | :--- |
+| $0.75$ | $99.90\%$ | **$23.73\%$** | 演示视频里看起来无所不能，上线几乎不可用 |
+| $0.90$ | $99.999\%$ | **$59.05\%$** | 离线报告「90% 高分」，线上高频偶发翻车 |
+| $0.968$ | $99.99999\%$ | **$85.00\%$** | 若要求核心链路 $\text{pass}^5 \ge 85\%$，单次稳健度必须逼近 97% |
+
+很多团队上线前拿 `pass@1` 甚至重试取最好的 `pass@3` 做汇报，却不知道多步 Agent 的采样方差极高——某些边界题一次能过、换个随机种子就漏调核心工具，线上用户可不会给你重试 5 次的机会。
+
+### 2. 终态盲区：为什么「最终回复看着对」依然是生产事故
+
+单轮问答的产物是文本，而 Agent 的产物是**改变外部世界状态的多步轨迹（Trajectory）**。只评估最终回复会漏掉三类高危回归：
+
+- **幸运蒙对（Lucky Guess）**：离线集里的静态订单状态恰好和模型猜测一致，模型压根没调查库工具就答对了；上线碰到动态实时订单立刻胡编。
+- **隐蔽副作用（Hidden Side-Effects）**：客服 Agent 最终礼貌回复「已为您退款」，但中间轨迹重复调用了两次退款接口，或误修改了同用户的另一笔正常订单。
+- **效率退化（Efficiency Drift）**：原来 3 步做完的任务新版本绕了 13 步才给出同样答案，文本得分不变，线上延迟与 Token 账单却暴涨 4 倍。
+
+因此必须用**三层 Grader 金字塔**替代单一文本判分：
+1. **底层（确定性环境终态断言）**：直接比对沙箱 DB Post-State Diff、代码仓库单测结果、合规红线与出口网络白名单；零方差、毫秒级。
+2. **中层（Trajectory 轨迹不变量检查）**：校验前置顺序（必须先 `verify_identity` 成功才能调 `issue_refund`）、必调工具是否缺失、步数上限与反死循环检查。
+3. **顶层（人工校准后的 LLM-as-a-Judge）**：只用于前两层无法覆盖的开放式语义维度（如语气合规、摘要完整性）。
+
+### 3. 未校准 LLM-as-a-Judge 的三大系统性偏置
+
+直接拿一个大模型给 Agent 输出打 1–5 分，极易复现 [PM-06](/cases/postmortems/#pm-06) 的静默灾难，常见偏置有三类：
+
+- **冗长与礼貌偏置（Verbosity Bias）**：模型倾向给字数多、排版精致、语气客气的回答打高分，即使它跳过核验工具编造了事实。
+- **位置偏置（Position Bias）**：成对 A/B 评测时，裁判模型系统性偏爱排在前面（或后面）的候选答案。
+- **自我偏好偏置（Self-Preference）**：同一模型家族打分时偏爱自身惯用的句式和思维痕迹。
+
+**校准铁律**：① 将模糊 1–5 分拆成**二值原子 Rubric（PASS / FAIL）**（例如单独判断「是否引用了工具返回的真实订单号」）；② 成对对比强制做**位置互换（Position Swap）**，两次结论冲突直接判平或交人工复核；③ 维护 100–200 条专家盲评黄金校准集，实测裁判与人工的 Precision、Recall 与 **Cohen's Kappa（要求 $\kappa \ge 0.85$）**，达不到门槛禁止作为发布阻断门禁，同时优先用跨家族模型充当裁判。
+
+### 4. 静态基准漂移与分层 CI 发布门禁
+
+离线 Mock 往往是「无菌温室」——工具永远 10ms 返回 200 干净数据，用户输入语法规范；线上却充满上游 429 限流、字段为 `null`、用户中途改口与对抗输入。同时，把所有昂贵评测全塞进每次 PR 会拖垮研发效率，必须做**分层 CI 门禁**：
+
+<TradeoffMatrix
+  caption="生产级分层评测与发布门禁体系"
+  columns={['触发时机', '运行规模与指标', '核心防线职责', '耗时与成本预算']}
+  rows={[
+    {
+      label: 'L1 · PR 快速门禁',
+      badge: '每次提交阻断',
+      cells: ['100% 确定性状态/轨迹单测 + 20–30 条 P0 哨兵用例（k=1 或高危 k=3）', '录播/确定性 Stub 回放', '秒级拦住协议破坏、必调工具遗漏与提示词明显退化', '小于 3–5 分钟，单次几美元内']
+    },
+    {
+      label: 'L2 · 夜间 / 发版门禁',
+      badge: '上线前必过',
+      cells: ['全量核心集 + 故障注入（429/超时/脏数据）+ 核心合规集 pass^5 >= 85%', '校准后 Judge + 步数/成本回归红线', '验证真实连续稳定性与延迟成本不退化，防模型静默回归', '15–40 分钟，夜间/发版前执行']
+    },
+    {
+      label: 'L3 · 线上灰度与飞轮',
+      badge: '持续校准',
+      cells: ['5% 灰度实时监测工具遗漏率、用户重问率、人工接管率', '每日抽样失败 Trace 人工归因回流基准集', '持续弥补离线分布漂移，淘汰过拟合老题', '低开销在线观测 + 周度迭代']
+    }
+  ]}
+/>
+
+</div>
+
+<div slot="prod">
+
+### 验证评测体系自身健康的 4 个元指标
+
+- **`judge_vs_human_kappa >= 0.85`**：定期用新抽样的线上样本复核 LLM 裁判与领域专家的一致性，防止「裁判自己飘了」。
+- **`critical_policy_pass_pow_5`**：高危合规/资金路径的连续 5 次全过率作为发版硬门槛。
+- **`eval_freshness_ratio`**：回归集中来自最近 30–60 天真实线上失败 Trace 的占比（详见 [数据飞轮与持续评测](/knowledge/05-eval-posttraining/data-flywheel-and-posttraining/)），防止团队对着一套两年前的静态题库自嗨过拟合。
+- **`false_green_escape_rate`**：离线门禁全绿但线上灰度被人工质检或客诉打回的比例——每次逃逸必须强制补一条确定性回归 Case 才能结案。
+
+### 什么时候不该硬套 `pass^k`？
+
+如果产品形态本身就具备**廉价且 100% 确定性的自动验证器**——最典型的是 **Coding Agent 在沙箱里跑编译器和单元测试**（见 [Coding Agent 生产案例](/cases/coding-agent/)），或者是数学证明/SQL 生成后可自动校验执行——那么在后台允许并行采样 $k$ 个候选并挑出通过单测的那一个（Best-of-$N$），此时产品真实体验对齐的恰恰是 **`pass@k`（只要有一次跑通并过验证器即可交付）**，而不必盲目追求 `pass^k`。但凡没有确定性验证器、结果直接面向终端用户的业务（客服、审批、工单、搜索问答），一律必须看 `pass^k`。
+
+</div>
+</AnswerLadder>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸答法停留在「测试集不够大、线上数据不一样」的浅层归因；高分答法用 pass@k vs pass^k 数学拆穿概率错觉，指明轨迹副作用与未校准 Judge 偏置两大隐蔽盲区，并给出成本与精度兼顾的三层 CI 门禁。">
+<div slot="weak">
+
+离线 90% 上线崩，主要原因一般是离线测试集数量太少、覆盖不了线上真实用户的长尾提问，或者开发在调 Prompt 的时候对测试集过拟合了。解决办法是把线上坏案例多捞一些回来扩充评测集，换更强的大模型来当裁判打分，并且上线前多做点人工抽测。
+
+*面试官扣分点*：完全没有提到 `pass^k` 指数衰减、没有区分终态/轨迹断言与文本打分、把「换更强模型当裁判」误以为等于「已校准的可靠裁判」，也没有给出工程可落地的 CI 分层节奏。
+
+</div>
+
+<div slot="strong">
+
+离线 90% 上线就崩，往往是评测体系在四个地方同时撒了谎：第一，**错把单次乐观指标当连续可靠性**——单次 $p=0.90$ 时连续 5 次全过率 $\text{pass}^5$ 其实只有 $59.0\%$，根本扛不住生产流量；第二，**只看最终回复不查环境和轨迹**，漏掉了没查库蒙对、重复扣款副作用和步数暴涨退化；第三，**拿未经人工校准的 LLM Judge 当裁判**，容易被冗长客套的错误回复骗出高分（PM-06）；第四，**离线 Mock 太干净**，缺了线上 429 限流、脏字段和多轮纠偏噪音。
+
+根治方案是搭三层 Grader 金字塔——能用沙箱 DB Diff 和 Trajectory 规则代码判的绝不交给大模型，开放维度拆成二值 Rubric 并和人工盲评对齐到 Cohen's Kappa 0.85 以上；CI 上拆成「PR 快速确定性哨兵 → 发版前全量故障注入 + 核心链路 `pass^5` 门禁 → 线上灰度追踪与周度 Trace 回流飞轮」。
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官连环追问：当约束条件变化时">
+<FollowupItem
+  round={1}
+  shift="CI 速度与费用约束（全量 pass^5 跑一次要 40 分钟、花费 80 美元）"
+  question="你要求上线前跑 pass^5，但全量 300 条用例每条跑 5 次就是 1500 次多轮轨迹，跑一次要 40 分钟、花 80 美元，业务每天发 6 个 PR 根本等不起，怎么落地？"
+>
+
+**绝不能把全量 `pass^5` 绑在每次 PR 上，必须按风险分层 + 异步流水线解耦：**
+
+1. **按业务风险分级采样**：300 条里通常只有 30–50 条涉及资金、权限、合规红线（P0），只有这一小撮需要 $k=5$；其余一般功能回归在 PR 阶段跑确定性单测 + $k=1$ 即可，总运行量立刻砍掉 80%。
+2. **PR 同步拦截 vs Merge Queue / Nightly 异步门禁**：PR 只跑 3 分钟内的 L1 快速哨兵集（Mock 录播零真实下游延迟，支持高并发扇出）；合并主干前或每日定时 Release Train 再跑完整 L2 `pass^5` 门禁，兼顾开发吞吐与发布质量。
+3. **动态早停（Sequential Fail-Fast）**：测 `pass^k` 要求 $k$ 次全过，意味着只要第 1 次或第 2 次已经失败，该用例的 `pass^5` 必然为 0，立刻中止剩余重复运行，实测可再省 20%–35% 失败分支成本。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="裁判精度不达标（LLM Judge 在某合规项上 Precision 只有 0.65）"
+  question="按你的做法我们做了 150 条人工盲评校准，发现 Judge 在「是否违规承诺了政策外补偿」这一项上 Precision 只有 0.65、误报一堆正常回复，下一步怎么修？"
+>
+
+**先降级给确定性规则，再拆细二值判据与边界反例，而不是盲目换更贵的模型。**
+
+1. **错误分析（Error Analysis）**：把 35% 误报样本拉出来聚类，往往发现是 Rubric 写得太宽泛（例如把「可以为您转接专员申请」误判成了「承诺补偿」）。
+2. **混合前置抽取**：把明确的数字金额、承诺动词与豁免条款用轻量正则/结构化抽取先标出来，再交给 Judge 做窄范围语义判定。
+3. **重写二值原子 Rubric + 边界 Few-Shot**：用 3–5 组「看起来像违规但实际合规」的困难负样本（Hard Negatives）锚定裁判边界，并对比不同模型家族排除自我偏好；若调完三轮 $\kappa$ 仍低于 0.80，降级为**人工抽检告警信号**，不让不靠谱的裁判阻塞 CI。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="基准集过拟合（离线分数一路涨到 96%，线上客诉却没降）"
+  question="Prompt 团队盯着离线集调了一个月，分数从 88% 涨到 96%，但线上用户重问率和人工转接率纹丝不动，怎么识别并打破刷榜假象？"
+>
+
+这是典型的 **Goodhart 定律（指标一旦成为目标就不再是好指标）**，靠三招破局：
+
+1. **严格划分 Dev Eval 与 Holdout Eval**：开发与 Prompt 迭代只能看 Dev 集的失败 Trace；发版门禁必须跑一份**开发不可见的盲测保留集（Holdout）**，一旦 Dev 分数大涨而 Holdout 停滞，立刻暴露过拟合。
+2. **滚动淘汰与线上失败注入**：建立「周度 Trace 飞轮」——每周从线上高重问、人工接管、负反馈会话中脱敏抽样 20–30 条真实难例加入评测集，同时归档已连续 3 个月 100% 饱和的老题。
+3. **绑定北极星线上代理指标**：所有离线涨分必须经过线上灰度 A/B 的真实业务指标验收（如一次解决率 FCR、工具报错率、人工升级率），离线只负责「防明显退化」，线上数据才有最终裁判权。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="外部依赖静默漂移（模型供应商暗改同版本权重，代码一行未改）"
+  question="我们自己的代码和 Prompt 两周没发布，但今天线上 Agent 的工具遗漏率突然翻倍，怀疑是外部模型厂商暗改了同别名模型的底层权重，评测体系怎么第一时间抓到？"
+>
+
+**把离线评测升级成「持续在线金丝雀探针（Synthetic Eval Probes）」+ OTel 轨迹漂移监控：**
+
+1. **定时合成探针**：每隔 2–6 小时用固定的 30 条高敏感度探针用例（覆盖严苛指令遵循、复杂工具参数填充与拒答边界）向生产模型端点发起定时评测并记录 `pass^3` 曲线——因为代码与 Prompt 零变更，探针分数阶跃下跌即可在小时级锁定模型侧静默变更。
+2. **线上 OTel 分布漂移告警**（详见 [可观测性与 OTel 追踪](/knowledge/07-observability-ops/observability-and-tracing/)）：持续监控平均步数、工具调用分布熵、空工具回复率与参数校验失败率的 7 天移动基线，配合模型版本显式快照锁定（Pin 精确日期快照而非 `latest` 别名）与备用模型一键切换预案快速止血。
+
+</FollowupItem>
+</FollowupChain>

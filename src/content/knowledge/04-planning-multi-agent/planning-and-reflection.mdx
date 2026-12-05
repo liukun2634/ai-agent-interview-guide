@@ -1,0 +1,202 @@
+---
+title: "规划分解、自我反思幻觉陷阱与外部验证器"
+shortTitle: "规划分解与外部验证"
+summary: "对比静态 DAG、ReAct 与动态 Plan-and-Execute 规划范式，剖析无外部反馈的自我反思为何反而降低准确率，并给出基于外部验证器的收敛闭环与防震荡设计。"
+priority: "P1"
+order: 10
+estimatedMinutes: 13
+tags:
+  - 规划分解
+  - ReAct
+  - 自我反思陷阱
+  - 外部验证器
+  - 收敛控制
+domain: "04-planning-multi-agent"
+mentalHurdle: "让模型凭空“再想一遍”往往会把正确答案改错；真正带来质量跃升的不是玄学自我反思，而是把编译器、测试、Schema 与规则引擎等外部真值信号接进执行闭环。"
+hasCode: false
+hasMath: false
+relatedKnowledge:
+  - 01-runtime/agent-loop
+  - 01-runtime/structured-output-and-control
+  - 02-tools-mcp/execution-sandbox
+  - 03-context-memory/files-and-memory-systems
+  - 05-eval-posttraining/agent-evaluation
+relatedQuestions:
+  - conceptual/q01-workflow-vs-agent
+  - coding/q06-bare-metal-agent-loop
+  - debugging/q09-tool-loop-and-cost-spike
+relatedCases:
+  - coding-agent
+  - computer-use-agent
+  - postmortems
+postmortems:
+  - PM-01
+---
+
+import Callout from '@components/Callout.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import DecisionFlow from '@components/DecisionFlow.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+## 三种规划范式：静态 DAG、ReAct 与动态 Plan-and-Execute
+
+面对一个需要多步工具协作的复杂任务，Agent 究竟应该“先画完整路线图再走”，还是“走一步看一步”？这取决于**环境不确定性（观测是否会推翻前期假设）**与**任务跨度（步骤数）**。工程上主流范式分为三类，以及它们的混合形态：
+
+1. **前置静态 DAG（Upfront Static DAG）**
+   在执行任何实质操作前，规划器一次性输出完整的有向无环任务图（含步骤依赖与可并行分支），随后由确定性引擎按拓扑顺序调度执行。
+   - **优势**：执行路径可审计、便于在动工前交由人工确认（HITL）、天然支持无依赖分支并发、成本预算可提前估算。
+   - **硬伤**：对环境变化极度脆弱。在代码排障或未知网页操作里，第 1 步拿到真实报错后，预先写好的第 3–6 步往往瞬间失效。
+2. **ReAct 增量闭环（Incremental Reason-Act Loop）**
+   不预先锁定长计划，每一轮仅依据当前观测决定下一步动作（`Thought -> Action -> Observation`），详见 [Agent 运行时循环](/knowledge/01-runtime/agent-loop/)。
+   - **优势**：对意外工具反馈适应力最强，2–6 步中短任务几乎零规划税。
+   - **硬伤**：超过 10–15 步且上下文充满噪声后容易出现**近视与目标漂移（Myopia & Goal Drift）**——陷在某个局部报错里死磕，忘了用户最初要解决的全局目标。
+3. **动态 Plan-and-Execute（轻量计划板 + 事件驱动重规划）**
+   把“显式宏观里程碑”与“局部 ReAct 探索”结合：开局只生成粗粒度里程碑清单并写入工作区 `plan.md`（见 [记忆系统与 Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)），每次专注推进当前里程碑；**仅当核心前提被证伪、里程碑阻塞或范围变更时才触发重规划（Event-Driven Replan）**，绝不是每执行一次工具就重写一遍整份计划。
+
+<TradeoffMatrix
+  caption="四种任务规划与执行范式对比"
+  columns={['环境不确定性容忍', '长程目标防漂移', 'Token 与延迟开销', '并行与可审计性', '典型适用场景']}
+  rows={[
+    {
+      label: '前置静态 DAG',
+      cells: [
+        '低（一步假设出错易导致下游级联失效）',
+        '高（全局依赖固定）',
+        '低（规划一次即可）',
+        '极佳（天然支持拓扑并行与前置审批）',
+        '确定性数据管道、固定合规审批流',
+      ],
+    },
+    {
+      label: '纯 ReAct 增量循环',
+      cells: [
+        '极高（每步即时响应环境反馈）',
+        '低（长程多噪声下易迷失局部细节）',
+        '中低（短任务无额外规划开销）',
+        '弱（默认串行推进，轨迹较难预判）',
+        '2–8 步实时排障、探索式问答、快速查库',
+      ],
+    },
+    {
+      label: '动态 Plan-and-Execute',
+      badge: '长程任务推荐',
+      cells: [
+        '高（允许事件驱动的局部重规划）',
+        '高（外置 plan.md 锚定里程碑与完成态）',
+        '中等（开局粗规划 + 低频重规划）',
+        '良好（宏观可审阅，里程碑内灵活执行）',
+        'Coding Agent 功能改造、深度研究报告、复杂故障定位',
+      ],
+    },
+    {
+      label: '宏阶段静态 + 微步骤 ReAct',
+      badge: '企业生产常用',
+      cells: [
+        '中高（阶段内自适应，阶段间设强校验门禁）',
+        '极高（代码级状态机锁死大阶段流转）',
+        '可控（每个阶段独立配预算上限）',
+        '极佳（易集成断点恢复与阶段级观测指标）',
+        '生产级代码发布流、企业客服多阶段处置流程',
+      ],
+    },
+  ]}
+/>
+
+## 自我反思的幻觉陷阱（The Self-Correction Fallacy）
+
+不少工程团队在看到模型一次答错后，第一反应是在工作流末尾硬插一轮“自我反思（Intrinsic Self-Reflection）”节点——把模型自己的回答原封不动喂回去，加一句提示词：“请仔细检查上面的推演和结论有没有错误，反思并给出更正后的最终版本。”
+
+大量离线评测与线上 A/B 经验都反复证明了一个反直觉事实：**在没有任何新外部环境反馈（External Feedback）注入的情况下，无依据的自我反思不仅常常无法提升准确率，反而经常拉低整体通过率。** 背后的机制非常清晰：
+
+1. **顺从偏差导致“对改错”（Sycophancy / Correct-to-Wrong Flip）**
+   经过指令对齐训练的模型对用户质疑高度敏感。当你追问“请检查是否有误并修正”时，模型往往把这解读为“你已经认定我答错了”，于是主动放弃原本正确的答案，转向一个听起来合理却错误的替代方案。只要“把对改错的概率 × 原准确率”大于“把错改对的概率 × 原错误率”，整轮反思的净收益就是负的。
+2. **同源盲区与高置信度自圆其说（Shared Blind Spots）**
+   让同一个权重、在同一段推理惯性上下文里审视自己的思路，会精准复现完全相同的知识盲区与逻辑跳过；模型不仅找不出真正的问题，还会生成一段措辞极其笃定的自我背书（Rationalization），反而干扰下游人工审核。
+3. **无信息增量的纯算力空转**
+   从信息论视角看，没有新观测进入系统时，反思节点只是在对同一先验分布做二次采样，白白增加 1.5–2 倍延迟与输出 Token 成本。
+
+<Callout type="pitfall" title="什么时候无外部工具的复核才可能有一点收益？" priority="P1">
+  无外部执行信号的纯文本复核几乎只在“**显式格式与清单漏项核对**”时偶有正收益——例如检查报告是否遗漏了用户明确要求的 5 个字段、是否违反了语气禁令，且必须切换至**干净、独立的评审上下文**（Isolated Evaluator Context）并配合二值检查清单，而非在原对话里笼统追问“你确定没错吗？”。凡是涉及事实真伪、数学推导、代码正确性或 API 语法的问题，都必须引入**外部验证器**。
+</Callout>
+
+## 有据验证闭环（Grounded Verification Loops）
+
+构建可靠 Agent 的一条核心工程信条是：**凡是确定性验证器能证明的对错，绝不交给 LLM 去猜。**
+
+所谓“有据验证闭环（Grounded Verification）”，是把 Agent 产出的候选动作或产物交给**独立于模型的客观外部系统**校验，并把精准的机器诊断结果作为下一轮观测回灌进循环。按确定性从高到低、成本从低到高，外部验证器构成四层漏斗：
+
+1. **语法、类型与结构验证层（毫秒级、零幻觉）**
+   JSON Schema / Pydantic 校验、静态类型检查（`tsc --noEmit` / `mypy`）、AST 解析器、配置文件 Linter。这类验证器配合受限解码（见 [结构化输出与控制流](/knowledge/01-runtime/structured-output-and-control/)）可在微秒到毫秒级拦下绝大多数格式与接口契约错误。
+2. **沙箱执行与语义验证层（百毫秒至秒级、高真值密度）**
+   单元测试与回归测试套件（`pytest` / `vitest`）、代码编译构建、数据库只读 `SQL EXPLAIN` / Dry-Run 计划检查、HTTP 契约模拟与沙箱运行态断言（见 [执行沙箱与隔离机制](/knowledge/02-tools-mcp/execution-sandbox/)）。Coding Agent 之所以成为目前落地最成熟的 Agent 形态，根本原因正是软件工程天然拥有编译器和自动化测试这套高质量免费真值预言机（Oracle）。
+3. **业务不变量与策略护栏层（确定性规则引擎）**
+   校验修改文件范围是否越界、Diff 行数是否超出审批阈值、金额与配额是否合法、引用句柄是否真实存在于本轮检索池、危险命令是否命中黑名单（见 [护栏系统与分级 HITL](/knowledge/06-safety-security/guardrails-and-hitl/)）。
+4. **隔离式评审模型层（仅用于开放主观维度）**
+   仅当上述三层确定性校验全部通过后，若任务还包含结构清晰度、论证完整性、可读性等无法写死规则的维度，才引入带**显式锚定评分标准**（Anchored Rubric）且经过离线一致性校准的独立 Evaluator 模型（详见 [Agent 评测工程体系](/knowledge/05-eval-posttraining/agent-evaluation/)）。
+
+> **关键工程细节：把验证输出改造成“可行动诊断（Actionable Diagnostics）”**
+> 外部验证器反馈给模型的不是越全越好。把 800 行编译警告和完整测试堆栈直接倒进上下文，只会触发 Context Rot。宿主层应当提取**失败用例名、精确文件行号、期望值与实际值 Diff、以及最小复现命令**，其余完整日志落盘为文件指针，让模型每一轮修复都直击病灶。
+
+<DecisionFlow
+  title="按任务类型选择外部验证器组合"
+  nodes={[
+    {
+      condition: '代码生成、缺陷修复或大型重构（Coding Agent）',
+      recommendation: '分层漏斗：静态类型/Lint -> 靶向单测 -> 全量回归测试 -> Diff 安全扫描',
+      badge: '强确定性闭环',
+      rationale: '按耗时从短到长串行前置过滤：先用毫秒级类型检查和靶向用例快速收敛，通过后再跑高耗时的集成测试。',
+      pitfall: '严禁允许 Agent 修改或删弱已有断言来“骗过”测试——应在沙箱中对测试文件写权限做隔离或对测试 Diff 触发强制审计。',
+    },
+    {
+      condition: '数据分析与 NL2SQL 查询生成',
+      recommendation: 'SQL AST 语法检查 + 只读 EXPLAIN 扫描行数预估 + 结果合理性断言（空集/量纲/主键唯一）',
+      badge: '防慢查询与错口径',
+      rationale: 'EXPLAIN 可在真正跑全表扫描前暴露缺失索引或笛卡尔积爆炸；结果层断言能捕获“语法合法但业务逻辑写反”的静默错误。',
+      pitfall: '不要只校验“SQL 不报错”：WHERE 条件少写一个过滤项照样返回 200 OK，必须核对字段口径与样例边界值。',
+    },
+    {
+      condition: '外部系统写操作、工单流转或 GUI Computer Use 操作',
+      recommendation: '执行前 Dry-Run / Schema 校验 + 执行后状态读回验证（Read-After-Write Verification）',
+      badge: '状态终态确认',
+      rationale: '界面点击成功或 API 返回 202 Accepted 不代表目标状态已生效，必须通过独立查询或页面 DOM/状态断言确认实际变更。',
+      pitfall: 'GUI 场景下警惕异步加载延迟导致的假阴性判断，读回校验需支持有界轮询退避而非立即判定失败重试。',
+    },
+    {
+      condition: '深度调研报告、架构方案或面向客户的复杂写作',
+      recommendation: '确定性事实校验（封闭引用句柄 + 数值一致性检查）+ 隔离上下文 Rubric Evaluator',
+      badge: '硬软结合',
+      rationale: '先把“引用存在性、数据一致性、必填章节”这些硬指标用代码锁死，再让独立评审模型只关注逻辑漏洞与论证完整性。',
+      pitfall: '严格限制主观评审修改轮次（通常 1–2 轮），避免模型为了迎合模糊评语反复改写导致文风破碎或引入新事实错误。',
+    },
+  ]}
+/>
+
+## Evaluator-Optimizer 收敛边界与防震荡机制
+
+把外部验证器或评审模型接进循环后，系统就会进入典型的 `Generate -> Verify -> Repair` 迭代闭环。如果没有收敛控制，生产中最常出现两类顽疾：
+
+- **修 A 坏 B 的震荡循环（Oscillation Loop）**：第 1 轮修通测试 A 破坏测试 B，第 2 轮修通测试 B 又破坏测试 A，如此往复直到烧光预算（见 [PM-01：死循环与重试风暴](/cases/postmortems/#pm-01)）。
+- **补丁漂移（Patch Drift）**：为了绕过某条报错反复打临时补丁，导致最终产出的代码或方案远比第 2 轮更臃肿、可读性更差。
+
+生产级验证闭环必须配套四项收敛保护机制：
+
+1. **单调进展检测（Monotonic Progress Guard）**
+   对每次验证失败计算结构化失败签名（如失败测试集合哈希 + 错误类型码 + 缺陷计数）。如果连续 2 轮出现**完全相同的错误签名**，或历史签名再次循环出现（`Sig_1 -> Sig_2 -> Sig_1`），立刻判定局部修补已陷入死胡同，强制停止盲目重试，转而触发**换策略重规划**（Replan）或上报人工接管。
+2. **负向尝试记录（Attempt Memory / Taboo List）**
+   将“已经尝试过且失败的假设 + 失败原因”以极简结构化条目附在工作区或当前轮尾部，明确禁止模型再次提出相同改动，彻底切断原地打转。
+3. **最优快照保留（Best-So-Far Rollback）**
+   每一次验证通过率上升时，运行时记录当前产物快照（如 Git Commit / 对象版本）与得分。一旦达到最大迭代上限（常见 `max_repair_rounds = 3`）仍未全绿，**回滚并交付历史得分最高的版本并附带剩余失败清单**，绝不盲目交付最后一轮可能已经改烂的产物。
+4. **验证耗时与成本硬熔断**
+   将验证器自身的执行耗时（如重型集成测试、昂贵 Judge 模型）统一计入全局时间与费用预算；低价值缺陷（Warning 级）不触发新一轮重生成，仅对阻断级（Blocker）失败放行重试。
+
+<Callout type="must-know" title="把失败信号分成“可自动修复”与“必须升级”两类" priority="P1">
+  并非所有验证失败都该喂回模型继续修。语法错、单测失败、字段缺失属于**模型可控误差**，适合进入自动修复闭环；而权限不足（403）、上游依赖宕机（503）、需求本身存在业务矛盾或涉及不可逆生产变更，则属于**环境/需求阻塞**——继续让 Agent 重试只会制造重试风暴，应在第一轮就精准识别错误码并立即中断上报。
+</Callout>
+
+<PriorityBlock level="P2" label="扩展视角：顺序修复 vs 并行搜索（Best-of-N / Tree Search）">
+  在拥有**低延迟、高保真确定性验证器**的场景（如算法题、SQL 生成、高价值代码补丁合成）中，如果单次顺序修复容易卡在错误的初始架构假设上，可以采用**推理期并行扩展（Best-of-N Sampling）**：以适度采样多样性并行生成多个独立候选方案（典型为 3–5 路），分别跑确定性验证器，直接选出通过测试且代码最简洁的胜出解。
+
+  两者的架构取舍非常明确：
+  - **在线低延迟交互 Agent**：默认选“有界顺序修复（Max 2–3 轮）+ 确定性验证”，用最低 Token 成本换稳定体验。
+  - **异步离线高难任务（如后台自动修 Bug PR）**：当单次成本可接受且测试 Oracle 足够可靠时，并行尝试 3–5 条独立解路径（必要时结合轻量分支回溯）往往比在一条死胡同里连续修 10 轮更容易突破局部最优。
+</PriorityBlock>

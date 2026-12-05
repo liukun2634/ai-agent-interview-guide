@@ -1,0 +1,29 @@
+---
+import BaseLayout from '@layouts/BaseLayout.astro';
+import PriorityExplorer from '@components/PriorityExplorer.astro';
+---
+
+<BaseLayout
+  title="考点优先级检索台"
+  description="按知识域、优先级（P0/P1/P2）、题型与个人掌握进度多维检索全部 AI Agent 面试考点。"
+>
+  <div class="mx-auto max-w-[1160px] px-4 sm:px-6 py-8 sm:py-10">
+    <header class="mb-6">
+      <div class="text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
+        Priority & Mastery Explorer
+      </div>
+      <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight m-0 mb-2" style="color: var(--text-primary)">
+        全站考点多维检索台
+      </h1>
+      <p class="text-sm leading-relaxed m-0 max-w-2xl" style="color: var(--text-secondary)">
+        支持按内容类型、8 大知识域、P0/P1/P2 优先级、真题题型及本地学习状态实时过滤，并直接标记「已掌握」或「重点复习」。
+      </p>
+    </header>
+
+    <PriorityExplorer />
+  </div>
+
+  <script>
+    import '@scripts/explorer';
+  </script>
+</BaseLayout>

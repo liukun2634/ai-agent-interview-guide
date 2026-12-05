@@ -1,0 +1,222 @@
+---
+title: "面试官问：单 Agent 和多 Agent 怎么选？怎么避免信息损耗与成本爆炸？"
+shortTitle: "单 Agent 与多 Agent 取舍"
+summary: "否定拟人化角色扮演式拆分，从上下文隔离、只读并行扇出、权限边界与模型异构四条工程动因界定单/多 Agent 选型，并落地结构化 Artifact 交接、写锁隔离与分级预算控制。"
+priority: P1
+order: 5
+estimatedMinutes: 13
+tags:
+  - 多智能体架构
+  - 上下文隔离
+  - Artifact Handoff
+  - 写冲突治理
+  - 协调税控制
+questionType: conceptual
+domain: 04-planning-multi-agent
+targetLevels:
+  - L5
+  - L6
+interviewerSignal: "考察候选人是否以真实系统隔离边界而非拟人直觉决定拓扑拆分，并能工程化解决传话失真、并行写冲突与 Token 乘法爆炸。"
+codeLanguages: []
+relatedKnowledge:
+  - 04-planning-multi-agent/multi-agent-topologies
+  - 03-context-memory/files-and-memory-systems
+  - 06-safety-security/prompt-injection-trifecta
+relatedQuestions:
+  - conceptual/q01-workflow-vs-agent
+  - system-design/q12-enterprise-coding-agent
+  - system-design/q14-deep-research-platform
+relatedCases:
+  - deep-research-agent
+  - coding-agent
+  - postmortems
+postmortems:
+  - PM-05
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+
+## 面试官评估信号
+
+<SignalCard
+  passBar={[
+    '明确反对按人类部门做拟人化角色扮演（PM + Dev + QA 群聊），坚持「默认单 Agent，按硬边界才拆分」的原则',
+    '能说出至少三条拆分多 Agent 的真实工程动因：上下文隔离、并行只读扇出、权限安全隔离、模型/工具分区',
+    '能针对传话失真、并行写冲突与 Token 成本倍增给出具体工程解（结构化 Artifact、写串行/Worktree、子代理预算上限）'
+  ]}
+  differentiators={[
+    '能结合 KV Cache 经济学解释多 Agent 为什么天然存在「前缀缓存断裂 + 背景重复加载」的协调税',
+    '能清晰区分「只读并行扇出（高收益低冲突）」与「共享状态并行写（语义冲突灾难）」的架构边界',
+    '能用线上对照指标（multi_vs_single_pass_delta、constraint_retention_rate）验证拆分是否真的带来净收益'
+  ]}
+  redFlags={[
+    '把「拆出 4 个互相发消息的 Agent」当作架构高级感的标志，却解释不清为什么不能由 1 个 Agent 调 4 个工具完成',
+    '子代理之间全部靠自由自然语言摘要交接，完全没意识到每跳交接都在丢失精确 ID 与否定约束',
+    '让多个写代码或改数据的子代理并发修改同一份目录/数据库状态，忽视语义合并冲突'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+**默认坚决用单 Agent + 正交工具 + 工作区落盘**——它有零协调税、最高的前缀 KV Cache 命中率以及最清晰的 Trace 排障链路，能干净覆盖 80%–90% 的生产任务。
+
+拆分 Multi-Agent 的唯一正当理由不是模仿人类组织架构搞「产品 + 开发 + 测试聊天室」，而是你撞上了以下**四条真实系统边界之一**：**上下文隔离**（吞掉数万 Token 噪声只吐紧凑摘要）、**并行只读扇出**（压缩端到端墙钟延迟）、**安全与权限隔离**（打破致命三角），或**异构模型与百级工具空间分区**。一旦拆分，必须用**结构化工作区 Artifact + 硬约束透传**杜绝传话失真（参见 [PM-05：多 Agent Handoff 丢包](/cases/postmortems/#pm-05)），用**读并行、写串行/Worktree 隔离**防写冲突，并用**层级预算配额 + 轻量模型下沉**锁死 Token 乘法爆炸。
+
+</div>
+
+<div slot="s180">
+
+### 1. 四条硬核拆分判据（什么时候才真的需要 Multi-Agent）
+
+结合 [多智能体拓扑与上下文隔离](/knowledge/04-planning-multi-agent/multi-agent-topologies/)，只要你的场景一条都不沾边，拆多 Agent 只会净亏延迟、效果和账单：
+
+1. **上下文隔离（Context Isolation）**：某子步骤必须翻阅几十个源码文件、抓取 20 个网页或扫读大段日志，会产生 30K+ Token 高噪声观测。把探索关进独立上下文的 Subagent，消化完脏数据后只返回 400 Token 结构化发现，彻底保住主编排器的注意力精度。
+2. **并行只读扇出（Parallel Read Fan-out）**：任务可拆分为多个互不依赖的只读检索或分析维度（如 [Deep Research 案例](/cases/deep-research-agent/) 同时并行调研 5 个子方向），用并发把串行墙钟延迟压缩 3–5 倍。
+3. **安全与权限边界（Privilege Separation）**：读取不可信外部网页/邮件的只读 Subagent **严禁**持有内部数据库写权限或外发邮件工具，从物理架构上斩断间接注入的「致命三角」（详见 [致命三角与间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
+4. **异构模型与工具空间分区（Model & Tool Specialization）**：主编排器用强推理模型做关键规划，下层大吞吐文档扫读/字段提取路由给便宜 5–10 倍的轻量模型；同时把百级企业工具按领域隔离到不同专才子代理，确保每个 Agent 的活跃工具数小于 15 个。
+
+### 2. 三大核心顽疾的工程根治方案
+
+#### 顽疾 A：信息损耗与「传话游戏」失真（Telephone Game）
+在串行多跳流水线中，如果 A 把工作靠自由散文总结交给 B、B 再转述给 C，精确订单号、边界否定词（「严禁修改公开 API」）与未验证假设会在两三跳内被磨平（[PM-05](/cases/postmortems/#pm-05)）。
+- **根治方案**：放弃自由对话式 Handoff，改用 **Shared Workspace Artifact + 强类型交接契约**（见 [文件化工作区与记忆系统](/knowledge/03-context-memory/files-and-memory-systems/)）——子代理把精确证据、源码行号、结构化 JSON 产物落盘到共享工作区，只向主 Agent 传递「Schema 校验通过的短摘要 + 不可变 Artifact 引用指针」；同时实施 **Invariant Pinning（硬不变量锚定）**，把用户原始硬约束与精确 ID 作为只读元数据字段直传每个子代理，禁止改写。
+
+#### 顽疾 B：并行写冲突与语义踩踏
+并行读很美好，但让 3 个 Subagent 同时往同一个代码仓库目录或同一张业务表里写更改，即便没撞上文本/行锁冲突，也极易制造破坏编译或业务逻辑的语义冲突。
+- **根治方案**：坚持 **「Read Parallel, Write Serialized or Partitioned」**——探索检索大胆并行，真正落盘修改要么收敛回单个持有完整上下文的 Executor 串行提交，要么在 Coding 场景下先由 Orchestrator 冻结共享接口契约，为每个并行 Worker 分配独立 **Git Worktree + 明确文件目录所有权锁**，合并前强制过统一编译与集成测试门禁。
+
+#### 顽疾 C：Token 成本爆炸（3–15 倍协调税）
+多 Agent 贵在两处：一是每个新开的 Subagent 都要重新加载背景说明，**打碎了单线程原本可以复用的前缀 KV Cache**；二是相互寒暄、重复检索和无上限派生导致总 Token 随代理数与轮次相乘增长。
+- **根治方案**：① **严格扁平拓扑**，优先采用「1 主编排器 + $K$ 个短命无状态 Worker（Orchestrator-Worker）」，将派生深度锁死在 `max_depth = 1`；② **分级硬预算**，主编排器按总预算切分每个 Worker 的 `max_steps`、`max_tokens` 与 `max_workers` 上限，绝不允许无界扇出；③ **模型分层路由**，80% 的 Worker 跑在轻量便宜模型上，且同批次并行 Worker 共享完全一致的系统前缀以复用服务端前缀缓存。
+
+### 3. 四种常见拓扑选型速查
+
+<TradeoffMatrix
+  caption="单 Agent 与主流多 Agent 拓扑工程权衡"
+  columns={['上下文效率', 'Token 成本倍数', '排障与可控性', '适用边界']}
+  rows={[
+    {
+      label: '单 Agent + 精良工具',
+      badge: '默认首选',
+      cells: ['单线程高 KV Cache 命中，大输出靠落盘治理', '1x（基准）', '最高（单一线性 Trace，零交接丢包）', '80%–90% 紧耦合、需共享完整状态的生产任务']
+    },
+    {
+      label: 'Orchestrator-Worker',
+      badge: '多 Agent 首选',
+      cells: ['极佳（高噪声探索隔离在 Worker 内）', '2x–4x（轻量 Worker 可控）', '高（主编排器集中掌控计划、配额与汇总）', '深度研究、多仓并行审计、只读多源检索与归因']
+    },
+    {
+      label: 'Router / Handoff',
+      cells: ['中（切换领域时裁剪无关工具与上下文）', '1.2x–2x', '中高（状态机清晰，但需防循环来回踢皮球）', '多业务域客服/企业助手，各域权限与工具严格隔离']
+    },
+    {
+      label: '去中心化群聊 / 辩论',
+      cells: ['差（全员反复广播历史，噪声雪球）', '5x–15x', '极低（收敛困难、易陷入空洞礼貌复读）', '仅限离线合成数据或探索研究，生产环境慎用']
+    }
+  ]}
+/>
+
+</div>
+
+<div slot="prod">
+
+### 验证「多 Agent 真的比单 Agent 值」的验收指标
+
+- **`multi_vs_single_pass_delta`**：拆分上线前必须在同一评测集上对比「强单 Agent 基线」——如果多 Agent 没带来显著的质量提升（或墙钟延迟缩短），却花了 3 倍 Token，应毫不犹豫回滚合并。
+- **`constraint_retention_rate >= 95%`**：检验用户原始硬约束在经过多跳交接后是否完整保留到最终产物中。
+- **`handoff_token_overhead_ratio`**：总消耗 Token 除以单代理等价基线，超过 `3.0x` 且无明显并发提速即触发拓扑瘦身评审。
+- **`write_conflict_rate`**：并行写分支合并冲突率或跨代理脏写事件数（生产红线应趋近于 0）。
+
+### 什么时候坚决「不该用多 Agent」？
+
+当子任务之间**强状态耦合、每一步修改都依赖上一步的全部细节**（例如在同一个核心模块内边改代码边调复杂并发 Bug，或连续多轮围绕同一张订单做细微政策沟通），拆出多个 Agent 只会把一个脑子里的上下文硬撕成碎片再花钱互相转述，结果既更慢、更贵，质量反而比调好的单 Agent 更差。
+
+</div>
+</AnswerLadder>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸答法沿用人类团队分工直觉去拆 Agent，认为「分工更细就更强」；高分答法从上下文隔离、并行读、权限边界和模型异构四条系统定律切入，并给出结构化 Artifact、写隔离与扁平分级预算的完整控损方案。">
+<div slot="weak">
+
+任务简单就用单 Agent，任务复杂就拆成多 Agent，比如做成产品经理、开发、代码审查员和测试四个角色，各司其职、互相 Review 效果会更好。为了避免信息丢失，可以让每个 Agent 交接时写详细一点的总结；为了省成本，就限制每个 Agent 最多对话 5 轮。
+
+*面试官扣分点*：掉进了典型的拟人化角色扮演陷阱，没意识到同一个基座模型戴 4 顶帽子互相写长总结，既在制造传话失真（PM-05）又在成倍放大 Token 账单；也没提读写并发冲突与权限安全边界。
+
+</div>
+
+<div slot="strong">
+
+我的默认立场是**能用单 Agent 绝不拆多 Agent**，因为单线程零协调税、KV Cache 命中率最高、排障也最直接。我只在撞上四条硬核系统边界之一时才拆：一是高噪声检索需要**上下文隔离**，二是多源只读需要**并行扇出降延迟**，三是不可信数据与高危写工具必须做**安全权限隔离**，四是大小模型与百级工具需要**异构分区**。
+
+真拆出来之后，用三板斧兜住信息损耗和成本爆炸：第一，抛弃自由聊天 Handoff，全部走**共享工作区结构化 Artifact + 不可变硬约束透传**，避免传话失真；第二，采用扁平的 **Orchestrator-Worker** 拓扑，坚持**只读并行、写入串行或 Git Worktree 分区加门禁**，杜绝写冲突；第三，把 80% 扫描类 Worker 下沉到轻量便宜模型并设死单 Worker 步数/Token 子预算与最大派生深度 1，同时在评测集上必须跑赢单 Agent 基线才准上线。
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官连环追问：当约束条件变化时">
+<FollowupItem
+  round={1}
+  shift="成本红线骤降（拆分 5 个 Worker 后效果仅涨 4%，成本却暴涨 6 倍）"
+  question="上线后老板一看账单：拆了 5 个并行子代理准确率只涨了 4%，但单次成本涨了 6 倍，要求两周内砍掉 60% 成本同时尽量保住那 4% 的效果，你怎么拆刀？"
+>
+
+按投入产出比从高到低砍四刀：
+
+1. **自适应路由（Adaptive Fan-out）**：加一个极轻量的前置复杂度分类器——70% 简单查询直接走单 Agent（成本降回 1x），只有真正跨多源、高复杂度的 30% 请求才触发并行多代理，瞬间砍掉过半总账单。
+2. **Worker 模型降级与前缀对齐**：把 5 个负责扫读和摘要的 Worker 从旗舰推理模型降级为高性价比轻量模型（单价降 5–10 倍），并让 5 个并行 Worker 共享完全一致的系统前缀模板，最大化服务端前缀 KV 复用。
+3. **收敛无效串行节点**：检查 5 个代理里有没有只是为了「角色分工」存在的串行 Review/Writer 节点，把它们合并回主编排器单次生成，只保留真正产生上下文隔离和并发提速的读 Worker。
+4. **收紧 Worker 返回上限**：给每个 Worker 设硬性 `max_steps` 与 `max_output_tokens`（强制输出紧凑 JSON 而非长篇散文），同步降低传回主代理的输入通胀。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="并行编码出现隐蔽语义冲突（Git 无文本冲突但接口行为不兼容）"
+  question="我们用 Git Worktree 让两个 Coding Subagent 并行改前端和后端代码，合并时 Git 没报文本冲突，但后端改了字段名、前端还按老字段读，集成一跑就炸，怎么在架构上根治？"
+>
+
+**Worktree 只隔离文件系统文本冲突，隔离不了跨模块契约冲突。** 必须引入「**契约先行（Contract-First Barrier）**」的两阶段编排：
+
+1. **阶段一（串行冻结共享契约）**：先由 Orchestrator 独立规划并修改共享接口定义文件（如 OpenAPI Spec、Protobuf 或共享 TypeScript 类型文件），落盘并提交为不可变基线契约。
+2. **阶段二（受限并行实现）**：把冻结后的契约路径作为只读锚点发给前端和后端两个 Worker，同时在 Worktree 权限策略里**禁止 Worker 擅自修改共享契约目录**（若发现契约不合理必须上报 Orchestrator 协调，而非私自改字段）。
+3. **阶段三（统一集成验收门禁）**：所有 Worker 交卷合并后，由 Orchestrator 运行跨端类型检查与端到端集成测试；失败则把精确报错切回单代理做集中收尾修复。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="部分 Worker 故障或被外部网页注入污染"
+  question="主编排器扇出 5 个研究 Worker 抓外部资料，其中 1 个超时挂了、另 1 个抓到的网页里藏着间接提示注入并试图夹带误导结论，主编排器怎么做到容错降级又不被污染？"
+>
+
+把每个 Worker 当成**不可信的外部微进程**对待：
+
+1. **部分失败容错（Quorum Degradation）**：主编排器使用 `Promise.allSettled` 收集结果，单 Worker 超时只标记 `status: "timeout"` 绝不拖垮整单；只要达到最低法定数量（例如成功返回大于等于 3/5 路信源）即继续汇总，并在报告中显式标注未覆盖维度。
+2. **权限最小化 + 数据面强校验**：外部检索 Worker 零内部写工具、零外发权限，即便网页注入成功也无法越权执行动作；其返回必须经过严格的 JSON Schema 校验，且每条声明必须附带原始抓取 URL 与原文摘录（Quote Verification），主编排器将 Worker 产物显式包裹在不可信数据分隔块中，并在汇总前交叉核验多源一致性。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="跨 5 个 Agent 的线上疑难定责（如何 5 分钟内定位是谁传丢了约束）"
+  question="线上有客户投诉最终方案违背了预算红线，但这笔请求横跨 1 个主编排器和 4 个子代理、一共跑了 30 步，你怎么在 5 分钟内定位到底是哪个交接边界丢了约束？"
+>
+
+靠 **分布式 Trace 树 + 交接边界契约 Diff**：
+
+1. **全链路 OTel 上下文透传**：根任务生成统一 `trace_id`，每次派发 Worker 时绑定 `parent_span_id`、`agent_role`、`worker_id` 与输入输出 `artifact_hash`，把 5 个代理的 30 步完整还原成一棵父子调用树。
+2. **边界不变量自动审计**：在每个 Handoff 入口和出口记录结构化 `pinned_invariants` 快照与产物哈希；排查时不需要人肉通读 30 轮自然语言对话，直接按调用树二分比对每个 Span 进出口的约束字段即可秒级定位「哪一跳输出开始偏离红线」，并把该条 Handoff 输入输出直接固化为回归用例。
+
+</FollowupItem>
+</FollowupChain>

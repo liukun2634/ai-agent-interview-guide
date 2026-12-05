@@ -1,0 +1,62 @@
+---
+import BaseLayout from '@layouts/BaseLayout.astro';
+import PriorityBadge from '@components/PriorityBadge.astro';
+import { getAllContent } from '@lib/navigation';
+import { entryHref } from '@lib/paths';
+
+const bundle = await getAllContent();
+const guides = bundle.guides;
+---
+
+<BaseLayout
+  title="备考路线与速查手册"
+  description="7 天 P0 突击、30 天 L5/L6 系统进阶路线与考前 15 分钟高频速查手册。"
+>
+  <div class="mx-auto max-w-[1060px] px-4 sm:px-6 py-8 sm:py-10">
+    <header class="mb-7">
+      <div class="text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
+        Preparation Guides
+      </div>
+      <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight m-0 mb-2" style="color: var(--text-primary)">
+        备考路线与考前速查
+      </h1>
+      <p class="text-sm leading-relaxed m-0 max-w-2xl" style="color: var(--text-secondary)">
+        按照剩余备考周期规划复习路径，把高回报 P0 考点和高频追问链优先掌握到位。
+      </p>
+    </header>
+
+    {guides.length > 0 ? (
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4" data-p0-dim-non-p0>
+        {guides.map((entry) => (
+          <a
+            href={entryHref('guides', entry.id)}
+            class="surface-card p-5 block transition-colors hover:border-[var(--accent-border)]"
+            data-priority={entry.data.priority}
+          >
+            <div class="flex items-center justify-between gap-2 mb-2.5">
+              <div class="flex items-center gap-2">
+                <PriorityBadge level={entry.data.priority} compact />
+                <span class="text-xs px-2 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
+                  {entry.data.guideType === 'cheat-sheet' ? '考前速查' : '备考路线'}
+                </span>
+              </div>
+              <span class="font-mono text-xs" style="color: var(--text-muted)">
+                {entry.data.estimatedMinutes} min
+              </span>
+            </div>
+            <h2 class="text-base font-bold m-0 mb-1.5" style="color: var(--text-primary)">
+              {entry.data.title}
+            </h2>
+            <p class="text-xs sm:text-sm leading-relaxed m-0" style="color: var(--text-secondary)">
+              {entry.data.summary}
+            </p>
+          </a>
+        ))}
+      </div>
+    ) : (
+      <div class="surface-subtle p-8 text-center text-sm" style="color: var(--text-muted)">
+        备考路线文档正在装配中。
+      </div>
+    )}
+  </div>
+</BaseLayout>

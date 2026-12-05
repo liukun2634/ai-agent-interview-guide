@@ -1,0 +1,322 @@
+---
+// ContextKvCacheSvg.astro — Context Memory Layout, KV Cache Prefix Stability & Anti-Pattern
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 480"
+  class="diagram-svg w-full h-auto block kv-cache-svg"
+  role="img"
+  aria-labelledby="kv-cache-title kv-cache-desc"
+>
+  <title id="kv-cache-title">上下文内存布局与 KV Cache 前缀稳定性对比</title>
+  <desc id="kv-cache-desc">
+    上方展示前缀稳定的上下文内存条布局：System Prompt 与稳定工具定义位于 KV Cache 命中区，紧接 Append-Only 历史对话与落盘文件指针，右侧设置压缩阈值线与推理预留区；下方对比头部插入时间戳或动态增删工具导致整段前缀 KV Cache 全量失效重算的反模式。
+  </desc>
+
+  <defs>
+    <marker
+      id="kv-cache-arrow-edge"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-edge)" />
+    </marker>
+    <marker
+      id="kv-cache-arrow-exec"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-exec-stroke)" />
+    </marker>
+    <marker
+      id="kv-cache-arrow-threat"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-threat-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="478"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    上下文内存布局与 KV Cache 前缀稳定性
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    Prefix-Stable Append-Only 布局 vs 头部扰动全量 Cache Miss
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- ==================== TOP SECTION: PRODUCTION BEST PRACTICE ==================== -->
+  <rect
+    x="24"
+    y="56"
+    width="872"
+    height="198"
+    rx="12"
+    fill="var(--diag-control-fill)"
+    fill-opacity="0.18"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.5"
+  />
+  <rect x="38" y="66" width="234" height="22" rx="5" fill="var(--diag-control-fill)" />
+  <text x="48" y="81" font-size="11.5" font-weight="700" fill="var(--diag-control-stroke)">
+    ✓ 推荐布局：前缀锁定 + 尾部追加
+  </text>
+
+  <!-- KV Cache HIT Bracket spanning Segment 1 + Segment 2 -->
+  <path
+    d="M 44 108 L 44 98 L 542 98 L 542 108"
+    fill="none"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.6"
+  />
+  <rect x="196" y="88" width="194" height="19" rx="9.5" fill="var(--diag-canvas)" stroke="var(--diag-control-stroke)" stroke-width="1.2" />
+  <text x="293" y="101" text-anchor="middle" font-size="10.5" font-weight="700" class="diag-mono" fill="var(--diag-control-stroke)">
+    KV Cache HIT Zone (高复用)
+  </text>
+
+  <!-- Memory Bar Segments (y=114, h=64) -->
+  <!-- Segment 1: System Prompt + Stable Tools -->
+  <rect
+    x="44"
+    y="114"
+    width="250"
+    height="64"
+    rx="8"
+    fill="var(--diag-control-fill)"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.7"
+  />
+  <text x="169" y="139" text-anchor="middle" font-size="12.5" font-weight="700" class="diag-mono" fill="var(--text-primary)">
+    System Prompt + Stable Tools
+  </text>
+  <text x="169" y="161" text-anchor="middle" font-size="11" fill="var(--diag-control-stroke)">
+    字节级不变前缀 · 固定工具顺序
+  </text>
+
+  <!-- Segment 2: Append-Only Turn History -->
+  <rect
+    x="298"
+    y="114"
+    width="244"
+    height="64"
+    rx="8"
+    fill="var(--diag-data-fill)"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.7"
+  />
+  <text x="420" y="139" text-anchor="middle" font-size="12.5" font-weight="700" class="diag-mono" fill="var(--text-primary)">
+    Append-Only Turn History
+  </text>
+  <text x="420" y="161" text-anchor="middle" font-size="11" fill="var(--diag-data-stroke)">
+    仅尾部追加新 Turn · 增量命中缓存
+  </text>
+
+  <!-- Segment 3: Large Tool Output Offloaded to File Pointer -->
+  <rect
+    x="546"
+    y="114"
+    width="184"
+    height="64"
+    rx="8"
+    fill="var(--diag-exec-fill)"
+    stroke="var(--diag-exec-stroke)"
+    stroke-width="1.7"
+  />
+  <text x="638" y="139" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">
+    大输出转文件指针
+  </text>
+  <text x="638" y="161" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--diag-exec-stroke)">
+    ref://scratch/out.log
+  </text>
+
+  <!-- Segment 4: Reserve Headroom -->
+  <rect
+    x="742"
+    y="114"
+    width="134"
+    height="64"
+    rx="8"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.5"
+    stroke-dasharray="5 3"
+  />
+  <text x="809" y="139" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-guard-stroke)">
+    预留推理空间
+  </text>
+  <text x="809" y="161" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    Thinking + Output
+  </text>
+
+  <!-- Compaction Threshold Vertical Dashed Line -->
+  <line
+    x1="736"
+    y1="90"
+    x2="736"
+    y2="206"
+    stroke="var(--diag-exec-stroke)"
+    stroke-width="2"
+    stroke-dasharray="5 3"
+  />
+  <rect x="648" y="68" width="176" height="20" rx="10" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.2" />
+  <text x="736" y="82" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--diag-exec-stroke)">
+    Compaction 阈值线 (~75–80%)
+  </text>
+
+  <!-- Bottom Callouts inside Top Section -->
+  <rect x="44" y="194" width="446" height="44" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-opacity="0.5" />
+  <text x="58" y="213" font-size="11.5" font-weight="700" fill="var(--diag-control-stroke)">
+    性能与成本收益
+  </text>
+  <text x="58" y="230" font-size="11" fill="var(--text-secondary)">
+    仅需对末尾新增 Token 做 Prefill · TTFT 显著下降 · Cached Input 成本低 75%–90%
+  </text>
+
+  <!-- Pointer Offload Arrow & Callout -->
+  <line x1="638" y1="178" x2="638" y2="192" stroke="var(--diag-exec-stroke)" stroke-width="1.6" marker-end="url(#kv-cache-arrow-exec)" />
+  <rect x="506" y="194" width="370" height="44" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-opacity="0.6" />
+  <text x="520" y="213" font-size="11.5" font-weight="700" fill="var(--diag-exec-stroke)">
+    大输出落盘 + 阈值压缩触发
+  </text>
+  <text x="520" y="230" font-size="11" fill="var(--text-secondary)">
+    50KB 日志落盘仅占 ~40 Tokens；越过阈值线触发摘要压缩归档
+  </text>
+
+  <!-- ==================== BOTTOM SECTION: ANTI-PATTERN ==================== -->
+  <rect
+    x="24"
+    y="270"
+    width="872"
+    height="168"
+    rx="12"
+    fill="var(--diag-threat-fill)"
+    fill-opacity="0.24"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.6"
+    stroke-dasharray="6 4"
+  />
+  <rect x="38" y="282" width="276" height="22" rx="5" fill="var(--diag-threat-fill)" />
+  <text x="48" y="297" font-size="11.5" font-weight="700" fill="var(--diag-threat-stroke)">
+    ✕ 反模式：头部插入时间戳 / 动态删改工具
+  </text>
+  <text x="876" y="297" text-anchor="end" font-size="11" font-weight="600" fill="var(--diag-threat-stroke)">
+    首字节变动 → 后续全量 KV 失效
+  </text>
+
+  <!-- Anti-pattern Memory Bar -->
+  <rect
+    x="44"
+    y="318"
+    width="154"
+    height="58"
+    rx="8"
+    fill="var(--diag-threat-fill)"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="2"
+  />
+  <text x="121" y="341" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-threat-stroke)">
+    头部动态扰动
+  </text>
+  <text x="121" y="361" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--text-primary)">
+    now=14:32:07 / 删工具
+  </text>
+
+  <!-- Invalidation Arrow -->
+  <line
+    x1="198"
+    y1="347"
+    x2="220"
+    y2="347"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="2"
+    marker-end="url(#kv-cache-arrow-threat)"
+  />
+
+  <!-- Full Cache Miss Span -->
+  <rect
+    x="224"
+    y="318"
+    width="652"
+    height="58"
+    rx="8"
+    fill="var(--diag-node-fill)"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.7"
+    stroke-dasharray="6 3"
+  />
+  <text x="550" y="342" text-anchor="middle" font-size="13" font-weight="700" fill="var(--diag-threat-stroke)">
+    ✕ System + Tools + 全部历史对话：100% KV Cache MISS
+  </text>
+  <text x="550" y="362" text-anchor="middle" font-size="11.5" fill="var(--text-secondary)">
+    每轮对话都被迫重新执行全量 Prefill 计算 · 延迟暴涨 · Input 账单翻倍
+  </text>
+
+  <!-- Fix Rules Strip -->
+  <rect x="44" y="390" width="832" height="34" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.2" stroke-dasharray="4 3" />
+  <text x="460" y="411" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-primary)">
+    工程修正：① 动态时间戳/会话元数据放到最新 User 消息尾部   ② 锁定 Tools 排序   ③ 禁用工具改用状态掩码而非删除定义
+  </text>
+
+  <!-- Footer Legend -->
+  <g transform="translate(26, 454)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="16" y="11" font-size="11" fill="var(--text-muted)">静态稳定前缀</text>
+
+    <rect x="104" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="120" y="11" font-size="11" fill="var(--text-muted)">只追加历史</text>
+
+    <rect x="196" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
+    <text x="212" y="11" font-size="11" fill="var(--text-muted)">落盘指针与压缩阈值</text>
+
+    <rect x="330" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
+    <text x="346" y="11" font-size="11" fill="var(--text-muted)">前缀破坏与全量重算</text>
+
+    <rect
+      x="472"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-dasharray="3 2"
+      stroke-width="1.2"
+    />
+    <text x="488" y="11" font-size="11" fill="var(--text-muted)">预留缓冲 / 治理规范</text>
+  </g>
+</svg>
+
+<style>
+  .kv-cache-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

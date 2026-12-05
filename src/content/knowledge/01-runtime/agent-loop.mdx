@@ -1,0 +1,252 @@
+---
+title: 'Agent 执行循环、停止条件与推理模型协同'
+shortTitle: 'Agent 执行循环与推理协同'
+summary: '厘清确定性工作流与开放式 Agent Harness 的控制权边界，解剖无框架裸写执行循环、四重硬停止闸门，以及推理模型在多轮工具调用中的思考签名透传与预算权衡。'
+priority: 'P0'
+order: 1
+estimatedMinutes: 14
+tags:
+  - Agent Harness
+  - 执行循环
+  - 停止条件
+  - 推理模型
+  - Interleaved Thinking
+domain: '01-runtime'
+mentalHurdle: '很多候选人把“接了工具的 while 循环”等同于 Agent，却忽略了决定生产可用性的核心不是循环本身，而是控制流边界、硬熔断闸门以及推理模型跨轮思考状态的协同。'
+hasCode: true
+hasMath: true
+diagramId: 'agent-loop'
+relatedKnowledge:
+  - '01-runtime/durable-execution'
+  - '01-runtime/structured-output-and-control'
+  - '03-context-memory/context-engineering'
+  - '07-observability-ops/latency-cost-reliability'
+relatedQuestions:
+  - 'conceptual/q01-workflow-vs-agent'
+  - 'coding/q06-bare-metal-agent-loop'
+  - 'debugging/q09-tool-loop-and-cost-spike'
+relatedCases:
+  - 'coding-agent'
+  - 'postmortems'
+postmortems:
+  - 'PM-01'
+  - 'PM-02'
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import AgentLoopSvg from '@diagrams/AgentLoopSvg.astro';
+import Callout from '@components/Callout.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+
+## 确定性工作流 vs 开放式 Agent Harness 的工程边界
+
+工程面试里，区分“写过 Demo”与“扛过生产流量”的第一个问题往往是：**什么时候应该用确定性工作流（Deterministic Workflow），什么时候才真正需要开放式 Agent Harness？**
+
+两者的本质差异不在“有没有调用大模型”或“有没有接函数调用”，而在于**控制流（Control Flow）由谁决定**：
+
+- **Deterministic Workflow（确定性工作流）**：步骤顺序、分支条件与重试路径全部由业务代码以 DAG 或有限状态机静态写死。LLM 在节点内部只充当“局部语义算子”（如意图分类、字段抽取、摘要生成），无法决定下一步要跳去哪里、要不要多调一次外部工具。
+- **Agent Harness（开放式执行框架）**：代码只提供环境接口、上下文装配规则和硬安全边界，而**每一步选哪个工具、何时重试、何时收敛结束，都由模型基于上一轮环境观测（Observation）动态决策**。
+
+生产系统踩过最多的坑，是把确定性场景硬做成开放式 Agent。如果一个发票审核链路本来就是“OCR 提取 → 查 ERP 订单 → 校验税号 → 超过阈值转人工”，强行交给开放循环不仅会让 P95 延迟抖动 3–5 倍、单次成本不可预测，还会把本可 100% 单元测试覆盖的合规路径变成概率事件。反过来，在代码修复、排障定位、深度研究这类**环境状态无法提前穷举**的场景中，写死分支图很快就会撞上组合爆炸——模型必须根据编译报错、测试输出或检索结果现场改道，此时才真正需要 Agent Harness。
+
+因此，生产上最稳健的形态几乎都不是“纯自由 Agent”，而是**外层确定性护栏 + 内层受限动态循环**的混合架构：外层由代码锁死鉴权、预算、幂等与审批闸门，内层只在受控步数和工具白名单内把规划权交给模型。
+
+<Callout type="must-know" title="控制权光谱：先用最简单的确定性拓扑，只在路径不可穷举时再让渡控制权" priority="P0">
+  架构评审时可以用一条快速判据反推：**如果把整个任务的正确执行步骤画成流程图，分支数小于 10 且每一步依赖关系固定，优先用 Workflow + 节点级 LLM；只有当下一步动作高度依赖上一步外部环境反馈（如终端报错、动态网页、未预期查询结果）时，才引入开放式 Agent Loop。**
+</Callout>
+
+<DiagramFrame
+  id="agent-loop"
+  title="Agent Harness 核心执行循环与预算熔断"
+  caption="生产级 Agent Harness 由上下文装配、推理与思考预算、并行工具调度、观测防护与截断四个闭环阶段组成，并由右侧四重终止与预算闸门持续兜底收敛。"
+  wide
+>
+  <AgentLoopSvg />
+</DiagramFrame>
+
+## 剥离框架黑盒：生产级 Agent Loop 的 50 余行裸写骨架
+
+大量抽象层很厚的编排框架会把循环藏在回调函数和图节点背后，导致线上出现 Token 暴涨、缓存失效或僵尸重试时难以定位。事实上，剥掉封装后，一个生产可用的 Agent Harness 核心控制循环只需要 50 余行 TypeScript——但**每一行都对应一类真实的生产故障**：
+
+```ts
+export async function runAgentLoop(input: AgentRunInput): Promise<AgentRunResult> {
+  const messages: Message[] = [...input.initialMessages];
+  const seenCalls = new Map<string, number>();
+  let totalTokens = 0;
+
+  for (let step = 0; step < input.maxSteps; step++) {
+    // 1. Context Assembly：保持系统提示与静态 tools 数组完全不变以命中 KV Cache
+    const remainingBudget = input.tokenCap - totalTokens;
+    const isWrapUpTurn = step === input.maxSteps - 1 || remainingBudget < input.wrapUpReserve;
+    const thinkingBudget = computeThinkingBudget(step, remainingBudget, input.baseThinkingBudget);
+
+    if (isWrapUpTurn) {
+      messages.push({ role: 'user', content: '预算即将耗尽，请勿再调用工具，直接汇总已有结论。' });
+    }
+
+    // 2. Reasoning & Thinking Budget：收尾轮用 toolChoice:'none' 禁调而非删除 tools 前缀
+    const resp = await input.llm.generate({
+      system: input.staticSystemPrompt,
+      tools: input.tools,
+      toolChoice: isWrapUpTurn ? 'none' : 'auto',
+      messages,
+      thinkingBudget,
+      signal: input.signal,
+    });
+    totalTokens += resp.usage.inputTokens + resp.usage.outputTokens;
+
+    // 闸门 A：正常终态 vs 截断异常（或收尾轮硬收敛）
+    if (isWrapUpTurn || resp.toolCalls.length === 0) {
+      messages.push({ ...resp.assistantMessage, toolCalls: undefined });
+      if (resp.stopReason === 'max_tokens') {
+        return { status: 'truncated', output: resp.text, steps: step + 1, totalTokens };
+      }
+      return { status: 'completed', output: resp.text, steps: step + 1, totalTokens };
+    }
+
+    // 闸门 B：在派发外部副作用工具之前，先执行 Token 预算硬熔断（避免执行完又丢弃结果）
+    if (totalTokens >= input.tokenCap) {
+      return { status: 'budget_exceeded', steps: step + 1, totalTokens };
+    }
+
+    // 闸门 C：Doom-Loop 检测（同样放在工具派发前，且不把未执行的 toolCalls 留在历史尾部）
+    const repeated = resp.toolCalls.some((c) => {
+      const sig = `${c.name}:${canonicalHash(c.args)}`;
+      const count = (seenCalls.get(sig) ?? 0) + 1;
+      seenCalls.set(sig, count);
+      return count > input.maxIdenticalCallRepeats;
+    });
+    if (repeated) return { status: 'loop_aborted', steps: step + 1, totalTokens };
+
+    // 原样保留 thinking blocks 与 signature，确保与下方 tool_result 严格 1:1 配对
+    messages.push(resp.assistantMessage);
+
+    // 3. Tool Dispatch / Parallel Exec：并行扇出且单工具失败不炸穿整轮
+    const settled = await Promise.allSettled(
+      resp.toolCalls.map((call) => executeToolWithTimeout(call, input.toolTimeoutMs, input.signal))
+    );
+
+    // 4. Observation Guard：清洗注入、大结果落盘截断并追加到消息尾部
+    for (let i = 0; i < resp.toolCalls.length; i++) {
+      const raw = formatSettledOutcome(settled[i]);
+      const guarded = guardAndTruncateObservation(raw, input.maxObsChars);
+      messages.push({ role: 'tool', toolCallId: resp.toolCalls[i].id, content: guarded });
+    }
+  }
+  return { status: 'max_steps_reached', steps: input.maxSteps, totalTokens };
+}
+```
+
+把这段代码对照上图的四个阶段，能立刻看清每个关键设计决策背后的工程原因：
+
+1. **上下文装配（Stage 1）**：循环中所有新增内容只做 **append-only** 追加到 `messages` 尾部，绝不在中途修改 `staticSystemPrompt`、动态重排 `tools` 顺序或塞入秒级变化的时间戳，否则每一轮都会打穿服务端的 KV Cache 前缀（详见[上下文工程与 KV Cache 优化](/knowledge/03-context-memory/context-engineering/)与 [PM-02](/cases/postmortems/#pm-02)）。
+2. **并行工具扇出（Stage 3）**：使用 `Promise.allSettled` 而非 `Promise.all`，确保当模型单轮并行调用 4 个只读检索工具、其中 1 个超时时，其余 3 个结果不会白白丢弃，超时那条则被转成清晰可读的错误 Observation 喂回模型，允许模型自行决定重试或换源。同时务必遵守协议不变量：**模型发出的每一个 `tool_call_id` 都必须按对应关系返回一个 `tool_result`**，缺失任何一条都会让下一轮 API 校验直接报错。
+3. **观测防护与截断（Stage 4）**：不要把 50KB 的终端构建日志或整页 HTML 原样塞回上下文。大输出应落盘为工件文件并只回传“头尾关键片段 + 截断行数 + 文件路径指针”，同时在此处挂载间接提示注入清洗与脱敏逻辑。
+
+## 四重硬停止闸门与 Doom-Loop 检测机制
+
+开放式循环最致命的生产事故不是“答得不够好”，而是**不收敛**——线上曾多次出现单个异常请求卡在无效重试中，几分钟内烧掉数百倍常规预算（参见 [PM-01 死循环与重试风暴](/cases/postmortems/#pm-01)）。生产 Harness 必须同时具备四道彼此互补的停止闸门：
+
+1. **Final Answer（模型自主收敛）**：判定依据不是“返回了文本”，而是**无待执行 `tool_calls` 且 `stop_reason` 明确为正常终态**（如 `end_turn` / `stop`）。若 `stop_reason` 为 `max_tokens` 或 `content_filter`，说明输出被中途截断，不能当成完整交付。
+2. **Max Steps（步数上限）**：防止轨迹无限拉长。但单纯设 `maxSteps = 20` 远远不够——如果模型每轮并行发 8 个重型工具调用，或每轮消耗 16k 思考 Token，还没走到第 10 步延迟和账单就已经击穿 SLA。
+3. **Token / Cost Cap + 优雅收尾（Wrap-Up Turn）**：同时限制累计输入/输出 Token（及单次墙钟时间 `wallClockTimeout`）。更成熟的工程做法是预留最后 1 轮“收敛缓冲”：当步数触及 `maxSteps - 1` 或剩余预算低于 `wrapUpReserve` 时，如上面代码所示**清空可用工具列表（或注入收尾提示）**，强制模型基于已收集的证据汇总当前最优结论与未完成项，而不是硬抛 `500 BudgetExceeded` 让用户白等半分钟后一无所获。
+4. **Doom-Loop Detector（死循环检测器）**：工程上最难抓的是“换着花样原地踏步”。单一的完全相同参数哈希只能拦截最愚蠢的重复调用，生产级检测器通常组合三类信号：
+   - **规范化调用签名重复**：对参数 JSON 做键名排序、空白归一化后求哈希，同一 `(tool, normalizedArgs)` 在滑动窗口内命中超过阈值（如 2–3 次）即触发熔断或强制注入反思提示。
+   - **同类错误连续复现**：工具名或参数微调（例如不断换写法查同一个不存在的列），但连续 3 轮返回同一类错误码/报错指纹（如 `PermissionDenied`、`404 NotFound`）。
+   - **状态无净进展（Zero-Progress Cycle）**：在 Coding Agent 中表现为反复在两个补丁之间来回修改同一段代码（状态哈希回到历史已访问状态 `A → B → A`），或在浏览器操作中反复点击同一个无效按钮而页面 DOM/URL 摘要无变化。
+
+<Callout type="pitfall" title="把 stop_reason = max_tokens 误判为 Final Answer，是线上静默半截回复的高发根因" priority="P0">
+  当模型在生成长代码或大段工具调用参数时撞上单轮 `max_tokens` 上限，SDK 返回的 `toolCalls` 往往为空或解析失败。如果循环代码只判断 `if (toolCalls.length === 0) return text`，系统会把残缺回复标为 `completed` 直接交付给下游，甚至触发静默数据损坏。必须显式检查 `stopReason`，区分正常收敛、长度截断与安全拒绝。
+</Callout>
+
+## 推理模型（Reasoning Models）与 Agent Loop 的协同
+
+过去基于普通 Instruct 模型的 ReAct 范式，依赖在可见文本里提示模型写出 `Thought: ... Action: ...`。随着具备原生慢思考能力的推理模型进入主流，Agent Loop 的运行时设计与协同方式发生了三项实质性变化：
+
+### 1. 交错思考（Interleaved Thinking）
+
+早期推理模型往往只在第 1 轮做一次长推理，进入多轮工具循环后很难针对新观测重新审视全局假设。**交错思考**允许模型在**每一次工具调用返回 Observation 之后、发起下一轮动作之前**重新进入内部思考阶段：如果编译报错暴露了最初的架构假设错误，模型可以在内部推理中推翻原计划、收敛排查范围，而不是机械地把错误的 5 步计划强行跑完。
+
+### 2. 加密思考签名透传（Thinking Signature Pass-Through）
+
+主流推理模型 API 为了兼顾推理连续性与安全/防篡改，在返回 `assistant` 消息时，除了可读的 `text` 与 `tool_calls`，还会附带思考块（明文摘要或加密的 `reasoning` 载荷）以及对应的**密码学签名（`signature`）**。
+
+Harness 在维护多轮 `messages` 时必须遵守两条硬规则：
+- **同一任务轮次链内原样回传**：在工具结果返回后的后续请求中，必须把前面 `assistant` 消息里附带的思考块和 `signature` **原封不动地按原顺序传回**。任何擅自删减、截断、重排或编辑都会导致两个后果之一：服务端签名校验直接报 `400 Invalid Signature`，或者模型丢失前序推演状态（“推理失忆”），退化为重复试错，同时彻底击穿 KV Cache 前缀。
+- **区分“链内保真”与“跨轮压缩边界”**：只有当一轮完整用户请求彻底收敛、开启全新的用户对话回合，或显式执行[上下文 Compaction](/knowledge/03-context-memory/context-engineering/) 时，才可以按模型提供方规范清理历史旧回合的思考块，释放上下文窗口。
+
+### 3. 思考预算 vs 循环轮数与 TTFT 延迟权衡
+
+在推理模型驱动的 Agent 中，一次完整任务的总端到端延迟可以用下面的公式近似拆解：
+
+$$T_{\text{total}} = \sum_{k=1}^{N} \left( T_{\text{prefill},k} + \frac{B_{\text{think},k} + B_{\text{out},k}}{v_{\text{decode}}} + T_{\text{tool},k} \right)$$
+
+其中 $N$ 是循环总轮数，$T_{\text{prefill},k}$ 是第 $k$ 轮的首字预填充耗时（受前缀长度与 KV Cache 命中率支配），$B_{\text{think},k}$ 和 $B_{\text{out},k}$ 分别是内部思考与可见输出的 Token 数，$v_{\text{decode}}$ 是解码吞吐速度，$T_{\text{tool},k}$ 是该轮并行工具集合的最慢木桶耗时。
+
+这个公式直接揭示了工程上最核心的**“思考深度 vs 循环轮数”张力**：
+- **过度思考陷阱（Overthinking Tax）**：给简单查文件、列目录这类机械步骤也分配 `16k` 思考预算，会导致单轮 $B_{\text{think},k} / v_{\text{decode}}$ 暴涨至十几秒，TTFT 体验极差，且模型容易在简单任务上自我怀疑、画蛇添足。
+- **欠思考引发的轮数膨胀**：相反，在复杂根因定位或跨模块改造的首轮，如果把思考预算压得过低，模型选错第一步工具或写出有缺陷的补丁，就会额外多跑 3–5 轮循环——不仅多付工具耗时 $T_{\text{tool},k}$，更糟糕的是**每多一轮都要把越来越长的上下文再做一次 Prefill**，导致总输入 Token 呈近似平方级增长。
+
+<PriorityBlock level="P1" label="动态思考预算与双速模型路由策略">
+  高阶 Agent Harness 不会对所有轮次写死同一个 `thinkingBudget`，而是按轮次角色动态调节：
+  - **首轮规划与故障恢复轮（High Effort）**：当任务刚启动，或上一轮工具返回非预期报错、测试失败时，拉高思考预算（如 `8k–16k`），让模型充分排查假设，用单轮多花 3 秒换取少走 4 轮弯路。
+  - **常规信息收集与终态格式化轮（Low / Minimal Effort）**：当计划已经清晰、只需连续读取几个已知路径或把收集齐的结果渲染成最终回答时，将思考预算降至最低档，甚至路由给低延迟轻量模型，把交互感知的 TTFT 压到亚秒级。
+</PriorityBlock>
+
+## 四种执行范式的工程权衡矩阵
+
+<TradeoffMatrix
+  caption="从确定性流水线到推理交错循环的架构权衡"
+  columns={['控制流归属', '延迟与成本特征', '异常恢复与泛化力', '可审计与确定性', '典型适用场景']}
+  rows={[
+    {
+      label: 'Deterministic Chain',
+      badge: '确定性流水线',
+      cells: [
+        '100% 代码静态编排（DAG）',
+        '最低且高度可预测，无多余轮次',
+        '弱；未预见的分支需人工补代码',
+        '极高；全链路可做确定性单测',
+        '文档抽取、合规审核、固定 ETL 管道',
+      ],
+    },
+    {
+      label: 'Router + Workflow',
+      badge: '语义路由工作流',
+      cells: [
+        '入口由模型分类，下游由代码固定执行',
+        '低；仅多 1 次轻量路由推理',
+        '中；可覆盖有限类目的多场景分流',
+        '高；各子流程边界清晰易监控',
+        '客服工单分流、多意图企业问答入口',
+      ],
+    },
+    {
+      label: 'ReAct Harness',
+      badge: '开放式执行循环',
+      cells: [
+        '模型按观测逐轮动态决策，代码守硬边界',
+        '中等波动；随轮数 N 线性到准平方增长',
+        '强；能根据工具报错自主调整路径',
+        '中；需依赖 Trace 回放与离线评测',
+        '常规工具操作、信息检索、中等复杂度客服处理',
+      ],
+    },
+    {
+      label: 'Reasoning + Loop',
+      badge: '推理模型交错循环',
+      cells: [
+        '模型在每轮观测间交错慢思考并动态规划',
+        '单轮 TTFT 较高，但复杂任务总轮数 N 更少',
+        '最强；擅长多约束权衡与深层排障自纠',
+        '中低；需透传思考签名并严控预算与熔断',
+        '软件工程修复（Coding Agent）、复杂排障、深度研究',
+      ],
+    },
+  ]}
+/>
+
+<Callout type="deep-dive" title="面试加分视角：从“怎么写循环”升维到“如何证明循环必然收敛且可恢复”" priority="P0">
+  初级实现关注把工具接进 `while` 循环跑通；Staff 级设计会主动把循环拆成三个正交问题：第一，**单次运行如何必然收敛**（四重硬闸门 + Wrap-Up 优雅收尾）；第二，**跨进程中断如何不重放副作用**（交给下一篇[状态持久化与断点恢复](/knowledge/01-runtime/durable-execution/)）；第三，**上下文与思考预算如何随轮次增长不失控**（前缀稳定保 KV Cache + 动态思考预算）。
+</Callout>

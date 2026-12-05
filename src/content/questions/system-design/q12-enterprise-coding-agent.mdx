@@ -1,0 +1,283 @@
+---
+title: "系统设计：设计千人研发团队的异步仓库级 Coding Agent 平台"
+shortTitle: "系统设计：企业级 Coding Agent"
+summary: "面向千人研发团队与百万行 Monorepo 的异步 Coding Agent 平台系统设计：覆盖容量与预算估算、6 层架构、Firecracker 预热沙箱池、Git Worktree 写隔离、代码验证闭环与 PR 合并飞轮。"
+priority: P0
+order: 12
+estimatedMinutes: 20
+tags:
+  - 系统设计
+  - Coding Agent
+  - Firecracker沙箱
+  - Git Worktree
+  - 成本预算
+questionType: system-design
+domain: 08-system-design
+targetLevels:
+  - L5
+  - L6
+interviewerSignal: "考察候选人能否跳出本地单机 IDE 插件视角，为千人组织设计具备高并发微虚机隔离沙箱、Monorepo 上下文控制、异步持久编排、零明文密钥边界与内部 PR 评测飞轮的企业级研发平台。"
+codeLanguages: []
+relatedKnowledge:
+  - 08-system-design/agent-system-design-playbook
+  - 02-tools-mcp/execution-sandbox
+  - 02-tools-mcp/tool-calling-and-codeact
+  - 03-context-memory/files-and-memory-systems
+  - 01-runtime/durable-execution
+  - 05-eval-posttraining/agent-evaluation
+relatedQuestions:
+  - coding/q06-bare-metal-agent-loop
+  - coding/q07-context-compactor
+  - debugging/q09-tool-loop-and-cost-spike
+  - system-design/q14-deep-research-platform
+relatedCases:
+  - coding-agent
+  - postmortems
+postmortems:
+  - PM-01
+  - PM-02
+  - PM-03
+  - PM-04
+---
+
+import RubricMatrix from '@components/RubricMatrix.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import Callout from '@components/Callout.astro';
+
+**题目背景**：设计一个服务 **1,000 名研发工程师**的企业级异步仓库级 Coding Agent 平台。团队核心业务托管在百万行级 Monorepo 中，支持通过 Jira/Linear 工单、CI 单测失败告警、Sentry 报错或 PR Review 评论自动触发后台编码任务，最终交付经过编译与测试验证的 Pull Request。
+
+与本地 IDE 对话式补全不同，千人异步平台的核心架构矛盾不是首字延迟（TTFT），而是：**高并发下的安全执行面隔离、Monorepo 秒级环境预热、多轮长程上下文与成本失控治理，以及把“生成代码”转化为“人类愿意直接点 Merge 的高质量 PR”**。
+
+## 职级评分标准与 60 秒白板起手
+
+<RubricMatrix
+  whiteboard60s={[
+    '先划清自治边界与量级账本：1,000 研发日均约 3,000 任务、峰值约 200 并发、单任务预算 0.8–2.0 美元；Agent 仅交付 Clean PR 草案，绝不直接合入主干',
+    '按 6 层标准骨架落笔：L1 Webhook/CI 触发网关 -> L2 Durable 异步编排器 -> L3 分层 AGENTS.md 与代码检索 -> L4 预热沙箱 + Edit/Test 闭环 -> L5 零密钥净室发 PR -> L6 OTel 与 PR 评测飞轮',
+    '重点框出执行隔离面：Warm Firecracker MicroVM 快照池 + Copy-on-Write 文件系统 + Git Worktree 写隔离，单任务冷启动从 3 分钟压到 2 秒内',
+    '点透编辑与验证闭环：暴露 6–8 个正交原语（ripgrep/AST/有界 read_file/str_replace/增量单测），强制唯一锚点替换与防删单测作弊校验',
+    '画清安全与成本防线：断网沙箱 + 私有依赖代理 + 零 Git PAT（净室代签推 PR），配合 Prefix Cache 保 85%+ 命中与 85% 软预算优雅收尾',
+    '收口演进飞轮：用过去 6 个月真实已合并 PR 建内部 SWE-bench 回归集，以 Clean Merge Acceptance Rate 和 Cost per Merged PR 驱动迭代'
+  ]}
+  dimensions={[
+    {
+      name: '仓库检索与上下文预算（Repo Search & Context Budget）',
+      l4: '对整个仓库做固定分块向量化检索，将召回的完整文件拼接进上下文，超窗后简单截断早期对话。',
+      l5: '采用 ripgrep + Tree-sitter AST + 有界窗口 read_file 迭代探索；按目录按需加载 AGENTS.md；大日志入窗前落盘句柄化并保持 Append-Only 前缀保 KV Cache。',
+      l6: '针对千万行 Monorepo 设计“BM25/向量冷启动 + 实时符号图精确钻取”混合检索；定义压缩硬不变量（文件路径、行号、未过断言）并以滞回批量压缩稳定 85%+ 缓存命中率。'
+    },
+    {
+      name: '编辑工具人体工学与验证闭环（Edit ACI & Verification Loop）',
+      l4: '使用整文件 write_file 覆写修改，改完后直接提 PR 或仅执行一次全量测试，未处理报错重试策略。',
+      l5: '以强制唯一锚点校验的 str_replace 替代整文件覆写；接入增量编译/Lint/目标单测闭环，并将报错堆栈截断为结构化可行动反馈驱动自修复。',
+      l6: '引入 LSP 符号诊断与 Bazel/Nx 受影响目标精准单测缩减循环耗时；内置 Anti-Reward-Hacking 检查（禁止删改既有测试断言、绕过 Lint 规则或触碰禁止目录）。'
+    },
+    {
+      name: '沙箱与 Git Worktree 隔离（Sandbox & Git Worktree Isolation）',
+      l4: '在共享构建机或普通 Docker 容器中直接 git clone 跑测试，环境变量挂载团队共享 Git Token 与包仓库密钥。',
+      l5: '每个任务隔离在独立 Firecracker MicroVM / gVisor 沙箱中执行，结合 Git Worktree 共享只读对象库隔离写目录；沙箱默认断网并经私有镜像缓存拉取依赖。',
+      l6: '构建定时刷新的 MicroVM 内存/磁盘预热快照池（CoW Overlay）把冷启动压至秒级；彻底实现沙箱零明文密钥，仅导出纯 git diff 经净室扫描后由短凭证 Bot 代签推 PR。'
+    },
+    {
+      name: '异步持久编排与成本控制（Async Orchestration & Cost Control）',
+      l4: '用普通消息队列加 max_steps 跑循环，进程崩溃后整任务从头重跑，按月统一看总账单。',
+      l5: '基于 Durable Workflow Event Log 持久化每轮检查点支持断点续跑与 PR 评论二次唤醒；实施步数/软硬预算/墙钟三重熔断，85% 软预算触发收尾交付部分成果。',
+      l6: '设计按组织/个人配额池 + 并发背压 + PR 积压上限（防 Review 拥堵）；入口按任务难度做模型分层路由，结合 Doom-Loop 检测器杜绝 PM-01/PM-02 双重账单击穿。'
+    },
+    {
+      name: 'PR 评测飞轮与企业治理（PR Eval Flywheel & Governance）',
+      l4: '用公开 SWE-bench 分数选模型，上线后仅统计每日生成 PR 数量与任务完成率。',
+      l5: '从公司真实历史已合并 PR 构建内部离线基准集（冻结 Base Commit + 隐藏验收测试），线上追踪 PR 合并率、返工修改率与单次合并 PR 成本。',
+      l6: '打通“Review 拒收原因 -> 失败归因聚类 -> 规范文件 AGENTS.md / Edit Tool 优化 / 内部 PR 基准扩容”的数据飞轮，并结合 CODEOWNERS 划定高危目录只读禁区与双人审批。'
+    }
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+设计千人研发团队的异步 Coding Agent 平台，核心是把**概率型代码生成**关进**强确定性执行与验证围栏**里：Agent 永远只交付经过编译、Lint 与增量单测验证的 Clean PR 草案，绝不拥有直接合入主干或接触生产密钥的权限。
+
+整体围绕 [6 层 Agent 标准架构](/knowledge/08-system-design/agent-system-design-playbook/) 展开，但把 70% 的工程重兵压在四个真正决定生死的模块上：**① Warm Firecracker MicroVM 预热池 + Git Worktree 隔离**（兼顾内核级安全与 2 秒冷启动）；**② 零明文密钥的净室发 PR 边界**（拆断 [PM-03](/cases/postmortems/#pm-03)）；**③ `ripgrep`/AST + 唯一锚点 `str_replace` + 增量单测闭环**（见 [Coding Agent 案例拆解](/cases/coding-agent/)）；**④ Durable Event Log 异步编排 + 内部历史 PR 评测飞轮**。
+
+</div>
+
+<div slot="s180">
+
+### 1. 需求边界与千人规模容量/成本估算
+
+先用 2 分钟纸背算清规模、SLA 与单位经济学，锁定所有后续架构决策的约束基准：
+
+- **流量与并发规模**：1,000 名工程师，人均工作日触发 3 次异步任务（修 CI 失败、修 Sentry 异常、补单测、小型需求实现）$\rightarrow$ 日均约 **3,000 个任务**（每月约 6.6 万任务）；考虑早高峰与发版前波峰，峰值活跃并发任务约 **150–250 个**。
+- **异步延迟 SLA**：中位端到端完成时间 4–8 分钟，P95 不超过 15 分钟；支持挂起等待人工在 PR 评论区追加指令后原上下文续跑。
+- **Token 与单任务成本账本**：典型修 Bug 任务平均 $N = 15$ 轮循环，静态前缀（精简 8 原语 Schema + 根 `AGENTS.md`）$S_0 \approx 12{,}000\text{ tokens}$，每轮代码片段与单测截断增量 $\Delta \approx 2{,}500\text{ tokens}$，累计输入为：
+
+$$
+L_{\text{in,total}} = 15 \times 12{,}000 + \frac{15 \times 14}{2} \times 2{,}500 = 442{,}500\text{ tokens}
+$$
+
+严守 Append-Only 前缀保住 **85% 以上 Prefix Cache 命中率**（防止 [PM-02](/cases/postmortems/#pm-02) 账单暴涨）并控制输出截断，单任务 LLM 成本可压在 **0.8–2.0 美元**，叠加 6 分钟 MicroVM 算力（约 0.10 美元），单次任务总成本约 **1–2 美元**；为防异常死循环击穿预算（[PM-01](/cases/postmortems/#pm-01)），单任务硬配置 **3.0 美元软停总结 / 4.0 美元硬熔断**。
+
+### 2. 六层企业级平台架构全景
+
+遵循 [系统设计 6 层白板手册](/knowledge/08-system-design/agent-system-design-playbook/)，面向千人研发落地各层职责：
+
+1. **L1 触发与协作网关**：接入 GitHub/GitLab PR 评论（`@coding-agent fix`）、CI 失败 Webhook、Jira 工单与 Slack 指令；做身份鉴权（校验触发者对该仓库的真实读/写权限）与每用户/每团队并发配额限流，通过 SSE 向 Web 控制台与 PR 时间线流式推送阶段进度。
+2. **L2 Durable 异步编排层**：基于持久化工作流引擎（Temporal 风格 Event Log）管理 `QUEUED -> SANDBOX_LEASED -> EXPLORING -> EDITING_VERIFYING -> CLEAN_ROOM_PR -> WAITING_HUMAN_REVIEW` 状态机。每轮 LLM 回复与工具结果落盘检查点，Worker 宕机秒级续跑不丢进度，支持工程师在 PR 上留 Review 意见后从同一分支断点唤醒继续修改。
+3. **L3 上下文与代码探索层**：严控仅挂载核心只读与编辑原语（规避 [PM-04 Schema 膨胀](/cases/postmortems/#pm-04)）；按目录层级懒加载 `AGENTS.md` 团队代码规范与构建命令；对超过 4KB 的编译/测试日志在入窗前落盘为工作区文件句柄（[Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)），窗口仅保留失败用例名与关键堆栈头尾；采用 75% 压到 40% 的滞回批量压缩并锚定已确认根因、修改文件列表与未通过断言。
+4. **L4 预热沙箱与编辑验证面**：Warm Firecracker MicroVM 池 + Git Worktree + `str_replace` + 增量单测与 Lint 闭环。
+5. **L5 零明文密钥安全边界**：Air-Gapped 沙箱网络 + 私有包镜像代理 + 净室 Diff 静态扫描与防作弊检查 + 独立短凭证 Bot 代签推 PR。
+6. **L6 OTel 遥测与内部 PR 评测飞轮**：全链路追踪单任务步数、缓存命中率、单测首过率、合并率与人工改动率，持续反哺内部回归集与规范文档。
+
+### 3. 三大核心子系统深度设计
+
+#### （1）Warm Firecracker MicroVM 预热池 + Git Worktree + 零明文密钥边界
+
+直接上普通 Docker 容器跑第三方依赖构建（`npm install`、`pytest`、`go test`）存在宿主机内核共享与容器逃逸风险；而每次任务冷启动拉取 10GB Monorepo 叠加依赖编译动辄耗时 3–5 分钟。生产最优解是**三级加速 + 彻底隔离**：
+
+- **定时快照预热池（Snapshot Pool）**：构建流水线每 15 分钟基于主分支 `main` 生成一份包含最新 `.git` 对象库、预热依赖缓存（`node_modules` / Bazel Disk Cache / Cargo Cache）与 Tree-sitter 索引的 **Firecracker MicroVM 内存与磁盘基线快照**。新任务到达时通过 **Copy-on-Write（CoW）Overlay** 在 **1–2 秒内**克隆启动专属微虚机，随后仅增量 `git fetch` 最近 15 分钟提交即可开工。
+- **Git Worktree 写隔离**：同一基础镜像上的并发任务各自创建独立 **Git Worktree** 检出专属任务分支，共享只读底层对象存储，写入完全互不污染；任务销毁时整台 MicroVM 与临时 Overlay 彻底回收擦除。
+- **零明文密钥与净室发 PR（Clean-Room PR Publisher）**：沙箱内**严禁注入任何 GitHub PAT、SSH 私钥、云厂商 AK/SK 或生产数据库密码**，外网默认 Deny-All，仅允许经透明代理访问企业内部只读包镜像（Artifactory/Nexus）。沙箱任务结束后只导出一个纯粹的 **`git diff` 补丁与测试报告工件**；位于沙箱外的独立净室服务对 Diff 执行三重确定性审查——① 密钥/凭证扫描（防硬编码 Secret）；② 路径策略检查（禁止修改 `.github/workflows/`、`CODEOWNERS`、安全鉴权核心配置）；③ **防测试作弊检查（Anti-Reward-Hacking）**（禁止删除既有单元测试断言或追加 `eslint-disable` / `@ts-ignore` 骗过 CI）——全部通过后才由权限仅限「推送 `agent/*` 分支 + 创建草稿 PR」的短凭证 GitHub App 代签推送。
+
+#### （2）代码探索、Edit ACI 与确定性验证闭环
+
+<TradeoffMatrix
+  caption="Coding Agent 核心执行环路的工程设计与故障拦截"
+  columns={['暴露原语', '核心工程机制', '防呆与降本收益']}
+  rows={[
+    {
+      label: '代码探索',
+      badge: '只读低噪',
+      cells: [
+        'glob、ripgrep、ast_outline、read_file(start, end)',
+        '大仓库冷启动可叠加 BM25/符号索引定位候选目录，随后切回精确 ripgrep 与有界行号读取',
+        '永远读取当前工作区最新字节，无静态向量分块滞后，每轮输入体量可控'
+      ]
+    },
+    {
+      label: '精准编辑',
+      badge: '唯一锚点',
+      cells: [
+        'str_replace(path, old_str, new_str)、create_file',
+        '强制 old_str 在目标文件 match_count === 1，保留原换行符；失败时回传附近 10 行真实片段指引修正',
+        '相比 write_file 节省 80%+ 输出 Token，彻底消除大文件懒惰省略截断'
+      ]
+    },
+    {
+      label: '闭环验证',
+      badge: '增量优先',
+      cells: [
+        'run_targeted_test、run_typecheck_lint',
+        '利用 Bazel/Nx/pytest 依赖图只跑受改动影响的目标单测；通过后再做全量受影响模块 Lint/编译',
+        '单次验证耗时从 10 分钟压至 15–40 秒，让模型在 3–5 轮内完成确定性自修复'
+      ]
+    }
+  ]}
+/>
+
+#### （3）内部 PR 评测飞轮与企业级治理
+
+不要迷信公开 SWE-bench 榜单——公开仓库和公司内部私有框架、自定义构建脚本差距巨大。平台必须建立**组织级私有评测飞轮**：
+
+- **内部 SWE-bench 回归集**：每月从公司已合并的真实 Bug Fix / 单测 PR 中脱敏抽取 150–200 个样本，冻结 `base_commit`、提取原 PR 描述与报错日志作输入，并用**剥离后的原 PR 验收单测作为隐藏 Ground Truth**。任何模型升级、编排改造或工具改动必须先在内部集上过 `pass@1` 与平均验证成本门槛。
+- **北极星业务指标（拒绝虚荣指标）**：严禁用“生成 PR 总数”考核平台——垃圾 PR 只会拖垮高级工程师的 Review 带宽！核心追踪三项硬指标：**① Clean Merge Acceptance Rate（无大幅重写最终合并率）**；**② Edit Churn Ratio（人类在合并前额外修改的行数占比）**；**③ Cost per Merged PR（平均每个真正合入主干的 PR 所消耗的总算力与 Token 费用，含失败任务分摊）**。
+
+</div>
+
+<div slot="prod">
+
+### 生产 SLO、分阶段灰度与明确不适用边界
+
+- **核心生产 SLO**：沙箱预热命中率大于 95%（冷启动 P95 小于 5 秒）；Prefix Cache 命中率大于 82%；单任务 Doom-Loop 熔断率低于 3%；安全净室零明文密钥泄露与零越权分支推送。
+- **渐进式企业落地路径**：第 1 阶段仅开放「低风险高确定性任务」（修 Lint/TypeScript 类型报错、补充单测覆盖率、升级小版本依赖）建立开发者信任；第 2 阶段开放带明确复现单测的 Bug Fix；第 3 阶段开放跨文件特性实现，同时由 `CODEOWNERS` 强制对支付、权限、数据库迁移目录要求双人人工审批。
+- **什么时候不该用异步 Coding Agent**：① 需求边界高度模糊、尚未敲定产品/API 契约的早期探索（此时应先由工程师写设计文档，强跑异步 Agent 只会产出方向全错的千行代码）；② 缺乏自动化单测与本地可复现构建环境的遗留黑盒系统（失去确定性验证信号后，Agent 只能盲写盲猜）；③ 涉及不可逆线上数据迁移或生产环境直接配置变更的高危操作。
+
+</div>
+</AnswerLadder>
+
+<Callout type="must-know" title="L6 架构加分点：千人 Coding Agent 平台最大的隐藏瓶颈往往不是算力，而是人类 Code Review 带宽" priority="P0">
+当 1,000 名工程师都能一键派发异步编码任务时，如果不做 PR 质量门禁（单测未全过严禁自动开 PR，仅留草稿/失败报告）和每人未合并 PR 并发上限（WIP Limit，如每人最多 3 个待审 Agent PR），团队很快就会被低质量 PR 淹没，导致研发集体关闭机器人通知。
+</Callout>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸答法停留在“套一个 ReAct 循环调用代码工具再推 GitHub”的单机玩具思路，完全扛不住千人并发、Monorepo 冷启动与供应链安全；高分答法从微虚机预热池、零密钥净室、增量验证闭环与人类 Review 带宽治理四个生产深水区直击要害。">
+<div slot="weak">
+
+我们会给每个任务起一个 Docker 容器把代码 `git clone` 下来，把仓库代码切片存进向量数据库做 RAG 检索，然后让大模型调 `read_file` 和 `write_file` 改代码，改完在容器里跑一遍全量单测，测试通过就用配好的机器人 GitHub Token 提交 PR。为了省钱，简单任务用小模型、复杂任务用大模型，上线后看每天提交了多少个 PR。
+
+</div>
+
+<div slot="strong">
+
+千人 Monorepo 异步平台的核心不是对话体验，而是**安全执行隔离 + 秒级冷启动 + 验证闭环 + PR 合并信噪比**。执行层绝不用共享内核容器和常驻密钥，而是每 15 分钟预构建带依赖缓存的 **Firecracker MicroVM 内存/磁盘快照池 + Git Worktree 写隔离**，CoW 2 秒起沙箱、默认断网只通内网只读包代理；代码操作用 `ripgrep`/AST + 唯一锚点 `str_replace` + Bazel/Nx 受影响目标增量单测，严守 Append-Only 前缀把单任务模型费用压在 0.8–2.0 美元。产出物仅是纯 `git diff`，经沙箱外净室做密钥扫描与防删单测校验后，才由短凭证 App 代签开 PR，并用公司真实历史 PR 基准与 Clean Merge Acceptance Rate 驱动评测飞轮。
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官连环追问：规模、安全与成本极限施压">
+<FollowupItem
+  round={1}
+  shift="仓库膨胀至 50GB Monorepo、500 万行代码、全量单测 15 分钟"
+  question="如果你们公司的 Monorepo 膨胀到 50GB、500 万行代码，单机拉代码要 10 分钟、全量单测跑 15 分钟，沙箱预热和验证闭环怎么改造才不崩？"
+>
+
+面对超大规模 Monorepo，必须在**文件系统、索引构建与测试调度**三层做增量卸载：
+
+1. **稀疏检出 + 虚拟只读挂载（Sparse Checkout / VFS）**：结合 Git Partial Clone（`--filter=blob:none`）与基于 FUSE/OverlayFS 的按需只读文件挂载，或按目标服务子目录做 Sparse Checkout，MicroVM 无需复制 50GB 全量工作树即可在秒级就绪。
+2. **远程构建缓存与增量影响图（Remote Build & Test Cache）**：构建工具（Bazel / Buck2 / Turborepo）对接只读共享远程缓存（Remote Cache），并通过依赖图计算 `affected targets`——沙箱内只编译和运行直接受 Diff 影响的几十个单测（压到 30 秒内），全量集成回归留给 PR 提交后的公司标准 CI 异步流水线。
+3. **跨仓库符号检索服务外置**：500 万行代码单靠沙箱内 `ripgrep` 扫描大目录会耗时数秒，且全仓建 AST 索引开销过高；将增量更新的 **Code Search + LSP/LSIF 符号图索引** 部署为只读集中检索服务，沙箱内工具通过内网只读代理先查全局引用，再对定位到的局部文件做实时读写。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="供应链木马与 PR 评论间接注入"
+  question="有外部贡献者在公开 Issue 或第三方开源依赖的 postinstall 脚本里埋了提示注入和窃密木马，试图把公司私密源码或环境变量偷出去。你的平台怎么保证绝对不泄露？"
+>
+
+直接用**物理拆断 [致命三角](/knowledge/06-safety-security/prompt-injection-trifecta/) 第 3 条边（外发）+ 零敏感凭据**双重封死：
+
+1. **执行面完全断网（Air-Gapped Sandbox）**：运行 `npm install`、`pytest` 和所有代码修改的 MicroVM 默认配置 `egress: deny-all`，彻底阻断 DNS 隧道与外网 HTTP/TCP 回传；依赖包只从经过企业安全扫描和哈希校验的内部只读镜像仓库获取，且默认禁用非白名单生命周期脚本执行。
+2. **沙箱内零凭据与最小源码面**：沙箱环境变量零生产密钥、零 Git Token；配合 Sparse Checkout，只暴露当前任务子项目代码而非公司全部核心算法仓，缩小爆炸半径。
+3. **净室输出审查**：外部 Issue/PR 评论作为不可信输入时，禁止模型触碰 `.github/workflows`、构建脚本与安全配置；最终产出 Diff 必须经过确定性静态扫描（Secret Scanner + 恶意外部 URL 检测）与强制人工 Code Review，确保木马无法潜入主干。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="全员批量派发引发配额打满与 PR 垃圾山"
+  question="平台上线口碑太好，周一早上几个团队把 Jira 里积压的 800 个陈年 Bug 一键批量派发给 Coding Agent：不仅瞬间打满上游 LLM 配额连累实时业务，还生成了 600 个没人来得及看、很快就冲突过期的 PR。怎么治理？"
+>
+
+平台级产品必须从**算力调度**和**研发协同流控**两头做背压治理：
+
+1. **算力隔离与优先级调度**：交互式触发（开发者在当前 PR 评论 `@agent`）走高优快车道，批量后台扫 Bug 走独立低优先级批处理队列 + 每团队 Token 预算上限，并使用独立 API 配额池（或异步 Batch 额度），绝对不能挤占线上实时业务配额。
+2. **PR WIP 限流（Work-In-Progress Cap）**：强制按工程师或小组设置未关闭 Agent PR 并发上限（例如每人最多同时存在 3 个未审核的 Agent PR）；超过上限时新任务自动排队，直到既有 PR 被合并或关闭，从源头杜绝“PR 垃圾山”拖垮 Review 文化。
+3. **可合并门槛前置过滤（Draft-Until-Green）**：单测/Lint 未全绿、或 Diff 改动行数超过团队阈值（如超过 400 行）的任务严禁自动发起正式 PR 通知 Review，只生成可查阅的诊断报告供工程师决定是否拆解任务。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="CFO 要求 3 个月内将单次合并 PR 成本砍半"
+  question="CFO 审查账单后提出硬要求：3 个月内把 Cost per Merged PR 砍掉 50%，同时保持 Clean Merge Acceptance Rate 不降。你按什么优先级动手术？"
+>
+
+按投入产出比（ROI）从高到低依次砍四刀，绝不盲目全量换弱模型导致合并率崩盘（合并率跌一半会让 Cost per Merged PR 反涨！）：
+
+1. **第一刀（立竿见影降 30%+）：根治无效燃烧与缓存泄漏**——审查 OTel Trace，砍掉超 10 轮未收敛的死循环长尾（优化错误契约与 Doom-Loop 早停），把测试日志截断外置控制 $\Delta$，确保 Prefix Cache 命中率从 65% 拉升到 88%+。
+2. **第二刀（再降 20%）：任务入口与子阶段模型分层**——用廉价高并发模型做只读代码定位探索、大日志摘要与简单 Lint/类型修复；把昂贵旗舰推理模型精准留给“跨文件根因定位与核心 Patch 生成”的 3–5 个关键回合（注意按子阶段隔离上下文，避免在同一前缀里来回换模型碎缓存）。
+3. **第三刀（提升分母“合并率”）：前置任务可解度分诊**——在起沙箱前用轻量分类器拦截信息严重缺失的模糊工单（反问作者补充复现步骤再开跑），消除 30% 注定白烧钱的无效任务。
+4. **第四刀（中长期）：基于沉淀的高质量内部 PR 轨迹评估后训练/轻量模型蒸馏**——针对高频重复的内部框架迁移、单测生成任务，用高通过率轨迹微调专属小模型替代旗舰模型调用。
+
+</FollowupItem>
+</FollowupChain>

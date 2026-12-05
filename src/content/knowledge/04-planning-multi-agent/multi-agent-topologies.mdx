@@ -1,0 +1,198 @@
+---
+title: "多智能体拓扑、上下文隔离与失败级联"
+shortTitle: "多智能体拓扑与隔离"
+summary: "回归工程第一性原理拆解多智能体的真正动因（上下文隔离、只读并行、权限边界与模型异构），对比四种主流拓扑，量化传话失真、写冲突与链式误差放大效应。"
+priority: "P1"
+order: 11
+estimatedMinutes: 15
+tags:
+  - 多智能体
+  - 上下文隔离
+  - Orchestrator-Worker
+  - Handoff
+  - 级联失败
+domain: "04-planning-multi-agent"
+mentalHurdle: "拆出多个 Agent 的工程理由从来不是模仿人类组织架构的“产品+开发+测试聊天室”，而是上下文隔离、并行扇出、权限隔离与异构模型路由；盲目拆分只会引入协调税与误差指数放大。"
+hasCode: false
+hasMath: true
+diagramId: "multi-agent-topologies"
+relatedKnowledge:
+  - 03-context-memory/context-engineering
+  - 04-planning-multi-agent/planning-and-reflection
+  - 06-safety-security/prompt-injection-trifecta
+  - 07-observability-ops/latency-cost-reliability
+relatedQuestions:
+  - conceptual/q05-multi-agent-vs-single
+  - system-design/q12-enterprise-coding-agent
+  - system-design/q14-deep-research-platform
+relatedCases:
+  - deep-research-agent
+  - coding-agent
+  - postmortems
+postmortems:
+  - PM-05
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import MultiAgentTopologiesSvg from '@diagrams/MultiAgentTopologiesSvg.astro';
+import Callout from '@components/Callout.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+## 第一性原理：什么时候才真的需要 Multi-Agent
+
+行业里最常见的一类过度设计，是用拟人化直觉搭建“产品经理 + 架构师 + 开发 + 测试”四个角色互相发消息的群聊式多智能体系统。人类组织之所以分部门，是因为单个人类精力和专业训练有限且无法瞬间共享大脑；而对 LLM 而言，让同一个基座模型戴上四顶不同 System Prompt 的帽子互相来回传话，非但不会凭空变聪明，还会引入**沉重的协调税、信息折损、翻倍延迟与成倍飙升的 Token 账单**。
+
+回归系统工程第一性原理，拆分 Subagent / Multi-Agent 只有**四条硬核工程动因**。只要你的场景一条都不满足，就应该坚定留在单 Agent 架构：
+
+1. **上下文隔离（Context Isolation）**
+   当某个子任务需要翻阅几十份源码文件、抓取 30 个网页或检索大段生产日志，会产生数万 Token 的高噪声中间观测。把这项探索隔离进独立上下文的 Subagent，让它消化全部脏数据后只向主 Agent 返回一份 300–500 Token 的结构化结论，可以彻底保护主编排器的有效工作窗口免受 Context Rot（见 [上下文工程与 KV Cache](/knowledge/03-context-memory/context-engineering/)）。
+2. **并行只读扇出（Parallel Read Fan-out）**
+   当任务存在多个相互独立的检索或分析维度（例如同时调研 5 家竞品、并行审计 4 个微服务仓库、同时验证多路假设）时，多 Worker 并行执行可将端到端墙钟延迟（Wall-Clock Latency）压缩近 $K$ 倍。
+3. **权限与安全信托边界（Privilege & Trust Boundary）**
+   把“读取外部不可信网页/邮件的只读 Agent”与“持有内部数据库写权限或发信权限的执行 Agent”拆成两个拥有不同工具集的隔离实体，通过结构化契约与策略门禁中转，是从架构层斩断**致命三角**（Lethal Trifecta）的核心手段之一（见 [致命三角与间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
+4. **模型异构路由与工具空间分区（Model Specialization & Tool Partitioning）**
+   当主链路需要昂贵的强推理模型做顶层决策，而高吞吐的信息抽取/文档扫读只需便宜快速的轻量模型时，或者当企业系统拥有上百个领域工具、全量塞进单一上下文必然引发路由幻觉时（参考 [PM-04](/cases/postmortems/#pm-04)），拆分专才 Subagent 可以同时压缩单步延迟、降低模型单价并缩小每个 Agent 的工具选择面。
+
+<Callout type="must-know" title="架构铁律：先榨干单 Agent + 正交工具，再按真实边界拆子智能体" priority="P1">
+  把“是否使用多智能体”当成衡量架构高级与否的标准是典型误区。**单 Agent + 清晰工具 + 良好的工作区落盘与压缩，能干净解决 80%–90% 的生产任务，并且拥有零协调税、最高 KV Cache 命中率与最简单的追踪回放体验。** 只有在压测或线上 Trace 中明确观测到上下文污染、串行延迟瓶颈、权限冲突或工具空间过载时，再按上述四条边界做精准拆分。
+</Callout>
+
+<DiagramFrame
+  id="multi-agent-topologies"
+  title="四种 Agent 拓扑与上下文隔离对比（2×2 选型矩阵）"
+  caption="2×2 对比四种主流架构：左上 Single Agent 作为零协调税基线；右上 Orchestrator-Worker 通过独立虚线隔离域承接高噪声并行探索；左下 Handoff 负责多领域会话交权但需严防状态丢包；右下 Evaluator-Optimizer 以独立评分标准上下文打破生成器的自我确认偏差。"
+  wide
+>
+  <MultiAgentTopologiesSvg />
+</DiagramFrame>
+
+## 四种主流拓扑深度对比
+
+围绕控制流归属与上下文可见性，生产中真正高频落地的拓扑主要有四种：
+
+- **① Single Agent + Clean Tools（单智能体基线）**：所有工具挂载在单一主循环内，上下文全局一致、无交接损耗。绝大多数复杂任务都应先以此建立评测基线。
+- **② Orchestrator-Worker / Subagents（主从隔离拓扑）**：主编排器拆解目标并派发严格限定范围的 `TaskSpec`；各 Worker 在独立干净的上下文中执行（通常只读或绑定独立沙箱），结束后仅回传结构化结果或工作区文件指针。最适合 Deep Research（见 [深度研究 Agent 案例](/cases/deep-research-agent/)）与大规模跨模块代码检索。
+- **③ Peer Handoff（对等路由交接拓扑）**：前台分诊 Agent 识别用户意图后，将当前对话控制权交接给对应领域的专才 Agent（如账单退款域 vs 技术排障域），避免所有对话反复绕回中心编排器。但多跳交接极易丢失隐式对话前提，必须配强类型的交接状态信封。
+- **④ Evaluator-Optimizer（独立评审优化闭环）**：Generator 专注产出草案或代码补丁；Evaluator 在**不含生成器纠结思维链的干净上下文**中，仅依据原始需求、确定性测试输出与评分标准（Rubric）出具可执行缺陷清单，并在严格轮次上限内驱动修复（见 [规划分解与外部验证](/knowledge/04-planning-multi-agent/planning-and-reflection/)）。
+
+<TradeoffMatrix
+  caption="四种 Agent 拓扑工程权衡矩阵"
+  columns={['上下文隔离度', '协调税与 Token 放大', '并行加速能力', '核心失效模式', '最佳适用场景']}
+  rows={[
+    {
+      label: 'Single Agent + Clean Tools',
+      badge: '默认基线',
+      cells: [
+        '无（共享单一全局上下文）',
+        '零协调税，KV Cache 复用最优',
+        '仅支持单轮并行工具调用',
+        '超长探索任务易发生 Context Rot 与工具膨胀',
+        '绝大多数单域任务、常规编码与运维排障',
+      ],
+    },
+    {
+      label: 'Orchestrator-Worker',
+      badge: '并行与隔离首选',
+      cells: [
+        '强（各 Worker 拥有独立窗口，噪声不进主窗）',
+        '中高（子前缀重复预热 + 汇总税，常见 2–5 倍 Token）',
+        '极佳（独立只读子任务天然并行扇出）',
+        '主从传话失真、并行写冲突、重复探索同一资料',
+        '深度研究、多仓库审计、Map-Reduce 风格分析',
+      ],
+    },
+    {
+      label: 'Peer Handoff（路由交接）',
+      cells: [
+        '中（按领域切分系统提示词与工具集）',
+        '中（交接次数少时接近单 Agent，多跳后失控）',
+        '弱（本质为串行控制权转移）',
+        'Handoff 状态丢包、跨部门循环踢皮球（Ping-Pong）',
+        '企业多业务线客服、边界清晰的领域专才路由',
+      ],
+    },
+    {
+      label: 'Evaluator-Optimizer',
+      cells: [
+        '强（评审者隔离生成器的沉没成本推理链）',
+        '中（每多 1 轮评审约增加 1 倍上下文开销）',
+        '弱（串联迭代，需硬限 2–3 轮）',
+        '评审标准模糊引发修 A 坏 B 震荡循环',
+        '高标准代码审查、合规文案与深度分析报告精修',
+      ],
+    },
+  ]}
+/>
+
+## 多智能体四大典型生产失效模式
+
+拆出多个 Agent 后，单机函数调用变成了**带概率不确定性的分布式系统**。线上最常踩的四个深坑如下（对应真实故障分析见 [PM-05：多 Agent Handoff 丢包与传话失真](/cases/postmortems/#pm-05)）：
+
+### 1. 传话失真（Telephone Game Distortion）
+
+Orchestrator 用自然语言给 Worker 下任务，Worker 读完原始证据后写一段自然语言摘要汇报给 Orchestrator，Orchestrator 再汇总转述给下游 Writer——每一跳自然语言压缩都会抹掉精确数字、否定条件、文件路径和边界异常。
+
+**工程解法**：推行**结构化契约 + 工件指针模式（Artifact Pointer Pattern）**。主从之间不要用大段散文传递原始事实，而是把详细证据写入共享只读工作区文件（如 `scratchpad/worker-a-findings.json`），Worker 只返回固定 Schema 的结构化摘要与精确引用路径，下游需要细节时直接读原始工件，绕过中间转述。
+
+### 2. Handoff 状态丢包（Handoff Packet Loss）
+
+在 Peer Handoff 场景下，如果分诊 Agent 只把最近两句对话或一段笼统概括转交给专才 Agent，用户在前几轮已经核验过的身份信息、明确声明的禁止项（“千万别重置我生产密钥”）以及已经试过且失败的排查动作都会神秘消失——结果专才 Agent 开口又把问题问一遍，甚至重复执行危险操作。
+
+**工程解法**：交接动作必须绑定不可变的结构化 **`HandoffEnvelope` 状态信封**，包含强制字段：`verified_facts`（已核验事实）、`hard_constraints`（用户硬约束）、`attempted_actions`（已试过动作与结果）、`handoff_reason` 以及 `raw_transcript_ref`（完整历史回溯指针），并在运行时做跨跳循环检测（同一会话禁止在 A/B 之间往返交接超过设定上限）。
+
+### 3. 并行写冲突（Write Conflicts：只读扇出容易，并行写极难）
+
+多智能体里最容易被低估的工程鸿沟在于**读与写的非对称性**。并行派 5 个 Worker 同时读代码库、查日志或搜网页非常容易，因为只读操作天然可交换、无副作用；但一旦让 3 个编码 Worker 同时去改同一个代码仓库、同一张数据库表或同一份 `plan.md`，就会立刻撞上并发分布式系统的经典噩梦：
+
+- 隐式接口假设冲突（Worker A 改了函数签名，Worker B 仍按旧签名写调用方）；
+- 同文件并发覆盖与 Git Merge 冲突；
+- 局部单测各自通过，合并到主干后集成测试全面崩盘。
+
+**工程解法**：默认坚持“**并行读 + 单点汇合写**（Fan-out Read / Fan-in Write）”——把探索和方案起草并行化，最终写操作由唯一拥有全局视野的主 Agent 串行落地。如果超大型工程确实需要并行写代码（见 [Coding Agent 实战案例](/cases/coding-agent/)），必须引入硬性资源分区：为每个写入 Worker 分配**独立的 Git Worktree 与独立分支**、在 `TaskSpec` 中声明互斥的**文件所有权锁**（File Ownership Lock），并在主干合流时强制通过**全局编译与集成测试门禁**。
+
+### 4. 级联失效与 Token 乘数爆炸
+
+上游规划器一个微小的拆解偏差（例如漏掉关键前提或派发了重叠的子任务），会被下游 5 个 Worker 同时当成权威指令卖力执行，结果 5 条分支集体跑偏，不仅任务失败，还把原本单 Agent 一倍的 Token 成本放大了数倍。
+
+<PriorityBlock level="P2" label="多智能体误差放大与协调税量化">
+  面试官在深挖多智能体可行性时，极看重候选人能否用简洁定量模型说明**可靠性衰减**与**成本放大**。
+
+  **一、链式与扇出误差复合放大**
+
+  假设一条串行多智能体流水线包含 $n$ 个依次交接的环节（例如分诊 → 规划 → 编码 → 审查 → 发布），各环节独立完成且不出隐蔽错误的可靠性为 $p \in (0, 1)$；而在主从并行拓扑中，假设编排器成功率为 $p_{\text{orch}}$，且最终汇总强依赖全部 $M$ 个并行 Worker 均成功（单 Worker 可靠性为 $p_{\text{w}}$），在缺乏重试与降级补偿时，端到端成功率为：
+
+  $$
+  \begin{aligned}
+  P_{\text{chain}} &= p^n \\
+  P_{\text{all}} &= p_{\text{orch}} \cdot p_{\text{w}}^M
+  \end{aligned}
+  $$
+
+  代入具体数值即可看出其严酷程度：即使每个 Agent 单独看已经达到 $p = 0.90$ 的较高准确率，串联 $n = 5$ 跳后系统端到端成功率会直接跌至 $0.90^5 \approx 0.590$（超过 40% 的失败率）；串联 10 跳时更会跌至 $0.90^{10} \approx 0.349$。反过来讲，要在 5 跳链路下守住 $P_{\text{chain}} \ge 0.90$ 的线上 SLA，每个单跳环节的平均可靠性必须硬生生拉高到 $p \ge 0.90^{1/5} \approx 0.979$——这正是为什么**非必要绝不拉长 Agent 串联跳数**，且每个关键交接点都必须用确定性验证器托底而非纯靠模型概率过关。
+
+  **二、协调税与 Token 放大账本**
+
+  在并行主从架构下，虽然端到端墙钟延迟可以从串行的 $O(M \cdot L_{\text{w}})$ 压缩到并行的 $O(L_{\text{w}} + L_{\text{merge}})$，但每个 Subagent 都要各自承载冷启动前缀、任务简报 $B_i$、局部多轮探索成本 $T_{\text{worker}, i}$ 以及回传汇总 $R_i$，总计算量满足：
+
+  $$
+  \begin{aligned}
+  T_{\text{multi}} &= T_{\text{orch}} + \sum_{i=1}^{M} \left( T_{\text{worker}, i} + B_i + R_i \right)
+  \end{aligned}
+  $$
+
+  由于不同 Worker 之间缺乏彼此的实时观测（容易重复检索同一份公共文档或重复验证相似假设），再加上反复冷启动系统前缀与主从拆解汇总开销，线上实测多智能体方案的总 Token 消耗普遍比精良的单 Agent 高出 **$2\times$ 到 $5\times$**。因此，多智能体本质上是**用更多的 Token 预算去换取更低的墙钟延迟、更干净的主上下文或更强的安全隔离**，绝不是省钱工具（详见 [延迟、成本与可靠性建模](/knowledge/07-observability-ops/latency-cost-reliability/)）。
+</PriorityBlock>
+
+## 生产级多智能体编排检查清单
+
+当架构评估确认必须落地多智能体时，运行时框架至少需要补齐以下四项底线能力：
+
+- **分布式链路追踪贯通**：主 Agent 向 Subagent 派发任务时透传统一的 `trace_id` 与父子 `span_id`，确保一次请求裂变出的所有子调用、Token 消耗与失败原因都能在同一棵执行树中还原（见 [可观测性与追踪体系](/knowledge/07-observability-ops/observability-and-tracing/)）。
+- **全局共享预算与递归深度硬锁**：所有子智能体必须从根任务的同一份预算池（总 Token、总费用、总墙钟时间）扣减配额，并强制设定 `max_spawn_depth`（生产常规限制为 1–2 层），严禁 Worker 无限递归派生子 Worker 制造指数级成本爆炸。
+- **单 Worker 容错与部分降级语义**：并行扇出时不要一损俱损；为非关键探索分支设置单节点超时与有界重试，允许编排器在 5 路返回 4 路时显式携带局部缺失说明完成综合，而非整体雪崩报错。
+- **契约先行与清晰读写边界**：把主从/交接输入输出固化为强类型 Schema，坚持“并行只读探索、串行或 Worktree 隔离写入”，用工程确定性兜住模型协作的不确定性。
+
+<Callout type="pitfall" title="警惕无界自由群聊（Autonomous Group Chat）进入生产环境" priority="P1">
+  让多个 Agent 在没有确定性状态机约束的共享聊天室里轮流发言、自主决定何时结束，是最难调试、最难评测、成本最不可控的拓扑。生产编排应当优先选择**有界层级（Orchestrator-Worker）**或**代码驱动的确定性状态机路由**，让控制流归代码、推理判断归模型。
+</Callout>

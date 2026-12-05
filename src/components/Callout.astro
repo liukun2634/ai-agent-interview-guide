@@ -1,0 +1,88 @@
+---
+import type { Priority } from '@lib/navigation';
+import PriorityBadge from './PriorityBadge.astro';
+
+interface Props {
+  type: 'must-know' | 'deep-dive' | 'pitfall';
+  title?: string;
+  priority?: Priority;
+}
+
+const { type, title, priority } = Astro.props;
+
+const META = {
+  'must-know': {
+    defaultTitle: '面试核心要点',
+    icon: '◆',
+    cls: 'callout--must',
+  },
+  'deep-dive': {
+    defaultTitle: '底层原理深挖',
+    icon: '◈',
+    cls: 'callout--deep',
+  },
+  pitfall: {
+    defaultTitle: '高频误区与避坑',
+    icon: '▲',
+    cls: 'callout--pitfall',
+  },
+};
+
+const cfg = META[type] ?? META['must-know'];
+---
+
+<aside class:list={['callout my-6 rounded-xl border p-4', cfg.cls]}>
+  <div class="callout-head flex items-center justify-between gap-2 mb-2">
+    <div class="flex items-center gap-2 font-bold text-sm">
+      <span aria-hidden="true">{cfg.icon}</span>
+      <span>{title ?? cfg.defaultTitle}</span>
+    </div>
+    {priority && <PriorityBadge level={priority} compact />}
+  </div>
+  <div class="callout-body text-sm leading-relaxed">
+    <slot />
+  </div>
+</aside>
+
+<style>
+  .callout {
+    border-left-width: 4px;
+  }
+
+  .callout--must {
+    background-color: var(--accent-soft);
+    border-color: var(--accent-border);
+    border-left-color: var(--accent);
+  }
+  .callout--must .callout-head {
+    color: var(--accent);
+  }
+
+  .callout--deep {
+    background-color: var(--bg-subtle);
+    border-color: var(--border-strong);
+    border-left-color: var(--diag-data-stroke);
+  }
+  .callout--deep .callout-head {
+    color: var(--diag-data-stroke);
+  }
+
+  .callout--pitfall {
+    background-color: var(--warn-bg);
+    border-color: var(--warn-border);
+    border-left-color: var(--warn-fg);
+  }
+  .callout--pitfall .callout-head {
+    color: var(--warn-fg);
+  }
+
+  .callout-body {
+    color: var(--text-secondary);
+  }
+  .callout-body :global(> :first-child) {
+    margin-top: 0;
+  }
+  .callout-body :global(> :last-child) {
+    margin-bottom: 0;
+  }
+</style>

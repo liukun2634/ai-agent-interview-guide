@@ -1,0 +1,135 @@
+---
+export interface TraceStep {
+  step: string;
+  actor: 'llm' | 'tool' | 'sandbox' | 'guard' | 'subagent' | 'human';
+  duration?: string;
+  tokens?: string;
+  status: 'ok' | 'warn' | 'fail' | 'cached';
+  detail: string;
+}
+
+interface Props {
+  title?: string;
+  steps: TraceStep[];
+}
+
+const { title = '执行轨迹 Trace 时间线', steps } = Astro.props;
+
+const ACTOR_META: Record<TraceStep['actor'], { label: string; bg: string; fg: string; border: string }> = {
+  llm: { label: 'LLM', bg: 'var(--diag-control-fill)', fg: 'var(--diag-control-stroke)', border: 'var(--diag-control-stroke)' },
+  tool: { label: 'TOOL', bg: 'var(--diag-exec-fill)', fg: 'var(--diag-exec-stroke)', border: 'var(--diag-exec-stroke)' },
+  sandbox: { label: 'SANDBOX', bg: 'var(--diag-data-fill)', fg: 'var(--diag-data-stroke)', border: 'var(--diag-data-stroke)' },
+  guard: { label: 'GUARD', bg: 'var(--diag-guard-fill)', fg: 'var(--diag-guard-stroke)', border: 'var(--diag-guard-stroke)' },
+  subagent: { label: 'SUBAGENT', bg: 'var(--diag-obs-fill)', fg: 'var(--diag-obs-stroke)', border: 'var(--diag-obs-stroke)' },
+  human: { label: 'HITL', bg: 'var(--p1-bg)', fg: 'var(--p1-fg)', border: 'var(--p1-border)' },
+};
+
+const STATUS_META: Record<TraceStep['status'], { label: string; cls: string }> = {
+  ok: { label: 'OK', cls: 'tt-status--ok' },
+  cached: { label: 'CACHED', cls: 'tt-status--cached' },
+  warn: { label: 'WARN', cls: 'tt-status--warn' },
+  fail: { label: 'FAIL', cls: 'tt-status--fail' },
+};
+---
+
+<section class="trace-timeline my-6 surface-card overflow-hidden" aria-label={title}>
+  <div class="border-b px-4 py-2.5 flex items-center justify-between gap-2" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+    <span class="text-sm font-bold" style="color: var(--text-primary)">{title}</span>
+    <span class="text-xs font-mono" style="color: var(--text-muted)">{steps.length} spans</span>
+  </div>
+
+  <ol class="!m-0 !p-4 list-none space-y-3">
+    {steps.map((item, idx) => {
+      const actor = ACTOR_META[item.actor] ?? ACTOR_META.llm;
+      const st = STATUS_META[item.status] ?? STATUS_META.ok;
+      return (
+        <li class="tt-row relative pl-6">
+          {idx < steps.length - 1 && <span class="tt-rail" aria-hidden="true"></span>}
+          <span class="tt-dot" style={`border-color: ${actor.border}; background-color: ${actor.bg}`} aria-hidden="true"></span>
+
+          <div class="rounded-lg border p-3" style="border-color: var(--border-subtle); background-color: var(--bg-page)">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <span
+                  class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border"
+                  style={`background-color: ${actor.bg}; color: ${actor.fg}; border-color: ${actor.border}`}
+                >
+                  {actor.label}
+                </span>
+                <span class="text-sm font-semibold" style="color: var(--text-primary)">
+                  {item.step}
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                {item.duration && (
+                  <span class="px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
+                    {item.duration}
+                  </span>
+                )}
+                {item.tokens && (
+                  <span class="px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
+                    {item.tokens}
+                  </span>
+                )}
+                <span class:list={['tt-status', st.cls]}>{st.label}</span>
+              </div>
+            </div>
+
+            <p class="!m-0 text-xs sm:text-sm leading-relaxed" style="color: var(--text-secondary)">
+              {item.detail}
+            </p>
+          </div>
+        </li>
+      );
+    })}
+  </ol>
+</section>
+
+<style>
+  .tt-rail {
+    position: absolute;
+    left: 6px;
+    top: 16px;
+    bottom: -16px;
+    width: 2px;
+    background-color: var(--border-subtle);
+  }
+
+  .tt-dot {
+    position: absolute;
+    left: 1px;
+    top: 12px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    border: 2px solid;
+  }
+
+  .tt-status {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.12rem 0.45rem;
+    border-radius: 4px;
+  }
+
+  .tt-status--ok {
+    background-color: var(--pass-bg);
+    color: var(--pass-fg);
+  }
+
+  .tt-status--cached {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .tt-status--warn {
+    background-color: var(--warn-bg);
+    color: var(--warn-fg);
+  }
+
+  .tt-status--fail {
+    background-color: var(--fail-bg);
+    color: var(--fail-fg);
+  }
+</style>

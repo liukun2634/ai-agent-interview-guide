@@ -1,0 +1,83 @@
+---
+interface Props {
+  passBar: string[];
+  differentiators: string[];
+  redFlags: string[];
+}
+
+const { passBar, differentiators, redFlags } = Astro.props;
+---
+
+<section class="signal-card my-6 surface-card overflow-hidden" aria-label="面试官评分信号卡">
+  <div class="border-b px-4 py-2.5 flex items-center justify-between" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+    <span class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-primary)">
+      面试官评估信号卡 · Interviewer Rubric Signals
+    </span>
+  </div>
+
+  <div class="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x" style="border-color: var(--border-subtle)">
+    <div class="p-4">
+      <div class="sc-col-head sc-col-head--pass">
+        <span aria-hidden="true">◉</span>
+        <span>及格底线 (Pass Bar)</span>
+      </div>
+      <ul class="!m-0 !pl-4 space-y-1.5 text-sm leading-relaxed" style="color: var(--text-secondary)">
+        {passBar.map((item) => (
+          <li>{item}</li>
+        ))}
+      </ul>
+    </div>
+
+    <div class="p-4">
+      <div class="sc-col-head sc-col-head--diff">
+        <span aria-hidden="true">★</span>
+        <span>高分亮点 (Differentiators)</span>
+      </div>
+      <ul class="!m-0 !pl-4 space-y-1.5 text-sm leading-relaxed" style="color: var(--text-secondary)">
+        {differentiators.map((item) => (
+          <li>{item}</li>
+        ))}
+      </ul>
+    </div>
+
+    <div class="p-4">
+      <div class="sc-col-head sc-col-head--flag">
+        <span aria-hidden="true">✕</span>
+        <span>减分雷区 (Red Flags)</span>
+      </div>
+      <ul class="!m-0 !pl-4 space-y-1.5 text-sm leading-relaxed" style="color: var(--text-secondary)">
+        {redFlags.map((item) => (
+          <li>{item}</li>
+        ))}
+      </ul>
+    </div>
+  </div>
+</section>
+
+<style>
+  .sc-col-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.78rem;
+    font-weight: 700;
+    padding: 0.22rem 0.58rem;
+    border-radius: 6px;
+    margin-bottom: 0.75rem;
+  }
+
+  .sc-col-head--pass {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .sc-col-head--diff {
+    background-color: var(--pass-bg);
+    color: var(--pass-fg);
+  }
+
+  .sc-col-head--flag {
+    background-color: var(--fail-bg);
+    color: var(--fail-fg);
+  }
+</style>

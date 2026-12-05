@@ -1,0 +1,248 @@
+---
+title: '工具定义工程、CodeAct 与渐进式披露'
+shortTitle: '工具工程与 CodeAct'
+summary: '从 Agent-Computer Interface（ACI）工程原则出发，剖析工具接口设计、可自纠错报错与文件编辑格式选型，并系统对比静态注入、Dynamic Tool Search + SKILL.md 渐进披露与 CodeAct 沙箱编排。'
+priority: 'P0'
+order: 4
+estimatedMinutes: 15
+tags:
+  - ACI
+  - 工具定义工程
+  - 渐进式披露
+  - SKILL.md
+  - CodeAct
+domain: '02-tools-mcp'
+mentalHurdle: '多数团队把后端 REST API 原封不动包成 JSON Schema 喂给模型，忽视了模型既不是人类也不是确定性 SDK——工具数量越过 20 个后，上下文膨胀与路由坍塌会直接拖垮任务成功率。'
+hasCode: true
+hasMath: false
+diagramId: 'tool-discovery-codeact'
+relatedKnowledge:
+  - '02-tools-mcp/mcp-architecture-and-security'
+  - '02-tools-mcp/execution-sandbox'
+  - '03-context-memory/context-engineering'
+  - '01-runtime/agent-loop'
+relatedQuestions:
+  - 'conceptual/q03-mcp-vs-cli-codeact'
+  - 'coding/q06-bare-metal-agent-loop'
+  - 'system-design/q12-enterprise-coding-agent'
+relatedCases:
+  - 'coding-agent'
+  - 'postmortems'
+postmortems:
+  - 'PM-04'
+  - 'PM-02'
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import ToolDiscoveryCodeActSvg from '@diagrams/ToolDiscoveryCodeActSvg.astro';
+import Callout from '@components/Callout.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+
+## Agent-Computer Interface（ACI）：为什么 1:1 暴露 REST API 必然失败
+
+软件工程花了几十年打磨面向人类开发者的 API 与 HCI（人机交互），却常在构建 Agent 时犯下一个致命懒惰：**把现有微服务的 OpenAPI / REST 端点 1:1 生成 JSON Schema，原样塞进模型的 `tools` 数组。**
+
+微服务接口的优化目标是**正交性、低耦合与机器可组合性**；而模型是一个按 token 推理、有上下文预算、靠文本反馈试错的概率计算引擎。面向模型的 **Agent-Computer Interface（ACI）** 在四个关键维度上与传统 REST API 截然不同：
+
+### 1. 接口粒度：面向意图的高内聚，而非面向数据表的原子拆解
+
+后端常见接口链是 `getUserByEmail` → `listOrgsByUserId` → `getBillingAccount` → `listInvoices`。交给微服务代码跑只需要 25ms，但交给 Agent 却意味着 **4 轮串行 LLM 推理往返**、4 次完整 Prefill 计费，以及每一步传递冗长 UUID 时潜在的抄错风险。
+
+合格的 ACI 设计会把高频复合操作收敛为一个**面向任务的粗粒度工具**（如 `get_customer_billing_overview(email_or_id)`），在工具内部完成关联查询，并直接裁剪掉模型用不到的 40 个冗余审计字段，只返回高信噪比摘要。
+
+### 2. 可自纠错报错（Actionable Error Strings）
+
+给确定性客户端返回 `HTTP 400 Bad Request: invalid parameter` 足够查文档；但给 Agent 返回这种裸错，模型下一轮只能瞎猜参数，极易陷入无效重试死循环。
+
+高质量的 ACI 报错本身就是一条**实时微调指令**，必须包含三要素：**错了什么 + 合法范围是什么 + 下一步建议怎么改**。对照看下面两段实现差异：
+
+```ts
+// 反模式：直接透传底层 API 报错与无上限结果
+async function badListTickets(args: { status: string; org_id: string }) {
+  const res = await fetch(`${API}/tickets?status=${args.status}&org=${args.org_id}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+  return await res.json(); // 可能一次返回 3,800 条工单直接撑爆上下文窗口
+}
+
+// 生产级 ACI：语义校验 + 可自纠错报错 + 分页截断与工件落盘指针
+const VALID_STATUSES = ['open', 'in_progress', 'blocked', 'closed'] as const;
+
+export async function searchTicketsAci(args: {
+  status?: string;
+  query?: string;
+  limit?: number;
+  cursor?: string;
+}): Promise<string> {
+  if (args.status && !VALID_STATUSES.includes(args.status as (typeof VALID_STATUSES)[number])) {
+    return [
+      `Error: invalid status "${args.status}".`,
+      `Allowed values: ${VALID_STATUSES.join(', ')}.`,
+      `Hint: if you want resolved tickets, retry with status="closed".`,
+    ].join(' ');
+  }
+
+  const pageSize = Math.min(Math.max(args.limit ?? 20, 1), 50);
+  const page = await ticketRepo.query({ ...args, limit: pageSize });
+  const summaryLines = page.items.map(
+    (t) => `[${t.id}] (${t.status}/${t.priority}) ${t.title} — owner:${t.assignee ?? 'unassigned'}`
+  );
+
+  const footer = page.hasMore
+    ? `\nShowing ${page.items.length} of ${page.total}. Narrow with "query" or pass cursor="${page.nextCursor}".`
+    : `\nTotal ${page.items.length} matching tickets.`;
+
+  return summaryLines.join('\n') + footer;
+}
+```
+
+### 3. 分页、过滤与大结果截断（Pagination & Artifact Offloading）
+
+任何返回列表、日志、文件或搜索结果的工具，都必须内置**默认上限（如 `limit=20`）、服务端过滤参数与字节截断护栏**。如果底层确实需要保留完整数据供后续精确排查（例如 8,000 行测试日志），不要把全文倾倒进对话，而是写入工作区临时文件，只向模型返回“前 30 行 + 最后 50 行 + 匹配错误摘要 + 完整文件路径 `/tmp/run_test_91a.log`”，让模型按需用 `grep` 或分页读取工具精准钻取。
+
+### 4. 文件编辑格式的 ACI 选型：`str_replace` vs Unified Diff vs 全文覆写
+
+Coding Agent 领域最能体现 ACI 工程威力的案例就是**代码编辑工具设计**：
+
+- **全文覆写（`write_file`）**：对超过 200 行的文件既极其浪费输出 Token 与延迟，又频繁触发模型“偷懒省略中间未改代码”，导致线上文件被意外截断。
+- **Unified Diff（`apply_patch` 带精确行号头）**：模型对绝对行号计数与 hunk 长度核算（如 `@@ -142,7 +142,11 @@`）天生不稳，文件稍长或连续改两处就极易出现行号偏移导致 `git apply` 整体报错回退。
+- **精确锚定替换（`str_replace(path, old_str, new_str)`）**：不要求模型数行号，而是直接提供带 3–5 行上下文锚点的原文本 `old_str` 与替换文本 `new_str`。工具在服务端强制要求 `old_str` 在目标文件中**精确唯一匹配一次**：若匹配 0 次，返回最接近片段提示模型重读该区域；若匹配多次，直接返回所有命中行号并提示模型多给几行上下文锚点。单靠这项 ACI 改进，主流 Coding Agent 的单次编辑成功率即可产生代差级提升。
+
+<Callout type="must-know" title="ACI 第一原则：把写系统提示词的一半精力，用来打磨工具边界与报错文案" priority="P0">
+  面试中当被问及“如何提升工具调用准确率”时，不要只答“换更强模型”或“做 SFT 微调”。按 ROI 从高到低排，**合并碎片接口、补齐清晰参数示例、设计可自纠错报错、加上分页截断、改用防错编辑格式**，往往在不动模型权重的前提下就能先吃掉 70% 以上的调用失败率。
+</Callout>
+
+## 规模拐点：从 5 个工具膨胀到 50–500 个
+
+当系统只有 5–12 个正交工具时，把全部 JSON Schema 静态放进请求没有任何问题。但一旦面向企业级平台接入十几个业务域或多家外部集成，工具数量跨过 30–50 个门槛后，两条退化曲线会同时恶化（详见故障案例 [PM-04 MCP Schema 膨胀误调用](/cases/postmortems/#pm-04)）：
+
+1. **上下文膨胀与 TTFT 飙升**：单个生产级工具定义（名称、详尽描述、嵌套参数与约束）平均占 250–500 tokens。挂载 80 个工具就意味着**还没开始看用户问题，20k–40k tokens 的前缀已经被工具 Schema 吃干抹净**，首字延迟显著拉长，有效注意力被严重稀释。
+2. **工具路由坍塌（Tool Routing Collapse）**：当几十个功能边界重叠的工具同时暴露（如 `search_wiki`、`query_docs`、`find_kb_article`、`grep_workspace`），模型的选型置信度断崖式下跌，不仅频繁选错工具，还会把工具 A 的参数字段（例如 `page_size`）幻觉般地传给只认 `limit` 的工具 B。
+
+<DiagramFrame
+  id="tool-discovery-codeact"
+  title="工具发现与编排三路演进对比"
+  caption="随着工具库从十级迈向百级及批处理编排场景，架构依次从全量静态 Schema 注入，演进到 Dynamic Tool Search + SKILL.md 渐进披露，并进一步演进到 CodeAct 沙箱代码编排。"
+  wide
+>
+  <ToolDiscoveryCodeActSvg />
+</DiagramFrame>
+
+## 解法一：Dynamic Tool Search 与渐进式披露（`SKILL.md`）
+
+面对 50–500 个工具与复杂垂直工作流规范，业界形成了一套低改造成本、高扩展性的组合范式：**动态工具搜索（Dynamic Tool Search / Deferred Tool Schemas）+ 分层渐进式披露（Progressive Disclosure）**。
+
+### 1. Dynamic Tool Search（延迟加载工具 Schema）
+
+与其每轮都把 200 个完整 Schema 塞进 Prompt，不如在初始上下文里只放 **5–8 个常驻核心原语** + 一个轻量元工具 `search_tools(query, domain?)`（或利用推理平台的延迟工具展开能力）：
+
+1. 模型收到任务后，先按语义关键词调用 `search_tools("jira sprint transition")`，由 Harness 侧的混合检索（BM25 关键词 + 向量检索 + 权限过滤）召回 Top-5 最相关工具；
+2. 只有这 5 个工具的完整 JSON Schema 被按需加载到当前上下文中，供后续轮次精确调用；
+3. 未被命中的其余 195 个工具零上下文占用，彻底消除语义相近工具之间的相互干扰。
+
+### 2. `SKILL.md` 三层渐进式披露
+
+除了工具 Schema，企业级 Agent 还经常背负上百页领域 SOP（如“发布变更检查清单”“SQL 性能优化规范”“工单升级规则”）。把这些文档全塞进 System Prompt 同样会引发注意力稀释。**`SKILL.md` 渐进式披露**把领域能力拆成三层按需展开：
+
+- **L1 目录层（常驻前缀）**：仅在系统提示中放入极简清单——`skill_name` + 一两句精准的触发条件说明（单个 Skill 仅占 30–50 tokens，100 个技能也只需约 4k tokens）。
+- **L2 规范层（命中加载）**：仅当模型判断当前任务匹配某个 Skill 时，才调用只读工具读取该 `SKILL.md` 的完整操作步骤、边界反例与验收标准。
+- **L3 资产层（执行按需读取）**：仅当进入具体子步骤时，才进一步按路径读取该技能目录下的辅助脚本、查询模板或参考配置。
+
+<Callout type="pitfall" title="动态加载工具切忌修改 System Prompt 前缀，否则省下的 Schema 钱全被 KV Cache 失效赔光" priority="P0">
+  很多团队实现 Dynamic Tool Search 时，在召回新工具后直接把它们插入请求顶部的 `tools[]` 数组或重写 System Prompt。这一操作会立刻破坏第 1 轮积累的静态前缀，导致后续每一轮全部触发 **KV Cache Miss**，重算整段上下文 Prefill（参见 [PM-02](/cases/postmortems/#pm-02)）。KV Cache 友好的做法是保持顶层前缀严格静态，将按需发现的工具说明书或 `SKILL.md` 正文作为 **append-only 的 `tool_result` 追加在消息尾部**（或采用推理服务端原生支持前缀隔离的延迟工具机制）。
+</Callout>
+
+## 解法二：CodeAct 与程序化工具调用（Programmatic Tool Calling）
+
+即便把工具发现做到了极致，传统 JSON Tool Calling 依然存在一个结构性天花板：**单次工具调用没有变量、没有循环、没有条件分支，也无法在模型之外过滤中间大结果。**
+
+假设运维人员要求：“拉取过去 24 小时所有失败的支付订单，按商户分组统计失败率最高的 Top 5，并附带每家商户最近一条报错码。”
+
+- **传统 JSON Tool Calling 的代价**：第一轮查出 500 条失败订单（约 45k tokens 原始 JSON 全灌进上下文），或者先查商户列表再发几十轮串行详情查询；LLM 既要为海量无用字段付高额输入费，还要用概率解码器去硬算分组计数——慢、贵、且极易算错数。
+- **CodeAct / 程序化工具调用的破局点**：在隔离沙箱中向模型暴露一套带类型签名的轻量工具 SDK（或本地 RPC Stub），让模型**单轮生成一段简短的编排代码**在沙箱内执行。循环翻页、正则过滤、字段裁剪、精确聚合全部在沙箱内存里几百毫秒算完，**中间几十 MB 原始数据永远不会进入 LLM 上下文**，最终只把几十行干净结果回传给模型做解释与汇报：
+
+```python
+# 模型在单轮生成的 CodeAct 编排脚本（运行于隔离沙箱，通过受控代理调用工具 SDK）
+from collections import defaultdict
+import tools_sdk as api
+
+cursor, by_merchant = None, defaultdict(lambda: {"fail": 0, "last_err": ""})
+
+while True:
+    page = api.list_payment_events(window="24h", status="failed", limit=200, cursor=cursor)
+    for ev in page["items"]:
+        slot = by_merchant[ev["merchant_id"]]
+        slot["fail"] += 1
+        slot["last_err"] = ev["error_code"]
+    if not page.get("next_cursor"):
+        break
+    cursor = page["next_cursor"]
+
+top5 = sorted(by_merchant.items(), key=lambda kv: kv[1]["fail"], reverse=True)[:5]
+for merchant_id, stats in top5:
+    print(f"{merchant_id}: failures={stats['fail']}, latest_error={stats['last_err']}")
+```
+
+这段不到 20 行的脚本，把原本可能需要 **6–10 轮 LLM 往返 + 50k+ 中间 Token** 的查询任务，压缩成了 **1 轮代码生成 + 低于 300 tokens 的精确结果观测**，并且计数与排序达到 100% 确定性准确。
+
+### CodeAct 的工程前提与边界
+
+CodeAct 并非放之四海皆准的银弹，面试时必须主动点出它的两道前置约束：
+1. **强执行隔离是底线**：一旦允许模型生成并执行任意控制流代码，必须部署[微虚拟机或强隔离执行沙箱](/knowledge/02-tools-mcp/execution-sandbox/)与零明文凭据代理，绝不能在宿主机 `exec()` 裸跑。
+2. **高危写操作不得绕过审批闸门**：如果模型在 `for` 循环里调用 `delete_user(id)` 或 `refund(order_id)`，一次失控脚本就会在 1 秒内批删上千条记录。生产实践通常把 **只读检索/数据聚合类接口**开放给沙箱内自由编程，而将 **状态变更/资金类写接口**收敛到沙箱外侧的策略网关，强制单次或批量上限校验与人工审批。
+
+## 三路工具架构权衡矩阵
+
+<TradeoffMatrix
+  caption="全量静态 Schema vs 动态发现渐进披露 vs CodeAct 沙箱编排"
+  columns={['工具规模上限', '上下文与 Token 效率', '多步过滤与聚合能力', 'KV Cache 友好度', '安全隔离门槛', '最佳适用场景']}
+  rows={[
+    {
+      label: '全量静态 Schema 注入',
+      badge: 'Static Injection',
+      cells: [
+        '约 5–15 个正交工具',
+        '小规模下极简；超 30 个后急剧膨胀',
+        '弱；中间大结果需全量过 LLM 上下文',
+        '极高（前缀完全固定）',
+        '低（标准函数网关即可）',
+        '垂直专用 Agent、工具少且单步调用为主',
+      ],
+    },
+    {
+      label: 'Dynamic Search + SKILL.md',
+      badge: '渐进式披露',
+      cells: [
+        '50–500+ 工具与百级业务技能',
+        '高；仅加载当前任务命中的 Top-K 定义',
+        '中；仍受限于逐轮 JSON 调用范式',
+        '高（前提：动态定义追加在尾部，不改系统前缀）',
+        '中（需防工具描述投毒与权限越界）',
+        '企业级多域助手、跨部门 SOP 编排、多 MCP 治理',
+      ],
+    },
+    {
+      label: 'CodeAct / 程序化调用',
+      badge: '沙箱代码编排',
+      cells: [
+        '高（可按模块/SDK 组织数百 API）',
+        '极高；中间大数据留沙箱内存，省 N 轮 RTT',
+        '极强；原生支持循环、分支、精确计算与聚合',
+        '高（仅暴露极简执行工具与轻量 SDK 索引）',
+        '高（强依赖 MicroVM/gVisor 沙箱与代理鉴权）',
+        '数据分析、日志排障、批量跨源过滤、Coding Agent',
+      ],
+    },
+  ]}
+/>
+
+<PriorityBlock level="P1" label="生产落地组合拳：三层混合模式">
+  真实的大规模生产系统很少只押注单一形态，而是采用**三层混合策略**：
+  1. **常驻核（5–8 个基础原语）**：静态暴露极高频核心动作（如 `read_file`、`str_replace`、`grep`、`search_tools`、`run_code`），前缀彻底锁死以吃满 KV Cache；
+  2. **渐进披露层（业务域工具与 `SKILL.md`）**：几十上百个垂直域操作与合规规范按任务动态召回并追加至上下文尾部；
+  3. **沙箱编排层（CodeAct）**：遇到跨页遍历、大日志清洗或精确数值汇总时，由模型编写轻量脚本在隔离沙箱内一轮算完，把“概率推理”留给 LLM，把“确定性循环与计算”还给代码运行时。
+</PriorityBlock>
+
+<Callout type="deep-dive" title="底层洞察：为什么强模型写代码编排往往比填复杂嵌套 JSON 更准？" priority="P1">
+  大语言模型在预训练和后训练阶段吸收了海量的 Python、TypeScript 与 Shell 真实代码，对变量作用域、异常捕获、列表推导和条件分支具备极深的内化先验；相比之下，各家业务团队自定义的 10 层嵌套 JSON DSL 在预训练分布里极其稀疏。把复杂组合逻辑映射为简洁的沙箱代码（CodeAct），本质上是在顺应模型最强的能力分布，而非逆着分布强行发明一套脆弱的 JSON 编程语言。
+</Callout>

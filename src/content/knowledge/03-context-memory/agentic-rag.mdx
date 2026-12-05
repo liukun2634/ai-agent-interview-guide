@@ -1,0 +1,203 @@
+---
+title: "Agentic RAG：动态检索路由、混合召回与引用溯源"
+shortTitle: "Agentic RAG 与动态检索"
+summary: "拆解静态单跳 Top-K RAG 在多跳推理、精确符号检索与时效查询中的失效根因，对比 Agentic Search 与混合召回的成本延迟边界，并落地查询分解、停止条件与引用溯源校验。"
+priority: "P1"
+order: 9
+estimatedMinutes: 13
+tags:
+  - Agentic RAG
+  - 混合检索
+  - Agentic Search
+  - 查询路由
+  - 引用溯源
+domain: "03-context-memory"
+mentalHurdle: "并不是所有外部知识获取都该走向量切片 Top-K：当问题需要精确符号匹配、多跳证据串联或动态调整检索策略时，把检索做成受控工具循环比盲目调高 Top-K 更有效。"
+hasCode: false
+hasMath: false
+relatedKnowledge:
+  - 02-tools-mcp/tool-calling-and-codeact
+  - 03-context-memory/context-engineering
+  - 03-context-memory/files-and-memory-systems
+  - 05-eval-posttraining/agent-evaluation
+relatedQuestions:
+  - conceptual/q01-workflow-vs-agent
+  - system-design/q13-enterprise-support-agent
+  - system-design/q14-deep-research-platform
+relatedCases:
+  - deep-research-agent
+  - coding-agent
+postmortems:
+  - PM-01
+---
+
+import Callout from '@components/Callout.astro';
+import DecisionFlow from '@components/DecisionFlow.astro';
+import TraceTimeline from '@components/TraceTimeline.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+## 为什么静态单跳 Top-K RAG 会在真实业务中撞墙
+
+传统的静态 RAG（Retrieve-Then-Generate）把整个外部知识获取硬编码为固定的三步流水线：`Query -> 向量化召回 Top-K -> 拼接上下文生成`。这套范式对简单的单点 FAQ 非常高效，但在复杂工程与企业知识场景下，存在三类**无法靠换更强 Embedding 模型或调大 Top-K 根治的结构性失效**：
+
+1. **多跳推理断链（Multi-Hop Reasoning）**
+   假设用户问：“负责结算重试的那个服务，上个季度引发 P0 故障的直接配置项是什么？”——在读完第一份架构文档确认服务名为 `billing-gateway` 之前，原始问题里根本不包含 `billing-gateway` 这个检索词。单跳检索拿原问题去匹配事故复盘库，必然错过第二跳的关键文档。
+2. **精确符号、代码与标识符失真（Exact Symbol & Codebase Search）**
+   稠密向量擅长捕捉“大致意思相近”，却极不擅长精确匹配错误码 `ERR_AUTH_4019`、特定环境变量 `POOL_MAX_CONN` 或跨文件函数调用链。固定字符窗口切片还会直接把类定义、条件分支或配置段拦腰截断，导致检索片段语义残缺。
+3. **时效过滤与结构化聚合失效（Temporal & Structured Queries）**
+   面对“2026 年 Q3 之后生效的最新退款政策”或“统计过去 7 天超时超过 3 次的客户清单”，纯相似度排序无法理解版本生效时间与集合聚合，很容易把高相似度的旧版废弃文档排在首位。
+
+**Agentic RAG 的本质**，是把“检索”从写死在 LLM 之前的固定前置节点，升级为**模型在受控循环内自主选择工具、改写查询、逐跳补齐证据并在满足条件后及时停手的决策过程**。
+
+## Agentic Search vs 混合召回（Hybrid RAG）：边界与协同
+
+工程上常见两种极端误区：一种是不分青红皂白给所有东西建向量索引（连实时变动的本地代码仓库也要搞一套切片入库流水线）；另一种是迷信纯 `grep` 迭代搜遍一切，忽略了百万文档库下的扫描延迟与 Token 账单。
+
+这两种检索原语的成本与能力边界高度互补：
+
+| 对比维度 | 混合召回（Hybrid RAG：BM25 + Dense + Rerank） | Agentic Search（Glob / Grep / AST / 按行读取） |
+| :--- | :--- | :--- |
+| **底层机制** | 离线分块 + 倒排/向量双路索引 + RRF/重排 + 元数据过滤 | 零索引或轻量符号表，实时按需扫描文件系统、API 或搜索接口 |
+| **单次延迟** | 极低且可预测（通常 100–400 ms） | 单步快，但多跳迭代叠加 LLM 往返耗时（秒级到数十秒级） |
+| **精确符号与实时性** | 存在索引同步延迟，对代码调用链与长尾 ID 精度偏弱 | 100% 实时真值，对精确标识符、正则与 AST 结构零失真 |
+| **海量语料扩展性** | 轻松扩展至百万至千万级异构 PDF / 工单 / Wiki 文档 | 在超大规模未分区文本库上直接扫描不可行 |
+| **Token 消耗特征** | 固定单跳低消耗，适合高频低预算客服/问答 | 随检索轮次线性放大，必须配合落盘截断与步数熔断 |
+
+生产系统的标准解法不是二选一，而是**动态检索路由（Dynamic Retrieval Routing）**：向 Agent 暴露少量正交的检索原语（例如 `search_kb_hybrid`、`grep_repo`、`read_file_range`、`query_structured_api`），由前置分类器或 Agent 首轮决策按最低成本路径动态路由（参见 [工具调用与 CodeAct](/knowledge/02-tools-mcp/tool-calling-and-codeact/) 与 [Coding Agent 实战案例](/cases/coding-agent/)）。
+
+<DecisionFlow
+  title="检索架构动态路由决策树"
+  nodes={[
+    {
+      condition: '问题属于单跳事实查询，语料为十万至千万级企业文档 / PDF / 工单且要求秒级响应',
+      recommendation: '优先直走 Hybrid RAG（BM25 + 向量 + 元数据过滤 + Rerank）',
+      badge: '低延迟首选',
+      rationale: '单跳混合召回兼具词法精确匹配与语义泛化能力，一次检索即可覆盖大部分常规问答，避免多余的 Agent 多轮往返延迟。',
+      pitfall: '切勿省去 BM25 词法路：纯稠密向量遇到产品型号、工单编号与错误码时召回率会明显滑坡。',
+    },
+    {
+      condition: '查询对象为实时变动的代码库、配置文件或需要精确符号定义与调用链追踪',
+      recommendation: '采用 Agentic Search（Glob + Ripgrep + AST 符号查找 + 定向行号读取）',
+      badge: '零索引滞后',
+      rationale: '代码结构天然高度规范，工具可以直接精准定位定义与引用并读取完整作用域，彻底绕开切片截断与索引过期问题。',
+      pitfall: '必须对单次 grep 匹配数与文件读取行数设硬上限，大结果先落盘再按需查阅，防止单次工具返回撑爆上下文。',
+    },
+    {
+      condition: '答案依赖隐含中间实体，必须先查 A 文档拿到线索才能构造 B 查询（多跳研究）',
+      recommendation: '启用受控 Agentic RAG 循环（查询分解 + 多跳工具调用 + 充分性停止检查）',
+      badge: '多跳推理',
+      rationale: '允许模型根据上一跳观测动态改写下一跳检索词，并把独立子问题并行扇出检索。',
+      pitfall: '必须配置最大跳数与重复查询去重，否则极易在无答案问题上陷入无限检索循环。',
+    },
+    {
+      condition: '问题涉及时间区间统计、最新状态聚合或精确业务表字段筛选',
+      recommendation: '路由至结构化查询工具（参数化 SQL / 领域 API + 元数据过滤）',
+      badge: '确定性计算',
+      rationale: '非结构化文本召回无法保证集合完整性，聚合计数与实时状态必须直接查询权威结构化数据源。',
+      pitfall: '对自然语言转 SQL 必须限制只读权限、强制行上限，并在执行前用 EXPLAIN 或参数白名单校验。',
+    },
+    {
+      condition: '企业多租户知识库存在细粒度文档 ACL（按部门、密级、项目组授权）',
+      recommendation: '在检索索引层前置执行 ACL 过滤（Pre-Retrieval Filtering）',
+      badge: '安全硬底线',
+      rationale: '未经授权的文档片段绝不能进入模型上下文；权限校验必须在召回查询条件中作为强过滤谓词执行。',
+      pitfall: '绝对不能指望“先全库召回再在 System Prompt 里要求模型不要泄露机密文档”——这在提示注入面前形同虚设。',
+    },
+  ]}
+/>
+
+## 查询分解、收敛控制与充分性停止条件
+
+一旦把检索交给 Agent 自主循环，线上最常见的故障不再是“查不到”，而是“**查不停**”——模型反复换同义词搜索已经不存在的资料，耗光步数与 Token 预算（见 [PM-01：死循环与重试风暴](/cases/postmortems/#pm-01)）。
+
+要让 Agentic RAG 既查得深又停得稳，需要在控制循环中内置三道机制：
+
+1. **前置查询分解与指代消解（Decomposition & Rewriting）**
+   将复合问题拆解为若干互不依赖的子查询并行扇出（例如同时查“服务归属”与“近期变更记录”），并把多轮对话中的代词（“它”“上面那个接口”）改写为独立的完整检索表达。
+2. **软停止：显式证据充分性检查（Sufficiency Check）**
+   在允许模型发起下一跳检索前，要求其在内部状态中回答三个问题：① 哪些子问题已获得原文证据支撑？② 尚缺的具体证据缺口是什么？③ 新查询与历史查询有何实质差异？同时在运行时对归一化后的查询签名做去重，拦截无意义的近义重复检索。
+3. **硬停止：双预算熔断与优雅降级**
+   设定不可逾越的运行时护栏：最大检索跳数（典型 3–6 跳）、累计注入上下文的证据 Token 上限（超出则压缩或落盘，见 [上下文工程与 KV Cache](/knowledge/03-context-memory/context-engineering/)）以及端到端超时阈值。预算耗尽仍未找齐全部证据时，**明确输出已验证结论 + 证据缺口声明**，严禁靠编造把空白填满。
+
+下面用一条真实排障场景的执行轨迹，展示一次受控多跳检索如何在发现版本冲突后及时收敛并完成校验：
+
+<TraceTimeline
+  title="受控多跳 Agentic RAG 执行轨迹（排查结算延迟突增根因）"
+  steps={[
+    {
+      step: '01 · 意图拆解与路由规划',
+      actor: 'llm',
+      duration: '420ms',
+      tokens: '1.8k in / 140 out',
+      status: 'ok',
+      detail: '将问题拆为两项前置证据需求：① 定位结算重试所属服务与连接池配置键；② 检索该服务最近 30 天发布与故障记录。',
+    },
+    {
+      step: '02 · Hop-1 代码库精确符号检索（grep_repo）',
+      actor: 'tool',
+      duration: '85ms',
+      tokens: '620 out',
+      status: 'ok',
+      detail: '通过 ripgrep 命中 deploy/billing-gateway.yaml，锁定服务名 billing-gateway 及最新调低的配置项 POOL_MAX_CONN=16。',
+    },
+    {
+      step: '03 · Hop-2 企业知识库混合召回（search_kb_hybrid）',
+      actor: 'tool',
+      duration: '290ms',
+      tokens: '2.4k out',
+      status: 'warn',
+      detail: '带入服务名与配置键检索，BM25+向量召回 3 篇文档：包含 1 篇已废弃的 2024 Runbook 与 1 篇 2026-11 生效的压测 RFC；重排叠加时效权重后将 2026 RFC 置顶。',
+    },
+    {
+      step: '04 · 冲突过滤与充分性停机判定',
+      actor: 'guard',
+      duration: '18ms',
+      status: 'ok',
+      detail: '元数据版本检查剔除 status=deprecated 的 2024 文档；两项子目标均有活跃原文支撑且剩余缺口为空，在第 2 跳触发早停，避免多余检索。',
+    },
+    {
+      step: '05 · 封闭证据池受控综合生成',
+      actor: 'llm',
+      duration: '1.15s',
+      tokens: '4.9k in (cached 62%) / 380 out',
+      status: 'cached',
+      detail: '仅引用运行时分配的短句柄 [E1]（配置文件行号）与 [E2]（2026 RFC 段落），给出根因结论与回滚建议。',
+    },
+    {
+      step: '06 · 引用溯源与句级忠实度校验',
+      actor: 'guard',
+      duration: '310ms',
+      status: 'ok',
+      detail: '确定性校验确认所有句柄均存在于本轮 Evidence Pool，轻量蕴含校验确认核心数值与配置建议完全被对应原文蕴含，最终将句柄还原为规范内部链接。',
+    },
+  ]}
+/>
+
+## 引用溯源与忠实度校验：消灭“真实链接 + 幻觉结论”
+
+在 Deep Research（见 [深度研究 Agent 案例](/cases/deep-research-agent/)）和企业知识问答里，仅在 Prompt 里嘱咐模型“请标注引用链接”远远不够。线上最隐蔽的信任杀手不是编造 404 链接，而是**归因漂移（Attribution Drift）**：模型在一段自己推演甚至编造的结论末尾，顺手贴上一条真实检索到的网页或文档链接，让人工复核者误以为有据可查。
+
+生产级溯源体系需要三道防线叠加：
+
+1. **封闭证据池与短句柄引用（Closed Evidence Registry）**
+   不要让模型直接抄写长 URL 或文件路径。宿主运行时把本轮真正召回的每个片段注册进封闭字典，分配短句柄 `[E1]`、`[E2]`……并记录权威元数据（规范 URL、文档版本号、行号或页码范围）。要求模型正文**只能输出句柄引用**，输出后由确定性渲染层将 `[E2]` 替换为可点击链接与原文摘录。一旦模型输出了池中不存在的句柄，直接拦截。这一层可以 100% 根除编造 URL。
+2. **句级忠实度与蕴含校验（Claim-to-Span Faithfulness Check）**
+   对高风险回答（金融、法务、医疗、面向外部客户的报告），在最终返回前增加一道后置校验器：提取每个带有 `[E_i]` 标注的事实陈述，核对 `Evidence[E_i]` 是否真正**蕴含（ENTAILED）**该陈述，还是属于**无依据外推（UNSUPPORTED）**或**直接矛盾（CONTRADICTED）**。对未通过校验的句子执行改写降级、摘除或标注“原文未直接确认”。
+3. **版本与冲突显式呈现**
+   当检索结果中存在两份均有效但结论相左的资料（例如不同地区的政策或新旧实验报告）时，系统应要求模型显式并列双方依据与生效时间，而不是自行“和稀泥”拼出第三种不存在的结论。
+
+<Callout type="must-know" title="不要为了追求高召回把 30 篇文档硬塞进上下文" priority="P1">
+  把 Top-K 从 5 拉到 30 虽然可能提高原始召回率，却会迅速引发 **Context Rot（干扰项稀释）**：模型既增加了高额 Prefill 成本，又更容易被排名第 18 篇的无关相似段落带偏。正确做法是**宽召回 + 强重排 + 严截断**（例如双路召回 50 条，经 Cross-Encoder 重排与去重后只向主窗口注入最核心的 5–8 条，其余详情落盘供按需查看）。
+</Callout>
+
+<Callout type="pitfall" title="警惕检索内容中的间接提示注入" priority="P1">
+  无论是公网网页、客户工单还是企业内部共享 Wiki，凡是来自外部检索工具的文本在安全模型上都属于**不可信数据面**。检索片段进入上下文时必须用明确的结构边界包裹，并遵循控制流与数据面隔离原则，防止恶意文档中隐藏的指令劫持 Agent 的后续工具调用（详见 [致命三角与间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
+</Callout>
+
+<PriorityBlock level="P2" label="评测解耦：把检索失败与生成幻觉拆开定位">
+  调试 Agentic RAG 效果下降时，最忌讳只看端到端答案评分——因为同样是答错，根因完全不同，对应的修复手段也南辕北辙（详见 [Agent 评测工程体系](/knowledge/05-eval-posttraining/agent-evaluation/)）：
+
+  - **召回层失败（Context Recall 低）**：黄金证据根本没被检索进来。排查方向是查询分解策略、分块粒度、BM25 分词、元数据过滤条件或工具路由错误。
+  - **利用层失败（Context Utilization 低）**：黄金证据明明在上下文里，但模型没有采信或遗漏了关键字段。排查方向是重排位置（中段失焦）、噪声片段过多（Context Rot）或冲突旧文档未剔除。
+  - **忠实层失败（Faithfulness / Groundedness 低）**：证据已到位且被读到，但模型擅自外推、改写数字或张冠李戴引用。排查方向是封闭句柄约束、句级蕴含校验与降低生成自由度。
+</PriorityBlock>

@@ -1,0 +1,244 @@
+---
+title: "排障题：升级模型或改一条 Prompt 后线上成功率波动且难复现，怎么排查？"
+shortTitle: "排障：模型升级波动与回归"
+summary: "拆解模型升级与 Prompt 微调引发不可复现抖动的排查方法论：用多试次 pass^k 与统计置信区间剥离随机性、借确定性 Tool VCR 冻结外部噪声，并以 Trajectory Diffing 揪出隐形回归。"
+priority: P1
+order: 11
+estimatedMinutes: 15
+tags:
+  - 回归排查
+  - pass^k
+  - Tool VCR
+  - 轨迹对比
+  - Judge校准
+questionType: debugging
+domain: 05-eval-posttraining
+targetLevels:
+  - L5
+  - L6
+interviewerSignal: "考察候选人是否具备严谨的实验设计与评测工程思维：能用统计学方法区分随机方差与真实回归，用确定性录播（VCR）与轨迹对比隔离非确定性变量，而不是凭体感反复盲调 Prompt。"
+codeLanguages: []
+relatedKnowledge:
+  - 05-eval-posttraining/agent-evaluation
+  - 07-observability-ops/observability-and-tracing
+  - 01-runtime/structured-output-and-control
+  - 05-eval-posttraining/data-flywheel-and-posttraining
+relatedQuestions:
+  - conceptual/q04-eval-pass-at-k
+  - debugging/q09-tool-loop-and-cost-spike
+  - system-design/q13-enterprise-support-agent
+relatedCases:
+  - postmortems
+  - coding-agent
+postmortems:
+  - PM-06
+  - PM-02
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import Callout from '@components/Callout.astro';
+
+**故障场景**：团队将线上主力模型升级到新一代快照，并顺手精简了两条 System Prompt 规则。上线前在 40 条本地测试 Case 上跑了一遍，`pass@1` 还涨了 2.5%，LLM Judge 综合分也从 88 涨到了 92。可全量上线 48 小时后，业务方持续反馈“以前稳过的工单现在时不时翻车”，而研发把报错工单拉到本地重跑 3 次，其中 2 次居然又神奇地通过了——**既像真退化，又抓不住稳定复现路径**。
+
+多步 Agent 的回归之所以远比传统微服务难排查，是因为它叠加了三层非确定性：① **推理侧固有方差**（即便设置 `temperature = 0`，MoE 专家路由与 GPU 批处理浮点累加顺序仍会引入微小漂移）；② **外部动态工具噪声**（实时检索排序变动、下游接口偶发 429 或库存状态漂移）；③ **多步级联放大效应**——单步准确率从 $0.96$ 微微跌到 $0.92$（肉眼几乎看不出），在 6 步串联循环里就会把整条链路的成功率从 $0.96^6 \approx 78.3\%$ 砸穿到 $0.92^6 \approx 60.6\%$。
+
+<SignalCard
+  passBar={[
+    '拒绝凭单次试跑体感下结论，能用多试次 pass^k 与统计显著性（置信区间/成对检验）区分随机抖动与真实回归',
+    '提出 Deterministic Tool VCR（录播回放）冻结外部 API 与时钟状态，把外部环境噪声从模型行为漂移中剥离出来',
+    '不只比最终回答文本，能做跨版本的 Trajectory Diffing（工具选型、步数、Schema 报错、思考 Token 与终止原因分布）',
+    '能点出模型升级最常见的隐形回归凶手（Strict Schema 税、工具调用偏好变化、前缀缓存失效与未校准 Judge 偏置 PM-06）'
+  ]}
+  differentiators={[
+    '能定量演示 pass^k 如何把细微单步退化放大成清晰统计信号，并结合成对 McNemar 检验定位“旧过新挂”的净退化子集',
+    '指出上线不能用可变模型别名（如 -latest），强制锁定不可变快照 ID 并引入 Canary Shadow-Eval 与自动回滚门禁',
+    '明确点出 Tool VCR 在新模型改变探索路径时的“缓存分支失配”边界，并给出沙箱终态断言 + Shadow 流量互补解法',
+    '识别出“模型升级 + 改 Prompt 同时发版”违反控制变量法，能通过 2x2 消融矩阵快速定位单一罪魁祸首'
+  ]}
+  redFlags={[
+    '说“把 temperature 设成 0 就 100% 确定可复现了”，不了解推理批处理浮点与外部环境的非确定性',
+    '盯着单次 LLM Judge 92 分坚称“离线都涨分了肯定是业务数据变难了”，未反思裁判偏置（PM-06）',
+    '用 5–10 条手工 Case 反复微调 Prompt 直到恰好全过，陷入过拟合与打地鼠循环',
+    '只看最终输出文本 Diff，完全不对比中间工具调用轨迹、Schema 校验报错率和 finish_reason 分布'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+排查模型升级或 Prompt 改动引发的“偶发波动、难复现回归”，绝不能靠单次重跑碰运气，必须执行四步对照隔离：**① 统计定性**（用多试次 `pass^k` 与配对置信区间剥离抽样随机性）；**② 环境冻结**（用 **Deterministic Tool VCR** 锁死外部 API 返回与时钟，100% 隔离模型行为变化）；**③ 轨迹解剖**（做 **Trajectory Diffing** 与 2×2 消融，定位 Schema 税、工具偏好漂移、缓存击穿或未校准 Judge 偏置）；**④ 门禁固化**（锁定不可变模型快照 + Canary Shadow-Eval 自动回滚）。
+
+</div>
+
+<div slot="s180">
+
+### 1. 第一步：用多试次 `pass^k` 与配对检验区分“真回归”与“随机噪音”
+
+在 40 条测试集上只跑 1 次，单次比例的 95% 置信区间宽度可达 $\pm 12\%$ 以上——看似“涨了 2.5%”完全可能只是掷硬币噪音。正确做法分两步：
+
+1. **扩大样本 + 多试次放大信号**：抽取 $n \ge 100$ 条覆盖核心高危路径的黄金用例，对新旧版本各独立跑 $k = 5$ 次（严格控制变量，必要时拆成 2×2 消融矩阵：旧模型+旧 Prompt、新模型+旧 Prompt、旧模型+新 Prompt、新模型+新 Prompt）。
+2. **用 `pass^k` 揭露稳定性坍塌**：在随机独立试次下，若单次成功率从 $p_0 = 0.90$ 悄然跌至 $p_1 = 0.82$，单次指标差距看似只有 8 个百分点，但连续 5 次全通过率 $\text{pass}^5 = p^5$ 会发生断崖式放大：
+
+$$
+\text{pass}^5(0.90) = 0.90^5 \approx 59.0\%, \qquad \text{pass}^5(0.82) = 0.82^5 \approx 37.1\%
+$$
+
+同时对相同样本做**成对分析（Paired Analysis / McNemar 检验）**：专门筛选出「旧版 5/5 全过，但新版低于 3/5 通过」的定向退化集群，而不是盯着全局平均分看——很多致命回归会被其他无关题目的微弱涨分平均掩盖掉。
+
+### 2. 第二步：用 Deterministic Tool VCR（Record-Replay）冻结外部世界
+
+本地重跑“时好时坏”的另一半根源在于外部环境在持续漂移（检索排序微变、下游偶尔超时、业务记录状态更新）。排查模型行为回归前，必须先用 **Tool VCR 录播代理层**把环境完全冻成确定性常量：
+
+- **录制（Record）**：在线上抽样或基准环境执行时，Tool Gateway 拦截所有只读与外部依赖调用，将脱敏后的 `(tool_name, canonical_args_hash)` 映射到确定性的 `(response_body, status_code, simulated_latency)` 存入版本化磁带（Cassette），同时固化请求上下文中的虚拟系统时钟 `frozen_clock` 与初始 DB 快照。
+- **回放（Replay）**：针对同一盘磁带分别回放旧配置与新配置。一旦所有外部工具返回逐字节一致，新旧版本之间出现的所有轨迹分化与成功率下跌，就 100% 锁定在**模型权重或 Prompt/Harness 改动**本身。
+
+### 3. 第三步：Trajectory Diffing——揪出四大“模型升级隐形凶手”
+
+拿到 VCR 回放出的成对 OTel Trace 后，不要人工逐字读几百页对话，直接写脚本对**工具调用序列、步数分布、Schema 校验报错率、隐式推理 Token、缓存命中率与终止原因**做自动聚合 Diff，重点排查以下四类高频隐形元凶（关联 [评测体系与 Judge 校准](/knowledge/05-eval-posttraining/agent-evaluation/)）：
+
+<TradeoffMatrix
+  caption="模型升级与 Prompt 变更后的四大隐形回归凶手及轨迹指纹"
+  columns={['Trajectory Diff 异常指纹', '底层诱因机理', '针对性修复动作']}
+  rows={[
+    {
+      label: '1. Strict JSON Schema 税与字段漂移',
+      badge: '极高频',
+      cells: [
+        'tool_schema_validation_error_rate 上升，或可选参数频繁被填成 null / 空串导致工具业务逻辑报错',
+        '新模型对嵌套 JSON Schema、oneOf/anyOf 或受限解码的敏感度变化，牺牲了推理质量去凑格式',
+        '拍平过深嵌套 Schema、显式写清枚举与必填边界、把校验失败翻译成字段级可行动错误提示'
+      ]
+    },
+    {
+      label: '2. 工具调用偏好与思考冗余度偏移',
+      badge: '高频',
+      cells: [
+        'tool_omission_rate 上升（跳过关键核验工具直接靠内化记忆瞎猜），或 reasoning_tokens 飙升触发 finish_reason = length 截断',
+        '新模型后训练偏好变化：过度自信省略查表，或过度思考耗尽单轮 max_tokens 截断工具调用 JSON',
+        '对必须先查后答的关键约束用代码状态机/前置工具门控硬锁死；按场景显式设定 reasoning_effort 与充足 max_tokens'
+      ]
+    },
+    {
+      label: '3. Prompt Cache 前缀静默失效（PM-02）',
+      cells: [
+        'cache_read 占比骤降、P95 TTFT 翻倍，进而导致原本 8 步能跑完的复杂工单在第 6 步撞上墙钟超时',
+        '新模型 API 缓存断点规则变化，或改 Prompt 时无意把动态变量挪到了静态工具定义之前',
+        '对齐新模型的缓存显式断点/最小前缀长度规范，恢复 Append-Only 前缀并单独验证延迟分布'
+      ]
+    },
+    {
+      label: '4. 未校准 LLM Judge 制造假象（PM-06）',
+      badge: '极隐蔽',
+      cells: [
+        '离线 Judge 分数上涨 4 分，但底层确定性状态断言与轨迹核验率反而下跌 9%',
+        '新模型回复更长、措辞更礼貌，精准迎合了未校准 Judge 的冗长偏置（Verbosity Bias），掩盖了漏调风控工具的真退化',
+        '把状态断言与轨迹不变量下沉为 100% 确定性代码检查；对开放维度裁判做人工盲评对齐（Cohen’s Kappa ≥ 0.80）与成对换位去偏'
+      ]
+    }
+  ]}
+/>
+
+### 4. 第四步：锁定快照、Canary Shadow-Eval 与自动回滚门禁
+
+1. **彻底禁止生产使用浮标别名**：将所有线上调用从 `model-latest` 锁定为不可变日期快照（如 `model-2026-10-15`），并要求“模型升级”与“Prompt 改造”严禁打包进同一次发布。
+2. **离线三层金字塔 + 线上 Shadow-Eval**：离线先过确定性状态/轨迹断言与 `pass^5` 门禁；上线前将 5% 真实线上脱敏流量镜像复制到 **Shadow 影子通道**（只跑推理与只读工具或 Dry-Run，不落真实写副作用），24 小时内自动对比线上真实分布下的轨迹偏离度、步数、成本与缓存命中率。
+3. **租户粘性灰度与自动回滚闸门**：按 `5% -> 20% -> 100%` 租户粘性渐进放量（严禁同一会话中途切模型）；一旦灰度池的 `tool_error_rate`、`tool_omission_rate`、`p95_ttft` 或人工转接率（Escalation Rate）相对对照组越过预设置信红线，自动触发秒级回滚。
+
+</div>
+
+<div slot="prod">
+
+### Tool VCR 的生产边界与常驻指标
+
+- **分支发散局限（Divergent Trajectory Cache Miss）**：VCR 磁带只录了旧模型曾经调用过的参数组合。如果升级后的新模型确实更聪明，换了一个更精准的搜索关键词或跳过了一个多余的旧查询，纯静态 VCR 就会报 Cache Miss 而误判失败。生产解法是**混合回放策略**：对只读检索类工具，在 VCR Miss 时回退到冻结时间点的隔离只读快照索引；对有状态写操作，则切入轻量容器化沙箱以**底层环境终态断言（DB Post-State Diff）**作为真值，允许合理的新轨迹通过。
+- **常驻观测红线**：除了业务成功率，必须常驻盯防 `judge_vs_human_agreement`（人工盲评一致性）、`critical_policy_pass_pow_5`、`tool_omission_rate` 和 `finish_reason_length_rate`，防止再次被虚假高分蒙蔽（参考 [PM-06](/cases/postmortems/#pm-06)）。
+
+</div>
+</AnswerLadder>
+
+<Callout type="pitfall" title="反模式警示：把“模型升级”和“顺手重构 Prompt”绑在同一个 PR 上线" priority="P1">
+生产中绝大多数“难复现回归”都源于团队在升级模型时顺手重写了半篇 Prompt。模型权重变化与指令变化存在强烈交互效应，混在一起上线既无法归因，也无法局部回滚。铁律：**一次发版只变一个自变量**——先固定 Prompt 升模型并通过 `pass^k` 门禁，稳定后再单独迭代 Prompt。
+</Callout>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸候选人停留在手工重跑和改 Prompt 碰运气，而高分候选人用统计实验设计（pass^k + 消融）、确定性隔离（Tool VCR）、轨迹级结构化 Diff 和灰度自动回滚建立起可复制的工程排查流水线。">
+<div slot="weak">
+
+“遇到难复现波动我会先把 temperature 调成 0，把用户反馈的几个坏案例加到测试集里反复跑，看看新模型哪里答得不好，就在 System Prompt 里针对这几个案例加上 Few-Shot 示例，直到离线 LLM Judge 分数比之前更高再上线。”
+
+</div>
+
+<div slot="strong">
+
+“先把‘模型升级’和‘Prompt 改动’拆开做 2×2 消融。第一步在大于等于 100 条黄金集上跑 `pass^5` 与成对 McNemar 检验，用统计方法剥离随机抖动并揪出‘旧过新挂’子集；第二步引入确定性 **Tool VCR** 冻结外部 API 返回与时钟，100% 隔离环境噪声；第三步对新旧 OTel Trace 做 **Trajectory Diffing**，依次核查 Strict Schema 报错、关键工具漏调、Reasoning 截断、Prefix Cache 失效，以及未校准 Judge 是否因冗长偏置放行了回归（PM-06）。长期靠锁定不可变模型快照、Shadow 流量轨迹比对与按租户灰度自动回滚根治。”
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官高压连环追问（排障深度检验）">
+<FollowupItem
+  round={1}
+  shift="零代码变更下的静默退化"
+  question="最诡异的情况来了：我们既没升级模型配置，也没改一行 Prompt 和代码，但从周三下午开始线上成功率稳步掉了 8%。怎么在 10 分钟内证明是不是上游模型厂商静默变更了推理后端或量化策略？"
+>
+
+排查“我什么都没改但指标崩了”按三步快速取证：
+
+1. **核对响应元数据指纹**：在 OTel Span 里拉取周三前后的 `gen_ai.response.model`、厂商返回的 `system_fingerprint`、`region` 落点以及 `cache_creation / cache_read` 行为，看是否存在静默模型别名漂移、区域切流或推理集群变更。
+2. **跑固定探针金丝雀集（Canary Probe Suite）**：每天定时用完全相同的 50 条离线 VCR 冻结用例 + 固定种子向生产推理端点发压测探针。如果业务数据完全没变、连 VCR 冻结探针的 `pass^5`、JSON 格式错误率或平均输出长度也在周三下午同步阶跃，即可 100% 实锤为上游推理侧变动（如量化精度降级、路由切换或隐式系统模板变更）。
+3. **排除自身上游数据漂移**：若固定探针纹丝不动，则迅速转向排查企业内部 RAG 知识库增量更新、下游微服务返回结构微变或线上用户问题分布突变。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="VCR 分支发散困境"
+  question="你提到用 Tool VCR 冻结外部工具，但升级到更强的新模型后，它确实变聪明了——以前要调 3 次宽泛搜索，现在它用一个新的精确过滤词一步搜完，结果全部打穿 VCR 磁带报 Miss。怎么评估它到底是真变强了还是真退化了？"
+>
+
+这恰恰是设计评测架构时最容易踩的“过度绑定旧轨迹”陷阱。解法是把评测分层解耦：
+
+1. **底层真值看终态，不强求工具入参逐字一致**：对于写操作或代码任务，在隔离容器/沙箱数据库快照上运行，用**确定性后置状态断言（Post-State Diff）**判对错，允许新模型走更短的合法路径。
+2. **只读检索层用冻结索引快照替代精确字符串匹配**：VCR 磁带在精确参数 Miss 时，不要直接报错，而是降级请求一份**按基准时间点冻结的只读本地检索索引 / Mock 服务**，保证新查询词能得到真实且与时间无关的检索结果。
+3. **轨迹检查只守“不变量”而非“死序列”**：Trajectory 判分只校验安全与合规不变量（如先鉴权再退款、步数不超预算、无死循环），不把旧模型的具体搜索词写死成唯一标准答案。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="评测成本与 CI 速度冲突"
+  question="如果黄金集有 2,000 条样本，每条按 pass^5 跑 5 遍就是 10,000 次多轮会话，跑一轮要花 3 小时和上千美元。研发每天提十几个 Prompt PR，CI 根本扛不住怎么办？"
+>
+
+必须像传统软件测试金字塔一样做**三层分级门禁（Tiered Eval Gates）**，绝不把全量 `pass^5` 塞进每次代码提交：
+
+1. **PR 级快门（3–5 分钟，成本几美元）**：运行 100% 确定性工具契约/前缀稳定性单测 + 50 条高危核心红线与历史事故回归子集 × `k=3`，拦截 80% 明显破坏性改动。
+2. **Nightly 夜间巡检（分层抽样）**：每晚按业务意图与难度分层抽样 300 条跑 `pass^5`，绘制纵向可靠性趋势曲线，及时发现慢漂移。
+3. **Release Candidate 强门禁（仅模型升级 / 核心编排大改触发）**：跑完整 2,000 条黄金集 + 统计置信区间检验，并启用**早停序贯检验（Sequential Testing）**——一旦前 400 条样本就以 99% 置信度暴露出显著退化，立即熔断中止评测省下后 80% 算力费用。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="指标分裂：质量微涨但成本大涨"
+  question="排查完发现新模型并没有功能回归，甚至疑难工单解决率涨了 4%，但它在占总流量 70% 的简单查单场景里过度思考、平均多调 1 轮核验工具，导致整体费用涨了 45%、P95 延迟涨了 35%。作为负责人你怎么决策？"
+>
+
+绝不做“全切新模型”或“全盘放弃”的二选一，而是借 **Trajectory Diffing 切片分析**做帕累托最优拆解：
+
+1. **按难度与意图切片量化 ROI**：把评测结果拆成简单高频流量（70%）与复杂长尾流量（30%），大概率会发现那 4% 的质量收益几乎 100% 来自复杂子集，而 45% 的成本与延迟税却主要烧在简单流量上。
+2. **入口分层模型路由 + 动态思考预算**：在会话入口用轻量分类器或规则路由，将 70% 常规确定性工单继续保留在低延迟轻量模型（或下调 `reasoning_effort = minimal`），只把高难诊断、多轮争议或轻量模型低置信度兜底的 30% 流量路由给新旗舰模型。
+3. **验证总账闭环**：上线前在离线混合路由仿真集上核算加权后的综合成功率、P95 延迟与单单成本，实现“疑难场景质量涨 4%、全站平均成本反降且延迟持平”的最优解。
+
+</FollowupItem>
+</FollowupChain>

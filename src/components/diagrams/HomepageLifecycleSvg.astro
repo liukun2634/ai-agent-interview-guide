@@ -1,0 +1,649 @@
+---
+export interface DomainNode {
+  id: string;
+  num: string;
+  label: string;
+  shortLabel: string;
+  priority: 'P0' | 'P1' | 'P2';
+  href: string;
+  tagline: string;
+  count: number;
+  p0Count: number;
+}
+
+interface Props {
+  domains?: DomainNode[];
+}
+
+const DEFAULT_DOMAINS: DomainNode[] = [
+  {
+    id: '01-runtime',
+    num: '01',
+    label: '运行时与 Harness',
+    shortLabel: '运行时与 Harness',
+    priority: 'P0',
+    href: '/01-runtime',
+    tagline: 'Agent Loop、状态机与持久化执行',
+    count: 6,
+    p0Count: 3,
+  },
+  {
+    id: '02-tools-mcp',
+    num: '02',
+    label: '工具与 MCP',
+    shortLabel: '工具与 MCP',
+    priority: 'P0',
+    href: '/02-tools-mcp',
+    tagline: '工具发现、CodeAct 与 MCP 协议治理',
+    count: 6,
+    p0Count: 3,
+  },
+  {
+    id: '03-context-memory',
+    num: '03',
+    label: '上下文与记忆',
+    shortLabel: '上下文与记忆',
+    priority: 'P0',
+    href: '/03-context-memory',
+    tagline: 'KV Cache 稳定性、压缩与分层记忆',
+    count: 6,
+    p0Count: 3,
+  },
+  {
+    id: '04-planning-multi-agent',
+    num: '04',
+    label: '规划与多智能体',
+    shortLabel: '规划与多智能体',
+    priority: 'P1',
+    href: '/04-planning-multi-agent',
+    tagline: '拓扑选型、上下文隔离与编排权衡',
+    count: 5,
+    p0Count: 1,
+  },
+  {
+    id: '05-eval-post-training',
+    num: '05',
+    label: '评测与后训练',
+    shortLabel: '评测与后训练',
+    priority: 'P0',
+    href: '/05-eval-post-training',
+    tagline: '分层评测金字塔、pass^k 与数据飞轮',
+    count: 6,
+    p0Count: 3,
+  },
+  {
+    id: '06-security-guardrails',
+    num: '06',
+    label: '安全与护栏',
+    shortLabel: '安全与护栏',
+    priority: 'P0',
+    href: '/06-security-guardrails',
+    tagline: '致命三角隔离、注入防护与 HITL 审批',
+    count: 5,
+    p0Count: 3,
+  },
+  {
+    id: '07-observability-cost',
+    num: '07',
+    label: '可观测与成本',
+    shortLabel: '可观测与成本',
+    priority: 'P1',
+    href: '/07-observability-cost',
+    tagline: 'OTel Trace 瀑布树、延迟与 Token 预算',
+    count: 5,
+    p0Count: 1,
+  },
+  {
+    id: '08-system-design',
+    num: '08',
+    label: '系统设计方法论',
+    shortLabel: '系统设计方法论',
+    priority: 'P0',
+    href: '/08-system-design',
+    tagline: '60 秒白板分层架构与端到端案例',
+    count: 6,
+    p0Count: 2,
+  },
+];
+
+const { domains } = Astro.props;
+const activeDomains = domains && domains.length >= 8 ? domains.slice(0, 8) : DEFAULT_DOMAINS;
+
+interface SlotSpec {
+  x: number;
+  y: number;
+  stroke: string;
+  fill: string;
+  layerTag: string;
+}
+
+const SLOTS: SlotSpec[] = [
+  // Top Row (Left -> Right): 01 -> 02 -> 03 -> 04
+  { x: 41, y: 78, stroke: 'var(--diag-control-stroke)', fill: 'var(--diag-control-fill)', layerTag: 'Control' },
+  { x: 269, y: 78, stroke: 'var(--diag-exec-stroke)', fill: 'var(--diag-exec-fill)', layerTag: 'Execution' },
+  { x: 497, y: 78, stroke: 'var(--diag-data-stroke)', fill: 'var(--diag-data-fill)', layerTag: 'Context' },
+  { x: 725, y: 78, stroke: 'var(--diag-control-stroke)', fill: 'var(--diag-control-fill)', layerTag: 'Orchestration' },
+  // Bottom Row (Left <- Right): 05 <- 06 <- 07 <- 08
+  { x: 41, y: 282, stroke: 'var(--diag-obs-stroke)', fill: 'var(--diag-obs-fill)', layerTag: 'Eval' },
+  { x: 269, y: 282, stroke: 'var(--diag-guard-stroke)', fill: 'var(--diag-guard-fill)', layerTag: 'Security' },
+  { x: 497, y: 282, stroke: 'var(--diag-obs-stroke)', fill: 'var(--diag-obs-fill)', layerTag: 'Telemetry' },
+  { x: 725, y: 282, stroke: 'var(--diag-data-stroke)', fill: 'var(--diag-data-fill)', layerTag: 'Architecture' },
+];
+
+const PRIORITY_META: Record<'P0' | 'P1' | 'P2', { symbol: string; color: string }> = {
+  P0: { symbol: '● P0', color: 'var(--p0-fg)' },
+  P1: { symbol: '◆ P1', color: 'var(--p1-fg)' },
+  P2: { symbol: '▲ P2', color: 'var(--p2-fg)' },
+};
+
+const CARD_W = 194;
+const CARD_H = 102;
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 960 440"
+  class="diagram-svg w-full h-auto block lifecycle-map-svg"
+  role="img"
+  aria-labelledby="lifecycle-title lifecycle-desc"
+>
+  <title id="lifecycle-title">AI Agent 生产工程 8 域生命周期全景图</title>
+  <desc id="lifecycle-desc">
+    展示 AI Agent 生产工程 8 个核心知识域的交互式双向闭环地图：顶行展示核心执行链路（01 运行时与 Harness、02 工具与 MCP、03 上下文与记忆、04 规划与多智能体），底行展示生产保障与演进闭环（08 系统设计方法论、07 可观测与成本、06 安全与护栏、05 评测与后训练），并标出评测飞轮、策略护栏与遥测反馈路径。
+  </desc>
+
+  <defs>
+    <marker
+      id="lifecycle-arrow-edge"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-edge)" />
+    </marker>
+    <marker
+      id="lifecycle-arrow-obs"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-obs-stroke)" />
+    </marker>
+    <marker
+      id="lifecycle-arrow-guard"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-guard-stroke)" />
+    </marker>
+
+    {SLOTS.map((slot, idx) => (
+      <clipPath id={`lifecycle-card-clip-${idx}`}>
+        <rect x={slot.x} y={slot.y} width={CARD_W} height={CARD_H} rx="10" />
+      </clipPath>
+    ))}
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="958"
+    height="438"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Header -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    AI Agent 生产工程 8 域生命周期全景
+  </text>
+  <text x="934" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    点击模块直达专题 · 顶行执行闭环 · 底行生产保障与反哺
+  </text>
+
+  <!-- Top Row Zone: Core Execution Loop -->
+  <rect
+    x="24"
+    y="48"
+    width="912"
+    height="148"
+    rx="12"
+    fill="var(--diag-control-fill)"
+    fill-opacity="0.28"
+    stroke="var(--diag-control-stroke)"
+    stroke-opacity="0.35"
+    stroke-width="1"
+  />
+  <rect
+    x="38"
+    y="56"
+    width="216"
+    height="16"
+    rx="4"
+    fill="var(--diag-canvas)"
+    fill-opacity="0.88"
+  />
+  <text x="44" y="68" font-size="10.5" font-weight="600" fill="var(--diag-control-stroke)">
+    CORE EXECUTION LOOP · 核心执行闭环
+  </text>
+
+  <!-- Bottom Row Zone: Production Assurance & Scale -->
+  <rect
+    x="24"
+    y="252"
+    width="912"
+    height="148"
+    rx="12"
+    fill="var(--diag-obs-fill)"
+    fill-opacity="0.24"
+    stroke="var(--diag-obs-stroke)"
+    stroke-opacity="0.35"
+    stroke-width="1"
+  />
+  <rect
+    x="38"
+    y="260"
+    width="260"
+    height="16"
+    rx="4"
+    fill="var(--diag-canvas)"
+    fill-opacity="0.88"
+  />
+  <text x="44" y="272" font-size="10.5" font-weight="600" fill="var(--diag-obs-stroke)">
+    PRODUCTION ASSURANCE · 生产保障与演进闭环
+  </text>
+
+  <!-- Primary Top Row Arrows (01 -> 02 -> 03 -> 04) -->
+  <line
+    x1="237"
+    y1="129"
+    x2="265"
+    y2="129"
+    stroke="var(--diag-edge)"
+    stroke-width="2"
+    marker-end="url(#lifecycle-arrow-edge)"
+  />
+  <line
+    x1="465"
+    y1="129"
+    x2="493"
+    y2="129"
+    stroke="var(--diag-edge)"
+    stroke-width="2"
+    marker-end="url(#lifecycle-arrow-edge)"
+  />
+  <line
+    x1="693"
+    y1="129"
+    x2="721"
+    y2="129"
+    stroke="var(--diag-edge)"
+    stroke-width="2"
+    marker-end="url(#lifecycle-arrow-edge)"
+  />
+
+  <!-- Primary Bottom Row Arrows (08 -> 07 -> 06 -> 05) -->
+  <line
+    x1="723"
+    y1="333"
+    x2="695"
+    y2="333"
+    stroke="var(--diag-edge)"
+    stroke-width="2"
+    marker-end="url(#lifecycle-arrow-edge)"
+  />
+  <line
+    x1="495"
+    y1="333"
+    x2="467"
+    y2="333"
+    stroke="var(--diag-edge)"
+    stroke-width="2"
+    marker-end="url(#lifecycle-arrow-edge)"
+  />
+  <line
+    x1="267"
+    y1="333"
+    x2="239"
+    y2="333"
+    stroke="var(--diag-edge)"
+    stroke-width="2"
+    marker-end="url(#lifecycle-arrow-edge)"
+  />
+
+  <!-- Cross-Row Cyclic & Governance Connectors -->
+  <!-- Col 4: 04 -> 08 (Solid Productionization / Architecture Synthesis) -->
+  <line
+    x1="822"
+    y1="182"
+    x2="822"
+    y2="278"
+    stroke="var(--diag-edge)"
+    stroke-width="2"
+    marker-end="url(#lifecycle-arrow-edge)"
+  />
+  <rect
+    x="772"
+    y="214"
+    width="100"
+    height="22"
+    rx="11"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+  <text x="822" y="229" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-secondary)">
+    架构收敛落地
+  </text>
+
+  <!-- Col 3: 03 -> 07 (Dashed Telemetry & Token Cost) -->
+  <line
+    x1="594"
+    y1="182"
+    x2="594"
+    y2="278"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.75"
+    stroke-dasharray="5 4"
+    marker-end="url(#lifecycle-arrow-obs)"
+  />
+  <rect
+    x="538"
+    y="214"
+    width="112"
+    height="22"
+    rx="11"
+    fill="var(--diag-canvas)"
+    stroke="var(--diag-obs-stroke)"
+    stroke-opacity="0.5"
+    stroke-width="1"
+  />
+  <text x="594" y="229" text-anchor="middle" font-size="11" font-weight="600" fill="var(--diag-obs-stroke)">
+    Trace / Token 遥测
+  </text>
+
+  <!-- Col 2: 02 <-> 06 (Dashed Security Boundary & Policy Enforcement) -->
+  <line
+    x1="366"
+    y1="184"
+    x2="366"
+    y2="278"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.75"
+    stroke-dasharray="5 4"
+    marker-start="url(#lifecycle-arrow-guard)"
+    marker-end="url(#lifecycle-arrow-guard)"
+  />
+  <rect
+    x="308"
+    y="214"
+    width="116"
+    height="22"
+    rx="11"
+    fill="var(--diag-canvas)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-opacity="0.6"
+    stroke-width="1"
+  />
+  <text x="366" y="229" text-anchor="middle" font-size="11" font-weight="600" fill="var(--diag-guard-stroke)">
+    安全边界 / 策略护栏
+  </text>
+
+  <!-- Col 1: 05 -> 01 (Dashed Eval Flywheel Feedback Loop UP) -->
+  <line
+    x1="138"
+    y1="280"
+    x2="138"
+    y2="184"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="2"
+    stroke-dasharray="6 4"
+    marker-end="url(#lifecycle-arrow-obs)"
+  />
+  <rect
+    x="78"
+    y="214"
+    width="120"
+    height="22"
+    rx="11"
+    fill="var(--diag-canvas)"
+    stroke="var(--diag-obs-stroke)"
+    stroke-opacity="0.6"
+    stroke-width="1"
+  />
+  <text x="138" y="229" text-anchor="middle" font-size="11" font-weight="600" fill="var(--diag-obs-stroke)">
+    评测飞轮持续反哺
+  </text>
+
+  <!-- Interactive Domain Cards -->
+  {activeDomains.map((d, idx) => {
+    const slot = SLOTS[idx];
+    const prio = PRIORITY_META[d.priority] ?? PRIORITY_META.P1;
+    const isSecurity = idx === 5;
+    return (
+      <a
+        class="lifecycle-node"
+        href={d.href}
+        data-domain={d.id}
+        data-priority={d.priority}
+        data-p0-count={d.p0Count}
+        data-label={d.label}
+        data-tagline={d.tagline}
+        data-count={d.count}
+        aria-label={`${d.num} ${d.label}，${d.count} 篇，${d.p0Count} 篇 P0 核心`}
+      >
+        <!-- Subtle hover halo -->
+        <rect
+          class="node-halo"
+          x={slot.x - 3}
+          y={slot.y - 3}
+          width={CARD_W + 6}
+          height={CARD_H + 6}
+          rx="12"
+          fill="none"
+          stroke={slot.stroke}
+          stroke-width="2.5"
+          opacity="0"
+        />
+
+        <!-- Main Card Surface -->
+        <rect
+          class="node-card"
+          x={slot.x}
+          y={slot.y}
+          width={CARD_W}
+          height={CARD_H}
+          rx="10"
+          fill="var(--diag-node-fill)"
+          stroke={slot.stroke}
+          stroke-width="1.6"
+          stroke-dasharray={isSecurity ? '6 3' : undefined}
+        />
+
+        <!-- Colored Top Accent Strip -->
+        <rect
+          x={slot.x}
+          y={slot.y}
+          width={CARD_W}
+          height="6"
+          fill={slot.stroke}
+          clip-path={`url(#lifecycle-card-clip-${idx})`}
+        />
+
+        <!-- Domain Number Badge -->
+        <rect
+          x={slot.x + 12}
+          y={slot.y + 16}
+          width="30"
+          height="20"
+          rx="5"
+          fill={slot.fill}
+          stroke={slot.stroke}
+          stroke-opacity="0.45"
+          stroke-width="1"
+        />
+        <text
+          x={slot.x + 27}
+          y={slot.y + 30}
+          text-anchor="middle"
+          font-size="11.5"
+          font-weight="700"
+          class="diag-mono"
+          fill={slot.stroke}
+        >
+          {d.num}
+        </text>
+
+        <!-- Priority Badge -->
+        <text
+          x={slot.x + CARD_W - 12}
+          y={slot.y + 30}
+          text-anchor="end"
+          font-size="11"
+          font-weight="700"
+          fill={prio.color}
+        >
+          {prio.symbol}
+        </text>
+
+        <!-- Domain Short Title -->
+        <text
+          x={slot.x + 12}
+          y={slot.y + 62}
+          font-size="14"
+          font-weight="700"
+          fill="var(--text-primary)"
+        >
+          {d.shortLabel}
+        </text>
+
+        <!-- Divider -->
+        <line
+          x1={slot.x + 12}
+          y1={slot.y + 73}
+          x2={slot.x + CARD_W - 12}
+          y2={slot.y + 73}
+          stroke="var(--border-subtle)"
+          stroke-width="1"
+        />
+
+        <!-- Count & P0 Subtitle -->
+        <text
+          x={slot.x + 12}
+          y={slot.y + 90}
+          font-size="11.5"
+          fill="var(--text-secondary)"
+        >
+          {d.count} 篇 · {d.p0Count} P0
+        </text>
+
+        <!-- Interactive Affordance Arrow -->
+        <text
+          class="node-arrow"
+          x={slot.x + CARD_W - 13}
+          y={slot.y + 90}
+          text-anchor="end"
+          font-size="12"
+          font-weight="700"
+          fill={slot.stroke}
+        >
+          →
+        </text>
+      </a>
+    );
+  })}
+
+  <!-- Footer Legend -->
+  <g transform="translate(26, 416)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="15" y="11" font-size="11" fill="var(--text-muted)">控制编排</text>
+
+    <rect x="74" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
+    <text x="89" y="11" font-size="11" fill="var(--text-muted)">工具执行</text>
+
+    <rect x="148" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="163" y="11" font-size="11" fill="var(--text-muted)">上下文/架构</text>
+
+    <rect
+      x="238"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-width="1.2"
+      stroke-dasharray="3 2"
+    />
+    <text x="253" y="11" font-size="11" fill="var(--text-muted)">安全护栏</text>
+
+    <rect x="312" y="2" width="10" height="10" rx="2.5" fill="var(--diag-obs-stroke)" />
+    <text x="327" y="11" font-size="11" fill="var(--text-muted)">可观测/评测</text>
+
+    <text x="646" y="11" font-size="11" font-weight="600" fill="var(--p0-fg)">● P0 核心必考</text>
+    <text x="740" y="11" font-size="11" font-weight="600" fill="var(--p1-fg)">◆ P1 高频进阶</text>
+    <text x="834" y="11" font-size="11" font-weight="600" fill="var(--p2-fg)">▲ P2 架构扩展</text>
+  </g>
+</svg>
+
+<style>
+  .lifecycle-map-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+  .lifecycle-node {
+    cursor: pointer;
+    outline: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .lifecycle-node .node-card {
+    transition: stroke-width 0.18s ease;
+  }
+  .lifecycle-node .node-halo {
+    transition: opacity 0.18s ease;
+  }
+  .lifecycle-node .node-arrow {
+    transition: transform 0.18s ease;
+  }
+  .lifecycle-node:hover,
+  .lifecycle-node:focus-visible {
+    transform: translateY(-3px);
+  }
+  .lifecycle-node:hover .node-card,
+  .lifecycle-node:focus-visible .node-card {
+    stroke-width: 2.2;
+  }
+  .lifecycle-node:hover .node-halo,
+  .lifecycle-node:focus-visible .node-halo {
+    opacity: 0.35;
+  }
+  .lifecycle-node:hover .node-arrow,
+  .lifecycle-node:focus-visible .node-arrow {
+    transform: translateX(3px);
+  }
+  .lifecycle-node[data-dimmed='true'] {
+    opacity: 0.22;
+  }
+  .lifecycle-node[data-dimmed='true']:hover,
+  .lifecycle-node[data-dimmed='true']:focus-visible {
+    opacity: 0.78;
+  }
+  .lifecycle-node[data-active='true'] .node-halo {
+    opacity: 0.45;
+  }
+</style>

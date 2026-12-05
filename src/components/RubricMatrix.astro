@@ -1,0 +1,84 @@
+---
+export interface RubricDimension {
+  name: string;
+  l4: string;
+  l5: string;
+  l6: string;
+}
+
+interface Props {
+  dimensions: RubricDimension[];
+  whiteboard60s?: string[];
+}
+
+const { dimensions, whiteboard60s } = Astro.props;
+---
+
+<section class="rubric-matrix my-6 surface-card overflow-hidden" aria-label="L4-L6 职级评分矩阵">
+  <div class="border-b px-4 py-2.5 flex items-center justify-between gap-2" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+    <span class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-primary)">
+      系统设计职级分层标准 · L4 / L5 / L6 Rubric
+    </span>
+  </div>
+
+  <div class="overflow-x-auto">
+    <table class="rm-table !m-0 !border-0 !rounded-none w-full">
+      <thead>
+        <tr>
+          <th class="min-w-[120px]">评估维度</th>
+          <th class="min-w-[180px]">L4 · 可落地实现</th>
+          <th class="min-w-[190px]">L5 · 生产级工程</th>
+          <th class="min-w-[200px]">L6 · 架构与演进</th>
+        </tr>
+      </thead>
+      <tbody>
+        {dimensions.map((row) => (
+          <tr>
+            <td class="font-semibold" style="color: var(--text-primary)">{row.name}</td>
+            <td>{row.l4}</td>
+            <td>{row.l5}</td>
+            <td>{row.l6}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+
+  {whiteboard60s && whiteboard60s.length > 0 && (
+    <div class="border-t p-4" style="border-color: var(--border-subtle); background-color: var(--bg-elevated)">
+      <p class="!m-0 mb-2 text-xs font-bold uppercase tracking-wider" style="color: var(--accent)">
+        60 秒白板起手清单
+      </p>
+      <ol class="!m-0 !pl-5 space-y-1 text-sm" style="color: var(--text-secondary)">
+        {whiteboard60s.map((step) => (
+          <li>{step}</li>
+        ))}
+      </ol>
+    </div>
+  )}
+</section>
+
+<style>
+  .rm-table {
+    display: table !important;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+    line-height: 1.55;
+  }
+
+  .rm-table thead {
+    background-color: var(--bg-subtle);
+  }
+
+  .rm-table th,
+  .rm-table td {
+    padding: 0.7rem 0.9rem;
+    border-bottom: 1px solid var(--border-subtle);
+    vertical-align: top;
+    text-align: left;
+  }
+
+  .rm-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+</style>

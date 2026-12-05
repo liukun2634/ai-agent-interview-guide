@@ -1,0 +1,287 @@
+---
+title: '状态持久化、Checkpointing 与事件溯源重放'
+shortTitle: '状态持久化与断点恢复'
+summary: '划清运行时持久化检查点与认知记忆系统的本质界线，拆解只追加事件日志、确定性回放、端到端幂等键防重复副作用，以及异步人工审批挂起与中途纠偏的工程实现。'
+priority: 'P0'
+order: 2
+estimatedMinutes: 13
+tags:
+  - Durable Execution
+  - Checkpointing
+  - 事件溯源
+  - 幂等性
+  - HITL 挂起恢复
+domain: '01-runtime'
+mentalHurdle: '许多工程师把 Checkpoint 误当成“保存聊天记录”或长期记忆，忽略了它真正要解决的是进程宕机与长时挂起之后，如何让非确定性 LLM 与有副作用工具满足精确一次语义。'
+hasCode: true
+hasMath: false
+diagramId: 'durable-execution'
+relatedKnowledge:
+  - '01-runtime/agent-loop'
+  - '03-context-memory/files-and-memory-systems'
+  - '06-safety-security/guardrails-and-hitl'
+  - '07-observability-ops/observability-and-tracing'
+relatedQuestions:
+  - 'coding/q08-idempotent-checkpoint-runner'
+  - 'debugging/q09-tool-loop-and-cost-spike'
+  - 'system-design/q13-enterprise-support-agent'
+relatedCases:
+  - 'coding-agent'
+  - 'postmortems'
+postmortems:
+  - 'PM-01'
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import DurableExecutionSvg from '@diagrams/DurableExecutionSvg.astro';
+import Callout from '@components/Callout.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+import TraceTimeline from '@components/TraceTimeline.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+
+## 高频面试陷阱：Runtime Checkpoint ≠ Cognitive Memory
+
+在高级与架构师级别的 Agent 面试中，有一个辨识度极高的概念陷阱：面试官问“长任务跑了一半挂了怎么办”，不少候选人顺口回答“把状态存进向量库 / 记忆系统里，重启再查出来”。
+
+这个回答直接混淆了两层职责完全正交的系统：
+
+| 比较维度 | Runtime Checkpoint / Durable Execution（运行时持久化） | Cognitive Memory（认知记忆系统） |
+| --- | --- | --- |
+| **所属平面** | 执行控制面（Execution Plane） | 知识与语义面（Knowledge Plane） |
+| **作用域** | 单次任务执行（`run_id` / `thread_id`） | 跨会话、跨任务、跨天的用户或工作区 |
+| **存储内容** | 执行游标、已提交 LLM 输出、工具回执、幂等键、租约纪元、待审批上下文 | 用户偏好、领域事实、历史教训、项目笔记与工作区文件 |
+| **一致性与保真度** | **强一致、零损耗、精确可回放**（关系型 DB / WAL / 持久化引擎） | 允许有损摘要、语义召回与遗忘衰减（文件系统 / 检索索引） |
+| **核心目标** | 进程崩溃无缝续跑、防重复扣款/外发、零空转长时挂起 | 提升未来新任务的推理准确率与个性化质量 |
+
+把两层混为一谈会立刻引发线上故障：如果拿有损的向量记忆当执行状态，崩溃重启后根本还原不出待配对的 `tool_call_id` 和已发出的写操作回执；反过来，如果把每一轮冗长的执行快照当长期记忆喂给未来任务，既会让上下文无限膨胀，又会把旧任务的临时报错污染到新任务中（认知记忆的正确架构详见[文件化工作区与记忆系统](/knowledge/03-context-memory/files-and-memory-systems/)）。
+
+<Callout type="must-know" title="一句话划清边界：Checkpoint 保证“执行不断”，Memory 保证“越用越懂”" priority="P0">
+  Durable Execution 解决的是分布式系统的经典难题——**非确定性计算节点随时可能 OOM、发版重启或等待人工审批数小时，系统仍必须对外呈现连续、精确一次的执行结果**。哪怕一个 Agent 完全没有长期记忆，只要会调用带副作用的外部 API，就必须具备持久化执行能力。
+</Callout>
+
+## 只追加事件日志与 Checkpoint 快照的双层机制
+
+生产级持久化执行引擎（无论是基于 Temporal 这类通用工作流引擎，还是在 PostgreSQL/SQLite 上自研的 Agent Runner）通常采用**不可变事件日志（Append-only Event Log）+ 周期性检查点快照（Checkpoint Snapshot）**的双层结构：
+
+<DiagramFrame
+  id="durable-execution"
+  title="持久化执行（Durable Execution）与故障回放恢复"
+  caption="每一步状态推进先写只追加事件日志并按需落快照；Worker #1 崩溃后由 Worker #2 加载快照并确定性回放，已提交的 LLM 与工具结果直接复用，高危操作通过挂起彻底释放计算资源。"
+  wide
+>
+  <DurableExecutionSvg />
+</DiagramFrame>
+
+拆解其中的四个核心工程机制：
+
+1. **Append-only Event Log（只追加事件溯源日志）**：给每一次 `run_id` 分配严格单调递增的序列号 `seq_no`（配合数据库唯一约束 `(run_id, seq_no)`）。所有状态变迁——`RunStarted`、`LlmCompleted`、`ToolDispatched`、`ToolCompleted`、`HitlPaused`、`HitlResumed`——都以不可变事件追加写入，**绝不原地覆盖历史记录**。这不仅支撑故障重放，还天然附带时间旅行调试（Time-Travel Debugging）与任意步分叉重跑（Fork from Step `k`）能力。
+2. **Checkpoint Snapshot（物化检查点快照）**：如果一个 Coding Agent 跑了 150 步，每次崩溃接管都从 `seq=1` 逐条回放会拖慢恢复速度。因此每间隔若干步（或在进入长时 `HITL Pause` 前）物化一份 `snapshot@seq`，包含当前聚合后的 `messages` 指针、累计 Token 统计与循环计数器。接管 Worker 只需读取最新快照，再增量重放其后的少量事件即可瞬间还原现场。
+3. **租约与栅栏令牌（Lease & Fencing Token）**：分布式恢复中最隐蔽的并发 bug 是**脑裂双写**——Worker #1 并非彻底死亡，只是遭遇了 30 秒 GC 卡顿或网络分区；协调器判定超时后把任务转交给 Worker #2，随后 Worker #1 恢复并试图把旧结果写回数据库。必须在任务元数据中维护单调递增的 `worker_epoch`，所有事件写入和快照更新都携带条件 `WHERE run_id = ? AND worker_epoch = ?`，确保过期的僵尸 Worker 写入必然被数据库拒之门外。
+
+## 崩溃重放的核心难题：非确定性 LLM 与副作用防重
+
+传统确定性工作流回放假设“重跑一遍代码会算出完全一样的结果”，但 Agent 系统同时打破了两个前提：
+
+- **前提 1 被打破（LLM 非确定性）**：即使把 `temperature` 设为 0，由于服务端动态批处理（Batching）浮点累加顺序与 MoE 专家路由抖动，重新请求一次 LLM 仍可能产出不同的 `tool_calls`，既重复计费又会导致回放轨迹与已发生的外部副作用分叉。
+- **前提 2 被打破（工具存在外部副作用）**：支付扣款、发邮件、创建工单、合并 PR 一旦发出，无法在进程内存里简单回滚。
+
+解法的核心原则只有一条：**把 LLM 调用和外部工具调用全部视作“必须先记录回执、重放时直接消费日志”的外部 Activity，并在副作用边界贯通端到端幂等键。**
+
+### 容易漏掉的“双写空洞”窗口
+
+很多工程师在本地数据库里给工具调用加了一张缓存表，就以为高枕无忧了。请仔细推演下面这个极端但必然发生的故障时序：
+
+1. Worker #1 写入事件 `E3 ToolDispatched(key=k1)`，随后调用支付网关发起扣款。
+2. 支付网关成功扣款并返回 `HTTP 200`。
+3. **在 Worker #1 把 `E4 ToolCompleted(receipt)` 落盘到事件日志前的 5 毫秒，Pod 遭遇 OOM Kill。**
+4. Worker #2 接管任务，回放日志看到 `E3` 已发出但没有 `E4`，于是重发这步工具调用。
+
+如果此时 `k1` 只存在我们本地数据库而没有透传给下游支付网关，或者 Worker #2 重试时用 `crypto.randomUUID()` 重新生成了一个新 ID，**客户就会被精准扣两次款！**
+
+因此，防重复副作用必须同时满足三件事：
+- **确定性派生幂等键**：`idemKey = sha256(runId + ":" + stepSeq + ":" + toolCallId)`，绝不能在工具执行函数内部随机生成 UUID；无论被哪个 Worker 重试多少次，同一逻辑步骤算出的 `idemKey` 永远相同。
+- **Write-Ahead Intent + 下游透传**：调用外部 API 前先落盘 `ToolDispatched(idemKey)`，并将 `idemKey` 通过 `Idempotency-Key` 请求头或业务唯一单号传给下游服务，由下游保证同键请求直接返回原回执。
+- **对不支持幂等键的遗留系统做对账补偿**：若老旧第三方 API 没有原生幂等机制，重放处于“已发出未落盘”状态的步骤前，必须先调只读查询接口（如 `findTicketByExternalRef(idemKey)`）确认远端是否已生效，必要时升级给人工兜底。
+
+下面这段 TypeScript 封装展示了带栅栏纪元、确定性幂等键与本地/远端双重去重的工具执行器骨架：
+
+```ts
+export async function executeDurableTool(
+  ctx: DurableRunContext,
+  stepSeq: number,
+  call: ToolCall
+): Promise<ToolReceipt> {
+  // 1. 确定性派生幂等键：任意 Worker 重试同一逻辑步骤均得到相同 key
+  const idemKey = sha256(`${ctx.runId}:${stepSeq}:${call.id}`);
+
+  // 2. 回放优先查已提交事件日志：已落盘则零外部调用直接复用
+  const committed = await ctx.eventStore.findToolReceipt(ctx.runId, idemKey);
+  if (committed) {
+    return { ...committed, replayedFromLog: true };
+  }
+
+  // 3. 写入预意图（携带 fencing epoch 防止脑裂僵尸 Worker 写入）
+  await ctx.eventStore.appendEvent({
+    runId: ctx.runId,
+    epoch: ctx.workerEpoch,
+    type: 'ToolDispatched',
+    idemKey,
+    toolName: call.name,
+  });
+
+  // 4. 将同一个 idemKey 透传下游，闭合“下游成功但本地落盘前崩溃”的空洞
+  const output = await ctx.toolRegistry.invoke(call.name, call.args, {
+    idempotencyKey: idemKey,
+    signal: ctx.signal,
+  });
+
+  // 5. 原子落盘回执后再推进状态机
+  const receipt: ToolReceipt = { idemKey, output, committedAt: Date.now() };
+  await ctx.eventStore.appendEvent({
+    runId: ctx.runId,
+    epoch: ctx.workerEpoch,
+    type: 'ToolCompleted',
+    idemKey,
+    payload: receipt,
+  });
+  return receipt;
+}
+```
+
+结合一次真实的崩溃接管与人工审批过程，可以直观看到“零重复计费 + 零重复扣款”的完整轨迹：
+
+<TraceTimeline
+  title="退款 Agent 崩溃接管与防重复扣款回放轨迹"
+  steps={[
+    {
+      step: 'E1–E2 · Worker #1 推理决策',
+      actor: 'llm',
+      duration: '1.8s',
+      tokens: '3.2k in / 410 out',
+      status: 'ok',
+      detail: '核对订单状态后生成工具调用 refund_payment(order=ORD-991, amount=199)，完整输出与思考签名写入 E2。',
+    },
+    {
+      step: 'E3–E4 · Worker #1 执行带幂等键的退款',
+      actor: 'tool',
+      duration: '420ms',
+      status: 'ok',
+      detail: '携带确定性键 k1=sha256(run42:2:tc_1) 调用支付网关，成功拿到回执 rcp_778 并落盘 E4 与 snapshot@E4。',
+    },
+    {
+      step: 'Worker #1 在下一步发通知前 OOM 宕机',
+      actor: 'sandbox',
+      duration: '0ms',
+      status: 'fail',
+      detail: '容器被宿主机回收，内存上下文全失；协调器检测到租约心跳超时，递增 worker_epoch=2 并分配 Worker #2。',
+    },
+    {
+      step: 'Worker #2 加载快照并确定性回放 E2 / E4',
+      actor: 'llm',
+      duration: '18ms',
+      tokens: '0 tokens',
+      status: 'cached',
+      detail: '直接从 snapshot@E4 还原上下文并命中 k1 本地回执缓存：不重新调用 LLM，也不重新打支付网关。',
+    },
+    {
+      step: 'E5 · 触发高额补偿审批，挂起释放 Worker',
+      actor: 'guard',
+      duration: '12ms',
+      status: 'warn',
+      detail: '策略引擎拦截附带的 500 元优惠券发放请求，写入 E5 HitlPaused(approvalToken) 后彻底释放 Worker #2。',
+    },
+    {
+      step: 'E6 · 4 小时后主管点击同意，Webhook 唤醒 Worker #3',
+      actor: 'human',
+      duration: '4h wait',
+      status: 'ok',
+      detail: '审批回调通过唯一事件 ID 去重写入 E6，新 Worker #3 校验前置订单状态未漂移后放行发券并完成收尾。',
+    },
+  ]}
+/>
+
+<Callout type="pitfall" title="只做本地缓存不透传下游幂等键，挡不住“调用成功但落盘前崩溃”的双写窗口" priority="P0">
+  分布式系统中“调用第三方 API”与“写入本地数据库”无法包在同一个本地事务里。因此持久化执行提供的本质上是 **At-least-once 执行 + 端到端幂等键 ≈ 外部副作用 Effectively-once**。面试时主动把那个“落盘前 5 毫秒崩溃”的空洞讲清楚，能瞬间拉开与普通方案的差距。
+</Callout>
+
+## 异步 HITL 挂起恢复与中途纠偏（Mid-Turn Steering）
+
+### 1. 零计算空转的 HITL 挂起与状态漂移校验
+
+当 Agent 触发[高危写操作审批（HITL）](/knowledge/06-safety-security/guardrails-and-hitl/)时，人工响应往往需要数分钟甚至数天。如果靠 `await waitForApproval()` 把进程挂在内存里等，不仅白烧容器资源，只要期间发一次版本部署，所有待审批任务就会集体丢失。
+
+生产做法是把 HITL 建造成**事件驱动的持久化暂停点**：
+- **挂起**：写入 `HitlPaused(approvalId, proposedAction, statePreconditionHash, expiresAt)` 后立即退出当前 Worker 循环，内存开销归零。
+- **唤醒与编辑**：审批人不仅能点“同意/拒绝”，还常需要“修改参数后放行”（例如把退款金额从 500 改为 300）。回调接口用 `approvalId` 幂等写入 `HitlResumed`，把修改后的参数作为明确的新事件记入日志，再投递消息队列拉起任意健康 Worker 续跑。
+- **防陈旧状态漂移（Stale Approval Check）**：4 小时后审批通过时，原订单可能早已被用户自己取消或被另一名客服处理过。唤醒后执行副作用前，必须重新比对 `statePreconditionHash`（如订单版本号或余额快照），若发现底表状态已漂移，宁可驳回重算，绝不拿 4 小时前的旧前提硬执行写操作。
+
+### 2. 中途纠偏（Mid-Turn Steering）
+
+在 Coding Agent 或深度研究这类耗时数分钟的自主长任务中，用户经常在第 8 轮就从流式轨迹里发现 Agent 查错了目录或理解偏了需求。如果没有中途纠偏机制，用户只能强制中止并重来，浪费前面 8 轮的推理与上下文。
+
+基于事件日志的优雅实现是在每个 `run_id` 上挂载一个**待处理纠偏队列（Steering Inbox）**：
+- 用户在任务运行中提交的新指令先持久化为 `SteeringQueued` 事件，**不强行打断正在执行的工具调用**，避免留下没有配对 `tool_result` 的悬空消息破坏协议完整性。
+- Harness 在每一轮 `Observation Guard` 结束、进入下一轮 `Context Assembly` 之前的**安全步边界（Safe Point）**检查该队列；一旦发现新纠偏，将其消费并追加为一条明确标记优先级的 `user` 消息再发起下一轮推理，既不丢前期成果，又保持完整的事件可回放性。
+
+<PriorityBlock level="P1" label="长程任务的 Schema 演化（Versioning）与死信治理">
+  当数千个 Agent 任务处于长达数天的 HITL 挂起状态，而你的研发团队每天发版 3 次，很快就会撞上**代码版本升级与历史快照不兼容**的问题（例如新代码改了工具名、调整了状态字段或删掉了某个分支）。成熟平台通常采用两条底线策略：
+  - **版本钉扎与兼容迁移**：每个 `run_id` 创建时固化 `harness_version`，小改动通过纯函数 `migrateState(v1 -> v2)` 向前兼容；破坏性编排变更则通过版本路由把老任务留在旧版回放逻辑跑完，新流量走新版。
+  - **毒丸隔离（Dead-Letter Queue）**：若某个任务因底层模型接口变更或无法解析的损坏快照连续崩溃超过上限（如 3 次），必须将其转入死信队列并告警，避免无限重放把整个 Worker 消费池打死。
+</PriorityBlock>
+
+## 四种持久化方案的工程权衡矩阵
+
+<TradeoffMatrix
+  caption="Agent 状态持久化架构演进对比"
+  columns={['崩溃恢复粒度', '副作用防重能力', '长时 HITL 成本', '时间旅行与分叉调试', '工程与运维复杂度']}
+  rows={[
+    {
+      label: 'In-Memory State',
+      badge: '纯内存状态',
+      cells: [
+        '无；进程重启即全量丢失',
+        '无',
+        '极高（阻塞连接与进程）',
+        '不支持',
+        '最低（仅限本地原型）',
+      ],
+    },
+    {
+      label: 'Message-History DB',
+      badge: '仅存对话表',
+      cells: [
+        '仅能恢复到整轮对话级，轮中崩溃会丢工具进度',
+        '弱；容易重跑已执行但未收敛的工具',
+        '中；需额外自建挂起状态表',
+        '弱；缺少中间事件与元数据',
+        '低；适合纯问答与只读工具',
+      ],
+    },
+    {
+      label: 'Snapshot Checkpointer',
+      badge: '步级快照持久化',
+      cells: [
+        '步级恢复（每轮 LLM / 工具后落快照）',
+        '中强；需配合确定性幂等键与租约锁',
+        '极低；挂起后零计算占用',
+        '强；支持按 Checkpoint ID 回退重跑',
+        '中；直接复用业务 PostgreSQL 即可落地',
+      ],
+    },
+    {
+      label: 'Event-Sourced Durable Engine',
+      badge: '如 Temporal 类架构',
+      cells: [
+        '事件级精确重放 + 快照加速',
+        '最强；天然区分确定性编排与 Activity 重试',
+        '极低；原生支持数周级信号唤醒与超时计时器',
+        '极强；完整事件流审计、回放与确定性压测',
+        '高；需遵守确定性编码约束并维护独立集群',
+      ],
+    },
+  ]}
+/>
+
+<Callout type="deep-dive" title="落库体积治理：大载荷别直接塞进 Checkpoint 行里" priority="P1">
+  生产中常有团队把工具返回的 500KB JSON 或 Base64 浏览器截图直接写进 PostgreSQL 的 Checkpoint JSONB 字段，不到一周就把数据库磁盘 IO 和主从复制拖垮。正确做法是**元数据与大对象分离（Claim-Check Pattern）**：事件日志和快照里只保存轻量的结构化元数据、哈希指纹与对象存储指针（如 `s3://artifacts/run42/step3.txt`），既保证事务写盘低延迟，又方便统一配置生命周期归档。
+</Callout>

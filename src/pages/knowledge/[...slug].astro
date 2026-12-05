@@ -1,0 +1,62 @@
+---
+import { render, type CollectionEntry } from 'astro:content';
+import DocLayout from '@layouts/DocLayout.astro';
+import {
+  DOMAIN_MAP,
+  buildSidebarGroups,
+  getAllContent,
+  getPrevNext,
+  resolveRelatedItems,
+} from '@lib/navigation';
+import { withBase } from '@lib/paths';
+
+export async function getStaticPaths() {
+  const bundle = await getAllContent();
+  return bundle.knowledge.map((entry) => ({
+    params: { slug: entry.id },
+    props: { entry },
+  }));
+}
+
+interface Props {
+  entry: CollectionEntry<'knowledge'>;
+}
+
+const { entry } = Astro.props;
+const bundle = await getAllContent();
+const { Content, headings } = await render(entry);
+const sidebarGroups = buildSidebarGroups(bundle);
+const relatedItems = resolveRelatedItems(entry.data, bundle);
+const { prev, next } = getPrevNext('knowledge', bundle.knowledge, entry.id);
+
+const domainMeta = DOMAIN_MAP[entry.data.domain];
+const breadcrumbs = [
+  { label: '首页', href: withBase('/') },
+  { label: '知识体系', href: withBase('/knowledge/') },
+  {
+    label: domainMeta ? `${domainMeta.num} · ${domainMeta.shortLabel}` : entry.data.domain,
+    href: withBase(`/knowledge/#domain-${entry.data.domain}`),
+  },
+  { label: entry.data.shortTitle ?? entry.data.title },
+];
+---
+
+<DocLayout
+  title={entry.data.title}
+  description={entry.data.summary}
+  collection="knowledge"
+  entryId={entry.id}
+  priority={entry.data.priority}
+  estimatedMinutes={entry.data.estimatedMinutes}
+  tags={entry.data.tags}
+  breadcrumbs={breadcrumbs}
+  headings={headings}
+  sidebarGroups={sidebarGroups}
+  relatedItems={relatedItems}
+  prev={prev}
+  next={next}
+  metaPill={domainMeta ? `${domainMeta.num} · ${domainMeta.shortLabel}` : entry.data.domain}
+  mentalHurdle={entry.data.mentalHurdle}
+>
+  <Content />
+</DocLayout>

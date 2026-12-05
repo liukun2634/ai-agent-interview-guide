@@ -1,0 +1,303 @@
+---
+title: "排障题：线上 Agent 突发死循环工具调用与账单暴涨，如何定位与止血？"
+shortTitle: "排障：死循环与账单暴涨"
+summary: "通过真实 OTel 轨迹还原前缀缓存击穿与工具重试死循环叠加引发的二次方账单暴涨，系统拆解 3 分钟紧急止血、Trace 三因定界与运行时架构级免疫方案。"
+priority: P0
+order: 9
+estimatedMinutes: 15
+tags:
+  - 线上排障
+  - 死循环熔断
+  - KV Cache失效
+  - 成本暴涨
+  - OpenTelemetry
+questionType: debugging
+domain: 07-observability-ops
+targetLevels:
+  - L4
+  - L5
+  - L6
+interviewerSignal: "考察候选人能否在高压线上故障中先止血再定界，通过 OTel GenAI 指标精准区分工具死循环（PM-01）、KV Cache 击穿（PM-02）与子代理扇出失控，并给出确定性运行时免疫方案。"
+codeLanguages: []
+relatedKnowledge:
+  - 07-observability-ops/observability-and-tracing
+  - 07-observability-ops/latency-cost-reliability
+  - 01-runtime/agent-loop
+  - 03-context-memory/context-engineering
+relatedQuestions:
+  - conceptual/q02-context-kv-cache
+  - coding/q06-bare-metal-agent-loop
+  - coding/q08-idempotent-checkpoint-runner
+  - debugging/q11-flaky-agent-regression
+relatedCases:
+  - postmortems
+  - coding-agent
+postmortems:
+  - PM-01
+  - PM-02
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+import TraceTimeline from '@components/TraceTimeline.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import Callout from '@components/Callout.astro';
+
+**故障场景**：周一早高峰 10:15，告警群突然连续拉响——线上智能财务/客服 Agent 的推理账单在 15 分钟内暴涨 **6.4 倍**，P95 响应延迟从 5.2 秒恶化至 48 秒并开始大面积出现 `504 Gateway Timeout`；但诡异的是，业务入口 QPS 几乎持平，底层模型网关 HTTP 200 占比仍高达 99.3%。
+
+下面是一条从事故窗口抽样抓出的典型执行轨迹（OTel GenAI Trace 摘要）：
+
+<TraceTimeline
+  title="故障抽样 Trace #9f2c（前缀缓存失效 + 工具参数死循环叠加，单会话燃烧 364k 全价输入 Token）"
+  steps={[
+    {
+      step: 'Turn 1 · chat（System Prompt 头部拼入动态秒级时间戳）',
+      actor: 'llm',
+      duration: '2.1s',
+      tokens: 'in: 14,200 | cache_read: 0 | out: 185',
+      status: 'warn',
+      detail: '因前一天上线在 System Prompt 第 3 行拼入 now=2026-12-04T10:15:02Z，Prefix KV Cache 逐字节匹配失效，cache_read 跌至 0；模型决定调用 query_billing_ledger(start_date="12/01/2026")。'
+    },
+    {
+      step: 'Turn 1 · execute_tool: query_billing_ledger',
+      actor: 'tool',
+      duration: '140ms',
+      status: 'fail',
+      detail: '下游接口返回 HTTP 400，工具包装层未翻译错误契约，仅把原始字符串 "Error: Invalid request payload" 回灌进上下文，未告知日期格式必须为 ISO-8601。'
+    },
+    {
+      step: 'Turn 2 · chat（重试同一工具，全价重算 Prefill）',
+      actor: 'llm',
+      duration: '2.6s',
+      tokens: 'in: 16,450 | cache_read: 0 | out: 210',
+      status: 'warn',
+      detail: '头部时间戳刷新再次击穿缓存；模型误判为瞬时错误，仅微调注释字段后再次传入 start_date="12/01/2026" 发起调用。'
+    },
+    {
+      step: 'Turn 2 · execute_tool: query_billing_ledger（叠加 SDK 自动重试）',
+      actor: 'tool',
+      duration: '1.8s',
+      status: 'fail',
+      detail: '客户端 HTTP 拦截器未区分 400 与 5xx，对同一非法请求连续执行 3 次指数退避重试，最终仍把模糊的 "Invalid request payload" 喂回模型。'
+    },
+    {
+      step: 'Turn 3 ~ Turn 13 · 死循环空转（无 Doom-Loop 拦截与软硬预算熔断）',
+      actor: 'llm',
+      duration: '58.4s',
+      tokens: '累计 in: 292,800 | cache_read: 0 | out: 2,640',
+      status: 'fail',
+      detail: '模型连续 11 轮在 query_billing_ledger 与空转反思间反复横跳，上下文从 18k 滚雪球膨胀至 41k，且每轮全额支付未缓存 Prefill 费用。'
+    },
+    {
+      step: 'Turn 14 · 上游网关强制断连（504 Gateway Timeout）',
+      actor: 'guard',
+      duration: '12.9s',
+      tokens: 'in: 41,200 | cache_read: 0 | aborted',
+      status: 'fail',
+      detail: '整条会话耗时突破 75s 网关墙钟上限被直接掐断，用户拿到空白报错；单次会话烧掉约 364k 全价输入 Token（正常基线的 28 倍），零有效交付。'
+    }
+  ]}
+/>
+
+<SignalCard
+  passBar={[
+    '先止血再排查：明确提出租户/全局预算 Kill-Switch、临时下调 max_steps 与回滚近期 Prompt/Tool 变更',
+    '基于 OTel Trace 指标做多因定界，能一眼看出该案例同时叠中工具死循环（PM-01）与 KV Cache 失效（PM-02）',
+    '能用多轮二次方输入增长公式解释为何死循环叠缓存失效会把账单放大几十倍',
+    '根治方案落在确定性 Harness 代码层（错误契约、指纹熔断、三重预算、前缀纪律），而非靠修改提示词祈祷'
+  ]}
+  differentiators={[
+    '能系统区分工具死循环、KV Cache 崩溃、子代理扇出爆炸与隐式 Reasoning Token 暴涨四种账单飙升指纹',
+    '提出 85% 软预算保留最后 1 轮“无工具强制汇总”优雅降级，避免烧完预算只给用户抛 504 空白页',
+    '强调 Doom-Loop 检测需兼顾精确参数哈希与“参数微变但错误签名无收敛”的软循环，且不误杀合法迭代（如 Coding 单测修复）',
+    '将前缀字节稳定性与最大步数回归校验固化进 CI 单测，阻断未来再次静默破缓存'
+  ]}
+  redFlags={[
+    '一上来就说“在 System Prompt 里加一句：失败两次就不要再重试了”',
+    '只盯业务日志里的 HTTP 500，不知道看 gen_ai.usage.cache_read.input_tokens 与 steps_per_session 分布',
+    '把所有账单暴涨归因于“模型变贵了”或“流量涨了”，没有做单会话 Token 结构拆解',
+    '提出“给循环加个无限重试加长超时”，反而让重试风暴与配额耗尽雪上加霜'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+遇到线上 Agent 账单暴涨叠加延迟雪崩，核心处置节奏是 **「3 分钟止血 → 10 分钟 OTel 轨迹定界 → 架构级确定性免疫」**。
+
+首先必须用配置热更新拉下租户预算闸门、临时收紧 `max_steps` 并核查最近 2 小时的发布回滚；接着通过 OTel GenAI Span 的 `steps_per_session`、`cache_read / input_tokens`、`repeated_tool_ratio` 和 `child_span_count` 四个核心指纹，精准切分到底是 **工具重试死循环（[PM-01](/cases/postmortems/#pm-01)）**、**KV Cache 前缀崩溃（[PM-02](/cases/postmortems/#pm-02)）**、**Subagent 扇出失控** 还是 **隐式推理 Token 暴涨**（本例正是前两者叠加）；最后通过可行动错误契约、Doom-Loop 指纹熔断器、Append-Only 前缀纪律与三重硬熔断从运行时根治，绝不依赖改 Prompt 补丁。
+
+</div>
+
+<div slot="s180">
+
+### 1. Phase 1（0–5 分钟）：先止血，切断资金失血与噪声邻居扩散
+
+线上烧钱事故的第一优先级永远不是“慢悠悠看懂每一行代码”，而是先把单小时失血量按住、防止异常流量打垮全集群 TPM/RPM 配额：
+
+1. **下发动态预算 Kill-Switch 与配额收紧**：通过特征开关（Feature Flag）立刻将全局与单租户的每分钟 Token 预算、单会话硬费用上限（Hard Budget Cap）与 `max_steps` 临时收紧（例如从 25 步压降至 6–8 步），把长尾空转任务直接截断。
+2. **定位并隔离异常流量源**：按 `tenant_id`、`app.prompt.version` 与 `tool.name` 聚合最近 15 分钟 Token 消耗 Top 10；若是单个工具集中报错引发全网重试，立刻在 Tool Gateway 对该工具实施快速失败（Fail-Fast 熔断）或降级为明确不可用提示。
+3. **排查近期变更一键回滚**：比对账单拐点时间与发布流水线，若刚上线过 System Prompt 修改、MCP 工具注册表变更或模型版本切换，优先执行无脑回滚验证缓存命中率与步数是否瞬间恢复。
+
+### 2. Phase 2（5–15 分钟）：用 OTel Trace 做四因精准定界
+
+很多团队看到账单暴涨只猜“是不是死循环了”，但生产中至少有四类截然不同的根因都能把账单拉高 5 倍以上。应直接在 OTel 看板拉出四组核心指标对照定界（详见 [OTel GenAI 追踪规范](/knowledge/07-observability-ops/observability-and-tracing/) 与 [延迟与成本建模](/knowledge/07-observability-ops/latency-cost-reliability/)）：
+
+<TradeoffMatrix
+  caption="线上账单暴涨的四大根因 OTel 指纹判别表"
+  columns={['关键 OTel 异常指纹', '延迟与错误表现', '对应故障原型', '首要止血动作']}
+  rows={[
+    {
+      label: '工具重试死循环',
+      badge: '本例命中',
+      cells: [
+        'p99 steps_per_session 飙升（>15 步），repeated_tool_sig_ratio > 20%，execute_tool 失败率高',
+        '端到端耗时线性/超线性拉长，最终触发墙钟 504，下游收到洪峰重复请求',
+        'PM-01 死循环与重试风暴',
+        '收紧 max_steps、开启 Doom-Loop 熔断、修复 4xx 不重试策略'
+      ]
+    },
+    {
+      label: 'KV Cache 前缀击穿',
+      badge: '本例命中',
+      cells: [
+        'steps 正常，但 cache_read.input_tokens / input_tokens 从 >80% 骤降至 <5%',
+        'TTFT 阶跃式翻倍，业务日志全绿零报错，但输入账单直接涨 4–6 倍',
+        'PM-02 前缀缓存静默失效',
+        '回滚头部动态字段（时间戳/随机 ID/无序工具列表）恢复前缀稳定'
+      ]
+    },
+    {
+      label: 'Subagent 扇出失控',
+      cells: [
+        '主会话 steps 不高，但单条 Trace 下 child_span_count 突增至几十个并发子代理',
+        '瞬间打满集群 RPM/TPM 配额触发大面积 429，跨任务产生级联超时',
+        '多智能体无界并发扇出',
+        '强制限制 max_parallel_subagents 与整棵调用树共享同一个总费用预算池'
+      ]
+    },
+    {
+      label: '隐式推理或观察载荷膨胀',
+      cells: [
+        'steps 与缓存率均正常，但 reasoning_tokens 飙升或单轮增量 Δ 因未截断大 JSON 暴涨',
+        '输出首字等待极长（几十秒白屏），偶尔伴随 finish_reason = length 截断',
+        '未设思考预算 / 工具输出未截断',
+        '按任务分层下调 reasoning_effort，网关对超过 4KB 的工具返回强制截断并外置文件句柄'
+      ]
+    }
+  ]}
+/>
+
+用多轮输入总量公式可以一眼算清为何本例会如此惨烈：设静态前缀 $S_0 = 14{,}200\text{ tokens}$，每轮错误交互增量 $\Delta \approx 2{,}000\text{ tokens}$，空转 $N = 14$ 轮时总输入高达：
+
+$$
+L_{\text{in,total}} = N S_0 + \frac{N(N - 1)}{2}\Delta = 14 \times 14{,}200 + 91 \times 2{,}000 = 380{,}800\text{ tokens}
+$$
+
+正常 3 轮且 85% 命中前缀缓存时，等效全价输入只有约 18,000 tokens；而「14 轮死循环（PM-01）」叠加「0% 缓存命中（PM-02）」直接把单会话等效全价输入放大超过 **20 倍**，同时占满 GPU Prefill 队列把正常流量拖死。
+
+### 3. Phase 3：四项架构级永久根治（让同类故障物理上不再复发）
+
+1. **建立可行动错误契约（Actionable Error Contract）**：工具网关严禁把裸 400/500 堆栈直接喂给模型。所有错误统一封装为结构化字段：`retryable`（布尔值，4xx 校验/鉴权错为 `false`，严禁 HTTP 客户端自动重试）、`error_code`、`field_diagnostics`（明确指出 `start_date must match YYYY-MM-DD, got 12/01/2026`）以及 `suggested_next_action`。清晰的修正指引能在第 2 轮把 80% 以上的参数错误直接收敛。
+2. **运行时 Doom-Loop 指纹熔断器**：在 Agent Harness 维护当前会话的工具调用窗口，计算规范化签名 `(tool_name, canonical_args_hash, error_signature)`。同一签名连续报错 **2 次** 时，拦截工具执行并向模型注入系统纠偏提示（强制切换路径或向用户澄清）；连续 **3 次** 或同一工具在无新观测进展下累计失败达阈值，直接触发硬熔断退出循环。
+3. **三重硬熔断 + 85% 软预算优雅收尾**：在代码层强制绑定三把独立闸刀——`max_steps`、`max_session_cost_usd`（85% 软水位时**保持静态 `tools` 前缀不变以免再次击穿 KV Cache**，改为尾部追加收敛指令并通过 `tool_choice: "none"` 或运行时策略层阻断新工具派发，触发 1 轮 Final Synthesis 总结已获取事实；100% 硬水位立即中止）以及全链路透传的 `wall_clock_deadline_ts`（单次工具超时取 `min(tool_timeout, remaining_ms - reserve_ms)`），彻底消灭“烧光钱换来空白 504”。
+4. **Append-Only 前缀缓存纪律与 CI 门禁**：严禁在 System Prompt 头部或工具列表前插入秒级时间戳、`request_id`、A/B 调试随机数；工具 Schema 按名称确定性字典序排列且参数字段顺序冻结；把动态时间、实时余额统一后置到最新 User 消息或粗粒度到小时；在 CI 中加入 **Prefix Byte-Stability 单元测试**（连续构造两轮请求，断言截至上一轮末尾的序列化字节前缀完全一致），并对生产 `prompt_cache_hit_rate` 配置低于 60% 持续 5 分钟的 P1 告警。
+
+</div>
+
+<div slot="prod">
+
+### 生产监控 SLO、灰度复验与防误杀边界
+
+- **四大必配告警红线**：`prompt_cache_hit_rate < 60%`（多轮场景持续 5 分钟）、`p99_steps_per_session > 1.8x baseline`、`repeated_tool_call_ratio > 10%`、单会话费用 `> 5x baseline` 触发实时限流与值班告警。
+- **灰度复验动作**：把故障期间采样的真实 Trace 放进离线回归测试，验证修复后版本在相同错误返回下能在第 2 轮完成参数自修正或在第 3 轮优雅收尾退出，且缓存命中率稳定回升至 85% 以上后再全量放开预算开关。
+- **反例与防误杀边界**：千万不要把「同一工具连续调用 3 次」一刀切当成死循环！例如 Coding Agent 连续调用 `run_tests` 5 次但每次前置 `str_replace` 修改了代码、且单测通过数在持续收敛（从 5 个失败缩减到 2 个失败），这是健康迭代而非死循环。Doom-Loop 检测器必须结合 **参数变更 + 错误签名/观测 Diff 是否有正向进展** 来判定，只拦截无信息增量的机械空转。
+
+</div>
+</AnswerLadder>
+
+<Callout type="pitfall" title="常见隐形放大器：外层重试策略与内层 Agent 循环的“双层共振”" priority="P0">
+很多团队排查完模型循环后，忽略了 HTTP 客户端自带的 3 次重试和任务队列的 3 次死信重试：内层模型自己重试 10 轮 × 工具层网络重试 3 次 × 上层 Worker 超时重入队 3 次，一个坏请求瞬间就能对下游业务库打成 **90 倍重试风暴**。工程铁律：确定性参数/业务错（4xx）在工具层零重试；网络瞬时错（429/503）仅在单层做有界退避重试；所有写工具强制带幂等键。
+</Callout>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="面试官用这道题区分“只会对着日志猜 Prompt 的调包侠”和“真正操盘过线上高并发 Agent 的系统工程师”：前者把止血寄托于改提示词，后者用 OTel 指纹精确拆因并用确定性 Harness 兜住所有资金与延迟边界。">
+<div slot="weak">
+
+“遇到这种情况我会先去翻应用日志看看是哪个接口报错了，然后在 System Prompt 里明确加上一条规则：‘如果同一个工具失败两次就停止调用并告知用户’。账单变贵的话我会把模型换成更便宜的小模型，再把超时时间从 60 秒调大到 180 秒防止 504 报错。”
+
+</div>
+
+<div slot="strong">
+
+“先止血后定界：第一分钟下发热更新收紧全局与单会话费用上限、压低 `max_steps` 并排查近 2 小时发布回滚；紧接着拉 OTel GenAI 面板对比 `steps_per_session`、`cache_read` 占比、`repeated_tool_ratio` 和子代理 Span 数，快速定位到这是 **PM-01 死循环叠加 PM-02 前缀缓存崩溃**。永久根治全落在代码层：工具层改造成区分可重试与字段级修正指引的错误契约，Harness 挂上基于规范化参数与错误签名的 Doom-Loop 熔断器与 85% 软预算优雅收尾，修复头部动态时间戳并给前缀稳定性补上 CI 字节级单测。”
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官高压连环追问（排障条件突变）">
+<FollowupItem
+  round={1}
+  shift="对抗性变体：软死循环"
+  question="如果模型很‘聪明’，没有传一模一样的参数，而是每次把 page=1, 2, 3... 或微调同义词/SQL 空格反复调用同一报错接口，你的精确参数哈希 Doom-Loop 检测器直接失效了，怎么抓？"
+>
+
+精确哈希只防最愚蠢的机械重复，生产级 Doom-Loop 检测器必须做成**三层漏斗**：
+
+1. **L1 精确指纹**：对规范化排序后的 `(tool_name, canonical_args_hash)` 计数，抓完全重复调用。
+2. **L2 错误签名与零进展检测**：单独跟踪 `(tool_name, normalized_error_code)` 连续失败次数，即便参数微调，只要同一工具连续 3 次返回同类型错误或返回空结果集且未引入新信息源（零信息增益），立刻触发拦截。
+3. **L3 滑动窗口周期与硬预算兜底**：检测两步/三步交替震荡模式（如 `A -> B -> A -> B`），并叠加按会话与工具维度的硬调用次数上限（如单会话 `search_kb` 最多 5 次）与 Token 软硬预算兜底，确保任何变体循环都绝对不可能逃逸出成本天花板。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="写操作污染与账务止损"
+  question="排障 5 分钟后突然发现，陷入死循环反复调用的不是只读查账接口，而是 create_refund 或 send_notification 这类写接口，而且当时没加幂等键，现在怎么应急止损和核账？"
+>
+
+一旦涉及非幂等写副作用，故障级别立即升至 **P0 资损事故**，按四步处置：
+
+1. **立刻切断写工具执行闸门**：在 Tool Gateway 直接将涉事写工具切换为 Deny 或降级成人工工单队列（Tier 1 草稿），先确保零新增重复写请求。
+2. **基于 Trace ID 导出受影响范围**：从 OTel `execute_tool` Span 与下游业务写日志中按时间窗拉出所有 `call_count > 1` 的 `(conversation_id, order_id)` 清单，交给账务/业务对账脚本识别重复入账记录并启动冲正流程。
+3. **封堵入口防止死信队列二次重放**：暂停异步重试队列消费，避免已经入队的超时任务在恢复后再次触发重复写。
+4. **事后架构硬改造**：所有 Tier 2/3 写工具强制在 Tool Gateway 注入基于 `(run_id, step_id, business_entity_id, action_intent)` 生成的确定性 `Idempotency-Key` 并落地唯一约束（参考 [Durable Execution 幂等设计](/knowledge/01-runtime/durable-execution/)），无幂等键的写请求在网关层直接拒绝注册。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="反直觉排查：步数与缓存皆正常"
+  question="你查了 OTel 面板后发现：cache_hit_rate 稳在 88%，p99 steps 也是正常的 4 步，也没开子代理，但单会话平均账单依然暴涨了 3 倍。还会是哪几个隐藏凶手？"
+>
+
+在 `steps`、`cache_hit_rate` 和并发数都健康的前提下，账单拆解公式指向三个高概率暗雷：
+
+1. **隐式 Reasoning / Thinking Tokens 暴涨**：输出与推理 Token 单价通常是缓存读取 Token 的 20–50 倍。某次配置变更把 `reasoning_effort` 从 `low` 调成了 `high`，或新模型快照默认展开更长的隐藏思考链，单轮多吐 3,000 个推理 Token 就会瞬间让账单翻倍。
+2. **单次工具返回体量（$\Delta$）未截断失控**：某个上游微服务的接口升级多返回了一整段 40KB 的嵌套日志或历史明细，虽然步数仍是 4 步，但第 2 轮以后每轮的未缓存增量或缓存写入成本（`cache_creation_tokens` 通常比标准输入还贵 25%–100%）直接翻几番。
+3. **模型分层路由失效**：入口轻量分类器故障或降级开关误开，把原本路由给廉价快速模型的 70% 简单流量全量兜底到了昂贵的旗舰推理模型上——核对 `gen_ai.response.model` 的分布占比即可一秒确诊。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="多租户噪声邻居隔离"
+  question="事后复盘发现，这次死循环只源于某个大客户批量跑了 500 个畸形任务，但它吃光了我们共享的上游 LLM API TPM/RPM 配额，把其他 200 家正常客户全连累成了 429 报错。架构上如何隔离？"
+>
+
+这是典型的多租户 **Noisy Neighbor（噪声邻居）** 问题，必须从网关限流与算力池两层做隔离：
+
+1. **双维度 Token-Bucket 限流**：在模型网关（LLM Gateway）按 `tenant_id` 实施独立的 **RPM + 预估加权 TPM + 每分钟费用预算** 令牌桶限流，且限制单租户最大并发活跃会话数，防止单个租户的异常死循环吃掉共享配额池。
+2. **优先级队列与公平调度（Fair Queuing）**：把「实时同步交互流量」与「异步批量后台任务」拆分到不同推理池/队列，批处理任务默认走低优先级并设背压阈值；大客户批量回跑走独立预留吞吐（PTU / Dedicated Quota）或隔离的子账号密钥池。
+3. **熔断按租户维度隔离**：当某租户的异常失败率或单会话费用均值突增超阈值时，只针对该租户自动降级或触发人工审核，保证其余租户 SLA 零抖动。
+
+</FollowupItem>
+</FollowupChain>

@@ -1,0 +1,377 @@
+---
+// MemoryWorkspaceSvg.astro — Tiered Memory Architecture & Files-as-Memory Workspace
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 495"
+  class="diagram-svg w-full h-auto block mem-ws-svg"
+  role="img"
+  aria-labelledby="mem-ws-title mem-ws-desc"
+>
+  <title id="mem-ws-title">记忆分层架构与 Files-as-Memory 工作区</title>
+  <desc id="mem-ws-desc">
+    展示三层记忆架构：左侧工作上下文（Working Context）、中间工作区文件层（AGENTS.md、plan.md、scratchpad/）与右侧长期记忆存储（Episodic Logs、Semantic Facts、Procedural Skills），标出层级间读写路径及底部的冲突覆写与衰减清理治理机制。
+  </desc>
+
+  <defs>
+    <marker
+      id="mem-ws-arrow-control"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-control-stroke)" />
+    </marker>
+    <marker
+      id="mem-ws-arrow-data"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-data-stroke)" />
+    </marker>
+    <marker
+      id="mem-ws-arrow-obs"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-obs-stroke)" />
+    </marker>
+    <marker
+      id="mem-ws-arrow-guard"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-guard-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="493"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    记忆分层与 Files-as-Memory 工作区架构
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    Working Context ↔ Workspace Files ↔ Long-Term Stores · 冲突覆写与衰减清理
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- ==================== TIER 1: WORKING CONTEXT ==================== -->
+  <rect
+    x="24"
+    y="62"
+    width="224"
+    height="312"
+    rx="12"
+    fill="var(--diag-control-fill)"
+    fill-opacity="0.26"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.6"
+  />
+  <rect x="38" y="74" width="196" height="24" rx="6" fill="var(--diag-control-fill)" />
+  <text x="136" y="90" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-control-stroke)">
+    Tier 1 · Working Context
+  </text>
+  <text x="136" y="114" text-anchor="middle" font-size="11" fill="var(--text-muted)">
+    热内存态 · 当前推理窗口
+  </text>
+
+  <rect x="38" y="128" width="196" height="52" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.3" />
+  <text x="136" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">当前任务与系统约束</text>
+  <text x="136" y="169" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">System + Active Goal</text>
+
+  <rect x="38" y="190" width="196" height="52" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.3" />
+  <text x="136" y="212" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">近期活跃对话窗口</text>
+  <text x="136" y="231" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">Recent N Turns + Tool IO</text>
+
+  <rect x="38" y="252" width="196" height="52" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.3" />
+  <text x="136" y="274" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">按需加载的上下文片段</text>
+  <text x="136" y="293" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">读入文件摘要与检索结果</text>
+
+  <text x="136" y="352" text-anchor="middle" font-size="11" font-weight="600" fill="var(--diag-control-stroke)">
+    特点：容量受限 · 用完即清理
+  </text>
+
+  <!-- ==================== ARROWS: TIER 1 <-> TIER 2 ==================== -->
+  <!-- Write / Offload (Right) -->
+  <line
+    x1="248"
+    y1="168"
+    x2="314"
+    y2="168"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.9"
+    marker-end="url(#mem-ws-arrow-control)"
+  />
+  <rect x="252" y="142" width="60" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="282" y="155" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-control-stroke)">
+    落盘/更新
+  </text>
+
+  <!-- Read / Inject (Left) -->
+  <line
+    x1="318"
+    y1="258"
+    x2="252"
+    y2="258"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.9"
+    marker-end="url(#mem-ws-arrow-data)"
+  />
+  <rect x="252" y="232" width="60" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="282" y="245" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-data-stroke)">
+    按需读取
+  </text>
+
+  <!-- ==================== TIER 2: WORKSPACE FILES (FILES-AS-MEMORY) ==================== -->
+  <rect
+    x="318"
+    y="62"
+    width="264"
+    height="312"
+    rx="12"
+    fill="var(--diag-data-fill)"
+    fill-opacity="0.28"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.8"
+  />
+  <rect x="332" y="74" width="236" height="24" rx="6" fill="var(--diag-data-fill)" />
+  <text x="450" y="90" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-data-stroke)">
+    Tier 2 · Workspace Files
+  </text>
+  <text x="450" y="114" text-anchor="middle" font-size="11" fill="var(--text-muted)">
+    Files-as-Memory · Git 可追踪 · 人类可审计
+  </text>
+
+  <!-- File 1: AGENTS.md -->
+  <rect x="334" y="128" width="232" height="66" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.4" />
+  <rect x="344" y="138" width="84" height="20" rx="4" fill="var(--diag-data-fill)" />
+  <text x="386" y="152" text-anchor="middle" font-size="11" font-weight="700" class="diag-mono" fill="var(--diag-data-stroke)">
+    AGENTS.md
+  </text>
+  <text x="554" y="152" text-anchor="end" font-size="10.5" fill="var(--text-muted)">只读规范</text>
+  <text x="344" y="178" font-size="11" fill="var(--text-secondary)">
+    仓库约定、构建命令与不可违背约束
+  </text>
+
+  <!-- File 2: plan.md -->
+  <rect x="334" y="204" width="232" height="66" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.4" />
+  <rect x="344" y="214" width="72" height="20" rx="4" fill="var(--diag-control-fill)" />
+  <text x="380" y="228" text-anchor="middle" font-size="11" font-weight="700" class="diag-mono" fill="var(--diag-control-stroke)">
+    plan.md
+  </text>
+  <text x="554" y="228" text-anchor="end" font-size="10.5" fill="var(--text-muted)">状态覆写</text>
+  <text x="344" y="254" font-size="11" fill="var(--text-secondary)">
+    任务拆解清单、当前里程碑与阻塞项
+  </text>
+
+  <!-- File 3: scratchpad/ -->
+  <rect x="334" y="280" width="232" height="66" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.4" />
+  <rect x="344" y="290" width="94" height="20" rx="4" fill="var(--diag-exec-fill)" />
+  <text x="391" y="304" text-anchor="middle" font-size="11" font-weight="700" class="diag-mono" fill="var(--diag-exec-stroke)">
+    scratchpad/
+  </text>
+  <text x="554" y="304" text-anchor="end" font-size="10.5" fill="var(--text-muted)">临时转存</text>
+  <text x="344" y="330" font-size="11" fill="var(--text-secondary)">
+    大工具输出落盘、草稿与中间分析结果
+  </text>
+
+  <text x="450" y="363" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-data-stroke)">
+    长任务抗失忆核心：外置结构化状态
+  </text>
+
+  <!-- ==================== ARROWS: TIER 2 <-> TIER 3 ==================== -->
+  <!-- Distill / Persist (Right) -->
+  <line
+    x1="582"
+    y1="168"
+    x2="648"
+    y2="168"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.9"
+    marker-end="url(#mem-ws-arrow-obs)"
+  />
+  <rect x="586" y="142" width="60" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="616" y="155" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-obs-stroke)">
+    提炼归档
+  </text>
+
+  <!-- Retrieve / Recall (Left) -->
+  <line
+    x1="652"
+    y1="258"
+    x2="586"
+    y2="258"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.9"
+    marker-end="url(#mem-ws-arrow-data)"
+  />
+  <rect x="586" y="232" width="60" height="18" rx="4" fill="var(--diag-canvas)" />
+  <text x="616" y="245" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-data-stroke)">
+    检索召回
+  </text>
+
+  <!-- ==================== TIER 3: LONG-TERM STORES ==================== -->
+  <rect
+    x="652"
+    y="62"
+    width="244"
+    height="312"
+    rx="12"
+    fill="var(--diag-obs-fill)"
+    fill-opacity="0.26"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.6"
+  />
+  <rect x="666" y="74" width="216" height="24" rx="6" fill="var(--diag-obs-fill)" />
+  <text x="774" y="90" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-obs-stroke)">
+    Tier 3 · Long-Term Stores
+  </text>
+  <text x="774" y="114" text-anchor="middle" font-size="11" fill="var(--text-muted)">
+    跨会话持久化 · 混合检索（BM25+向量）
+  </text>
+
+  <!-- Store 1: Episodic Logs -->
+  <rect x="668" y="128" width="212" height="66" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-width="1.4" />
+  <text x="680" y="150" font-size="11.5" font-weight="700" fill="var(--diag-obs-stroke)">
+    <tspan class="diag-mono">Episodic Logs</tspan> · 情景记忆
+  </text>
+  <text x="680" y="172" font-size="11" fill="var(--text-secondary)">
+    历史任务轨迹、决策原因与成败案例
+  </text>
+
+  <!-- Store 2: Semantic Facts -->
+  <rect x="668" y="204" width="212" height="66" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.4" />
+  <text x="680" y="226" font-size="11.5" font-weight="700" fill="var(--diag-data-stroke)">
+    <tspan class="diag-mono">Semantic Facts</tspan> · 语义事实
+  </text>
+  <text x="680" y="248" font-size="11" fill="var(--text-secondary)">
+    用户偏好、实体属性与领域事实条目
+  </text>
+
+  <!-- Store 3: Procedural Skills -->
+  <rect x="668" y="280" width="212" height="66" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.4" />
+  <text x="680" y="302" font-size="11.5" font-weight="700" fill="var(--diag-exec-stroke)">
+    <tspan class="diag-mono">Procedural Skills</tspan> · 程序技能
+  </text>
+  <text x="680" y="324" font-size="11" fill="var(--text-secondary)">
+    沉淀后的 SOP、提示模板与复用脚本
+  </text>
+
+  <text x="774" y="363" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-obs-stroke)">
+    必须显式治理，防陈旧幻觉污染
+  </text>
+
+  <!-- ==================== GOVERNANCE ARROWS UP ==================== -->
+  <line
+    x1="450"
+    y1="398"
+    x2="450"
+    y2="376"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.6"
+    stroke-dasharray="4 3"
+    marker-end="url(#mem-ws-arrow-guard)"
+  />
+  <line
+    x1="774"
+    y1="398"
+    x2="774"
+    y2="376"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.6"
+    stroke-dasharray="4 3"
+    marker-end="url(#mem-ws-arrow-guard)"
+  />
+
+  <!-- ==================== BOTTOM GOVERNANCE BAR ==================== -->
+  <rect
+    x="24"
+    y="398"
+    width="872"
+    height="58"
+    rx="10"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.5"
+    stroke-dasharray="6 3"
+  />
+
+  <!-- Left Governance: Conflict Overwrite -->
+  <rect x="38" y="408" width="414" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.55" />
+  <text x="50" y="424" font-size="11.5" font-weight="700" fill="var(--diag-guard-stroke)">
+    ① 冲突覆写（Conflict Resolution &amp; Versioning）
+  </text>
+  <text x="50" y="440" font-size="10.5" fill="var(--text-secondary)">
+    新事实按时间戳/置信度覆写旧条目，标记 superseded 保留溯源
+  </text>
+
+  <!-- Right Governance: Decay & GC -->
+  <rect x="468" y="408" width="414" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.55" />
+  <text x="480" y="424" font-size="11.5" font-weight="700" fill="var(--diag-guard-stroke)">
+    ② 衰减清理（TTL Decay &amp; Garbage Collection）
+  </text>
+  <text x="480" y="440" font-size="10.5" fill="var(--text-secondary)">
+    低频记忆时间衰减降权，定期清理过期 scratchpad/ 防止上下文腐化
+  </text>
+
+  <!-- Footer Legend -->
+  <g transform="translate(26, 470)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="16" y="11" font-size="11" fill="var(--text-muted)">热上下文</text>
+
+    <rect x="82" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="98" y="11" font-size="11" fill="var(--text-muted)">工作区文件</text>
+
+    <rect x="174" y="2" width="10" height="10" rx="2.5" fill="var(--diag-obs-stroke)" />
+    <text x="190" y="11" font-size="11" fill="var(--text-muted)">长期存储</text>
+
+    <rect
+      x="256"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-dasharray="3 2"
+      stroke-width="1.2"
+    />
+    <text x="272" y="11" font-size="11" fill="var(--text-muted)">记忆治理与生命周期控制</text>
+  </g>
+</svg>
+
+<style>
+  .mem-ws-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

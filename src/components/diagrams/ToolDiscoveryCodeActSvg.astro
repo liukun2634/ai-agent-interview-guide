@@ -1,0 +1,308 @@
+---
+// ToolDiscoveryCodeActSvg.astro — Three-Way Comparison: Static Injection vs Dynamic Discovery + SKILL.md vs CodeAct
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 485"
+  class="diagram-svg w-full h-auto block tool-disc-svg"
+  role="img"
+  aria-labelledby="tool-disc-title tool-disc-desc"
+>
+  <title id="tool-disc-title">工具调用架构三路演进对比</title>
+  <desc id="tool-disc-desc">
+    三列对比工具调用演进：左侧为 50+ 全量静态 Schema 注入导致的上下文膨胀与选错问题；中间为 Dynamic Tool Search 配合 SKILL.md 渐进披露按需加载；右侧为 CodeAct 沙箱编排在一次代码执行中完成多步过滤与循环。
+  </desc>
+
+  <defs>
+    <marker
+      id="tool-disc-arrow-edge"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-edge)" />
+    </marker>
+    <marker
+      id="tool-disc-arrow-threat"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-threat-stroke)" />
+    </marker>
+    <marker
+      id="tool-disc-arrow-data"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-data-stroke)" />
+    </marker>
+    <marker
+      id="tool-disc-arrow-exec"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-exec-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="483"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    工具发现与编排三路演进对比
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    Static Schema Dump vs Dynamic Search + SKILL.md vs CodeAct Sandbox
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- Evolution Arrows between Column Headers -->
+  <line x1="302" y1="86" x2="318" y2="86" stroke="var(--diag-edge)" stroke-width="2" marker-end="url(#tool-disc-arrow-edge)" />
+  <line x1="600" y1="86" x2="616" y2="86" stroke="var(--diag-edge)" stroke-width="2" marker-end="url(#tool-disc-arrow-edge)" />
+
+  <!-- ==================== COLUMN 1: STATIC 50+ SCHEMA INJECTION ==================== -->
+  <rect
+    x="24"
+    y="58"
+    width="276"
+    height="376"
+    rx="12"
+    fill="var(--diag-threat-fill)"
+    fill-opacity="0.22"
+    stroke="var(--diag-threat-stroke)"
+    stroke-width="1.5"
+  />
+  <rect x="38" y="70" width="248" height="32" rx="7" fill="var(--diag-threat-fill)" />
+  <text x="162" y="91" text-anchor="middle" font-size="13" font-weight="700" fill="var(--diag-threat-stroke)">
+    ① 全量静态 Schema 注入
+  </text>
+  <text x="162" y="118" text-anchor="middle" font-size="11" fill="var(--text-muted)">
+    50+ 工具定义一次性塞入 Prompt
+  </text>
+
+  <!-- Bloated Tool Stack -->
+  <rect x="40" y="130" width="244" height="122" rx="9" fill="var(--diag-node-fill)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.6" stroke-width="1.3" />
+  <text x="52" y="149" font-size="11" font-weight="700" fill="var(--text-secondary)">
+    Prompt 上下文（~18k+ Tokens 被占满）
+  </text>
+  <rect x="52" y="158" width="106" height="22" rx="4" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.4" />
+  <text x="105" y="173" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--text-primary)">tool_01.json</text>
+
+  <rect x="166" y="158" width="106" height="22" rx="4" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.4" />
+  <text x="219" y="173" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--text-primary)">tool_02.json</text>
+
+  <rect x="52" y="186" width="106" height="22" rx="4" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.4" />
+  <text x="105" y="201" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--text-primary)">tool_03.json</text>
+
+  <rect x="166" y="186" width="106" height="22" rx="4" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-opacity="0.4" />
+  <text x="219" y="201" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--text-primary)">... × 50+ ...</text>
+
+  <rect x="52" y="216" width="220" height="24" rx="5" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-width="1" />
+  <text x="162" y="232" text-anchor="middle" font-size="11" font-weight="600" fill="var(--diag-threat-stroke)">
+    相似 Schema 混杂 · 注意力稀释
+  </text>
+
+  <line x1="162" y1="252" x2="162" y2="278" stroke="var(--diag-threat-stroke)" stroke-width="1.8" marker-end="url(#tool-disc-arrow-threat)" />
+
+  <!-- LLM Bottleneck -->
+  <rect x="40" y="282" width="244" height="58" rx="8" fill="var(--diag-node-fill)" stroke="var(--border-subtle)" stroke-width="1.4" />
+  <text x="162" y="305" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">
+    LLM 逐轮单步串行调用
+  </text>
+  <text x="162" y="325" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    每查一步都携带全部冗余 Schema
+  </text>
+
+  <line x1="162" y1="340" x2="162" y2="360" stroke="var(--diag-threat-stroke)" stroke-width="1.8" marker-end="url(#tool-disc-arrow-threat)" />
+
+  <!-- Outcome 1 -->
+  <rect x="40" y="364" width="244" height="56" rx="8" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-width="1.4" />
+  <text x="162" y="386" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-threat-stroke)">
+    痛点：选错工具 / 参数幻觉
+  </text>
+  <text x="162" y="406" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    高输入成本 · TTFT 明显变慢
+  </text>
+
+  <!-- ==================== COLUMN 2: DYNAMIC TOOL SEARCH + SKILL.MD ==================== -->
+  <rect
+    x="322"
+    y="58"
+    width="276"
+    height="376"
+    rx="12"
+    fill="var(--diag-data-fill)"
+    fill-opacity="0.22"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.5"
+  />
+  <rect x="336" y="70" width="248" height="32" rx="7" fill="var(--diag-data-fill)" />
+  <text x="460" y="91" text-anchor="middle" font-size="13" font-weight="700" fill="var(--diag-data-stroke)">
+    ② 动态搜索 + SKILL.md 渐进披露
+  </text>
+  <text x="460" y="118" text-anchor="middle" font-size="11" fill="var(--text-muted)">
+    先检索目录，再按需加载详细说明
+  </text>
+
+  <!-- Step 2.1: Tool Search -->
+  <rect x="338" y="130" width="244" height="62" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.5" />
+  <text x="352" y="152" font-size="12.5" font-weight="700" class="diag-mono" fill="var(--diag-data-stroke)">
+    Dynamic Tool Search
+  </text>
+  <text x="352" y="174" font-size="11.5" fill="var(--text-secondary)">
+    按任务语义召回 Top-K 工具定义
+  </text>
+
+  <line x1="460" y1="192" x2="460" y2="214" stroke="var(--diag-data-stroke)" stroke-width="1.8" marker-end="url(#tool-disc-arrow-data)" />
+
+  <!-- Step 2.2: SKILL.md Progressive Disclosure -->
+  <rect x="338" y="218" width="244" height="122" rx="9" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.5" />
+  <text x="460" y="239" text-anchor="middle" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-control-stroke)">
+    SKILL.md Progressive Disclosure
+  </text>
+
+  <rect x="350" y="249" width="220" height="24" rx="5" fill="var(--diag-control-fill)" />
+  <text x="360" y="265" font-size="11" font-weight="600" fill="var(--text-primary)">L1 仅驻留：技能名 + 触发描述</text>
+
+  <rect x="350" y="278" width="220" height="24" rx="5" fill="var(--diag-data-fill)" />
+  <text x="360" y="294" font-size="11" font-weight="600" fill="var(--text-primary)">L2 命中加载：完整操作规范正文</text>
+
+  <rect x="350" y="307" width="220" height="24" rx="5" fill="var(--diag-exec-fill)" />
+  <text x="360" y="323" font-size="11" font-weight="600" fill="var(--text-primary)">L3 按需读取：配套脚本与模板</text>
+
+  <line x1="460" y1="340" x2="460" y2="360" stroke="var(--diag-data-stroke)" stroke-width="1.8" marker-end="url(#tool-disc-arrow-data)" />
+
+  <!-- Outcome 2 -->
+  <rect x="338" y="364" width="244" height="56" rx="8" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-width="1.4" />
+  <text x="460" y="386" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-control-stroke)">
+    优势：前缀精简 · 选型准确率高
+  </text>
+  <text x="460" y="406" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    支持百级工具库扩展 · 兼容标准协议
+  </text>
+
+  <!-- ==================== COLUMN 3: CODEACT SANDBOX ORCHESTRATION ==================== -->
+  <rect
+    x="620"
+    y="58"
+    width="276"
+    height="376"
+    rx="12"
+    fill="var(--diag-exec-fill)"
+    fill-opacity="0.24"
+    stroke="var(--diag-exec-stroke)"
+    stroke-width="1.5"
+  />
+  <rect x="634" y="70" width="248" height="32" rx="7" fill="var(--diag-exec-fill)" />
+  <text x="758" y="91" text-anchor="middle" font-size="13" font-weight="700" fill="var(--diag-exec-stroke)">
+    ③ CodeAct 沙箱代码编排
+  </text>
+  <text x="758" y="118" text-anchor="middle" font-size="11" fill="var(--text-muted)">
+    用可执行代码替代多轮 JSON 往返
+  </text>
+
+  <!-- Step 3.1: Code Generation -->
+  <rect x="636" y="130" width="244" height="72" rx="8" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.4" />
+  <text x="648" y="148" font-size="11" font-weight="700" fill="var(--diag-exec-stroke)">
+    LLM 一次生成组合编排脚本
+  </text>
+  <text x="648" y="167" font-size="10.5" class="diag-mono" fill="var(--text-primary)">
+    <tspan x="648" dy="0">items = api.list_orders()</tspan>
+    <tspan x="648" dy="1.4em">top = [x for x in items if x.err]</tspan>
+  </text>
+
+  <line x1="758" y1="202" x2="758" y2="224" stroke="var(--diag-exec-stroke)" stroke-width="1.8" marker-end="url(#tool-disc-arrow-exec)" />
+
+  <!-- Step 3.2: Isolated Sandbox Container -->
+  <rect
+    x="636"
+    y="228"
+    width="244"
+    height="112"
+    rx="9"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.6"
+    stroke-dasharray="6 3"
+  />
+  <text x="650" y="249" font-size="11.5" font-weight="700" fill="var(--diag-guard-stroke)">
+    隔离沙箱执行（Sandbox Runtime）
+  </text>
+
+  <rect x="650" y="260" width="66" height="32" rx="6" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.2" />
+  <text x="683" y="280" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">多步循环</text>
+
+  <rect x="725" y="260" width="66" height="32" rx="6" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.2" />
+  <text x="758" y="280" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">本地过滤</text>
+
+  <rect x="800" y="260" width="66" height="32" rx="6" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.2" />
+  <text x="833" y="280" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">聚合裁剪</text>
+
+  <text x="758" y="314" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    中间大数据留在沙箱内存，不回传 LLM
+  </text>
+  <text x="758" y="330" text-anchor="middle" font-size="10.5" class="diag-mono" fill="var(--diag-guard-stroke)">
+    仅返回精简最终结果（省 N 轮 RTT）
+  </text>
+
+  <line x1="758" y1="340" x2="758" y2="360" stroke="var(--diag-exec-stroke)" stroke-width="1.8" marker-end="url(#tool-disc-arrow-exec)" />
+
+  <!-- Outcome 3 -->
+  <rect x="636" y="364" width="244" height="56" rx="8" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-width="1.4" />
+  <text x="758" y="386" text-anchor="middle" font-size="12" font-weight="700" fill="var(--diag-exec-stroke)">
+    优势：多步低延迟 · 数据不爆窗
+  </text>
+  <text x="758" y="406" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    前提：强容器/微虚拟机沙箱与网络白名单
+  </text>
+
+  <!-- Bottom Comparison Summary Bar -->
+  <rect
+    x="24"
+    y="446"
+    width="872"
+    height="26"
+    rx="6"
+    fill="var(--diag-node-fill)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+  <text x="460" y="463" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-secondary)">
+    工程选型指南：工具 &lt; 15 个可静态直出 · 工具 20–200 个选动态发现 + SKILL.md · 批量数据过滤/多步编排优先 CodeAct 沙箱
+  </text>
+</svg>
+
+<style>
+  .tool-disc-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

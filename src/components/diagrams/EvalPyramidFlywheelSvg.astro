@@ -1,0 +1,321 @@
+---
+// EvalPyramidFlywheelSvg.astro — Tiered Evaluation Pyramid & Production Data Flywheel
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 480"
+  class="diagram-svg w-full h-auto block eval-fw-svg"
+  role="img"
+  aria-labelledby="eval-fw-title eval-fw-desc"
+>
+  <title id="eval-fw-title">分层评测金字塔与线上数据飞轮</title>
+  <desc id="eval-fw-desc">
+    左侧展示三层评测金字塔：底层最宽为确定性状态与规则断言，中层为 Trajectory 轨迹检查，顶层为人工校准后的 LLM-as-a-Judge；右侧展示线上 Trace 采样、失败归因聚类、回归黄金集与 pass^k 发布门禁构成的数据飞轮闭环。
+  </desc>
+
+  <defs>
+    <marker
+      id="eval-fw-arrow-obs"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-obs-stroke)" />
+    </marker>
+    <marker
+      id="eval-fw-arrow-threat"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-threat-stroke)" />
+    </marker>
+    <marker
+      id="eval-fw-arrow-data"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-data-stroke)" />
+    </marker>
+    <marker
+      id="eval-fw-arrow-guard"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-guard-stroke)" />
+    </marker>
+    <marker
+      id="eval-fw-arrow-control"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-control-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="478"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    分层评测金字塔与线上评测数据飞轮
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    确定性断言打底 · 轨迹检查控过程 · 校准裁判评质量 · pass^k 守发布门禁
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- ==================== LEFT HALF: EVALUATION PYRAMID ==================== -->
+  <rect
+    x="24"
+    y="56"
+    width="418"
+    height="378"
+    rx="12"
+    fill="var(--diag-node-fill)"
+    stroke="var(--border-subtle)"
+    stroke-width="1.4"
+  />
+  <text x="40" y="81" font-size="13.5" font-weight="700" fill="var(--text-primary)">
+    分层评测金字塔（Evaluation Pyramid）
+  </text>
+  <rect x="322" y="65" width="106" height="20" rx="10" fill="var(--diag-control-fill)" />
+  <text x="375" y="79" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-control-stroke)">
+    越往下越快越稳
+  </text>
+
+  <!-- Pyramid Top Tier: Calibrated LLM-as-a-Judge -->
+  <polygon
+    points="175,102 291,102 331,184 135,184"
+    fill="var(--diag-obs-fill)"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.7"
+    stroke-linejoin="round"
+  />
+  <text x="233" y="130" text-anchor="middle" font-size="12" font-weight="700" class="diag-mono" fill="var(--diag-obs-stroke)">
+    LLM-as-a-Judge
+  </text>
+  <text x="233" y="152" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-primary)">
+    校准后大模型裁判
+  </text>
+  <text x="233" y="171" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    语义质量 · 人工对齐抽检
+  </text>
+
+  <!-- Pyramid Middle Tier: Trajectory Checks -->
+  <polygon
+    points="129,192 337,192 381,282 85,282"
+    fill="var(--diag-data-fill)"
+    stroke="var(--diag-data-stroke)"
+    stroke-width="1.7"
+    stroke-linejoin="round"
+  />
+  <text x="233" y="220" text-anchor="middle" font-size="13" font-weight="700" fill="var(--diag-data-stroke)">
+    Trajectory 轨迹检查
+  </text>
+  <text x="233" y="244" text-anchor="middle" font-size="11.5" fill="var(--text-primary)">
+    工具选型顺序 · 参数合法性 · 步数预算
+  </text>
+  <text x="233" y="266" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">
+    捕捉过程漂移、无效重试与死循环
+  </text>
+
+  <!-- Pyramid Base Tier: Deterministic Assertions -->
+  <polygon
+    points="79,290 387,290 426,390 40,390"
+    fill="var(--diag-control-fill)"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="1.8"
+    stroke-linejoin="round"
+  />
+  <text x="233" y="321" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--diag-control-stroke)">
+    确定性状态与规则断言（基石层）
+  </text>
+  <text x="233" y="346" text-anchor="middle" font-size="11.5" fill="var(--text-primary)">
+    单元测试 · Exit Code · DB 状态 · Schema 校验
+  </text>
+  <text x="233" y="370" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    零随机抖动 · 低成本 · CI 每次提交全量必跑
+  </text>
+
+  <!-- Pyramid Footer Micro Scale -->
+  <text x="42" y="418" font-size="10.5" fill="var(--text-muted)">
+    顶层：高语义 / 较高成本
+  </text>
+  <text x="424" y="418" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--diag-control-stroke)">
+    底层：高确定性 / 毫秒级执行
+  </text>
+
+  <!-- Bridge Arrow from Pyramid to Right Release Gate -->
+  <line
+    x1="442"
+    y1="322"
+    x2="478"
+    y2="322"
+    stroke="var(--diag-control-stroke)"
+    stroke-width="2"
+    marker-end="url(#eval-fw-arrow-control)"
+  />
+
+  <!-- ==================== RIGHT HALF: EVAL DATA FLYWHEEL ==================== -->
+  <rect
+    x="462"
+    y="56"
+    width="434"
+    height="378"
+    rx="12"
+    fill="var(--diag-obs-fill)"
+    fill-opacity="0.18"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.5"
+  />
+  <text x="478" y="81" font-size="13.5" font-weight="700" fill="var(--diag-obs-stroke)">
+    线上线下评测数据飞轮（Eval Flywheel）
+  </text>
+
+  <!-- Node 1 (Top-Left): Online Trace Sampling -->
+  <rect x="482" y="102" width="182" height="84" rx="10" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-width="1.6" />
+  <text x="496" y="126" font-size="12.5" font-weight="700" fill="var(--diag-obs-stroke)">
+    ① 线上 Trace 采样
+  </text>
+  <text x="496" y="148" font-size="11" fill="var(--text-secondary)">
+    <tspan x="496" dy="0">采集真实线上异常轨迹、</tspan>
+    <tspan x="496" dy="1.4em">用户差评与高延迟样本</tspan>
+  </text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="664" y1="144" x2="690" y2="144" stroke="var(--diag-obs-stroke)" stroke-width="1.9" marker-end="url(#eval-fw-arrow-obs)" />
+
+  <!-- Node 2 (Top-Right): Failure Attribution -->
+  <rect x="694" y="102" width="182" height="84" rx="10" fill="var(--diag-threat-fill)" stroke="var(--diag-threat-stroke)" stroke-width="1.6" />
+  <text x="708" y="126" font-size="12.5" font-weight="700" fill="var(--diag-threat-stroke)">
+    ② 失败归因聚类
+  </text>
+  <text x="708" y="148" font-size="11" fill="var(--text-secondary)">
+    <tspan x="708" dy="0">拆解根因：提示词歧义 /</tspan>
+    <tspan x="708" dy="1.4em">工具缺陷 / 检索缺失</tspan>
+  </text>
+
+  <!-- Arrow 2 -> 3 (Down) -->
+  <line x1="785" y1="186" x2="785" y2="274" stroke="var(--diag-threat-stroke)" stroke-width="1.9" marker-end="url(#eval-fw-arrow-threat)" />
+  <rect x="745" y="218" width="80" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--border-subtle)" />
+  <text x="785" y="232" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--text-secondary)">
+    脱敏入库
+  </text>
+
+  <!-- Node 3 (Bottom-Right): Regression Golden Set -->
+  <rect x="694" y="278" width="182" height="86" rx="10" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-width="1.6" />
+  <text x="708" y="302" font-size="12.5" font-weight="700" fill="var(--diag-data-stroke)">
+    ③ 回归黄金集
+  </text>
+  <text x="708" y="324" font-size="11" fill="var(--text-secondary)">
+    <tspan x="708" dy="0">固化高价值真实用例，</tspan>
+    <tspan x="708" dy="1.4em">确保历史 Bug 永不复发</tspan>
+  </text>
+
+  <!-- Arrow 3 -> 4 (Left) -->
+  <line x1="694" y1="322" x2="668" y2="322" stroke="var(--diag-data-stroke)" stroke-width="1.9" marker-end="url(#eval-fw-arrow-data)" />
+
+  <!-- Node 4 (Bottom-Left): pass^k Release Gate -->
+  <rect
+    x="482"
+    y="278"
+    width="182"
+    height="86"
+    rx="10"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.7"
+    stroke-dasharray="6 3"
+  />
+  <text x="496" y="302" font-size="12.5" font-weight="700" fill="var(--diag-guard-stroke)">
+    ④ pass^k 发布门禁
+  </text>
+  <text x="496" y="324" font-size="11" fill="var(--text-secondary)">
+    <tspan x="496" dy="0">同用例连续 k 次全通过</tspan>
+    <tspan x="496" dy="1.4em">才允许升级提示词/模型</tspan>
+  </text>
+
+  <!-- Arrow 4 -> 1 (Up) -->
+  <line x1="573" y1="278" x2="573" y2="190" stroke="var(--diag-guard-stroke)" stroke-width="1.9" stroke-dasharray="5 3" marker-end="url(#eval-fw-arrow-guard)" />
+  <rect x="526" y="218" width="94" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.5" />
+  <text x="573" y="232" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-guard-stroke)">
+    灰度上线验证
+  </text>
+
+  <!-- Center Flywheel Hub -->
+  <rect x="635" y="212" width="88" height="36" rx="18" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-width="1.4" />
+  <text x="679" y="234" text-anchor="middle" font-size="11" font-weight="700" class="diag-mono" fill="var(--diag-obs-stroke)">
+    Flywheel
+  </text>
+
+  <!-- Flywheel Bottom Summary -->
+  <text x="679" y="418" text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+    区分 pass@k（探索上限）与 pass^k（生产稳定性），每次故障转化为永久测试资产
+  </text>
+
+  <!-- Footer Legend -->
+  <g transform="translate(26, 454)">
+    <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
+    <text x="16" y="11" font-size="11" fill="var(--text-muted)">确定性断言</text>
+
+    <rect x="94" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="110" y="11" font-size="11" fill="var(--text-muted)">轨迹与黄金集</text>
+
+    <rect x="198" y="2" width="10" height="10" rx="2.5" fill="var(--diag-obs-stroke)" />
+    <text x="214" y="11" font-size="11" fill="var(--text-muted)">裁判与 Trace 采样</text>
+
+    <rect x="328" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
+    <text x="344" y="11" font-size="11" fill="var(--text-muted)">失败归因聚类</text>
+
+    <rect
+      x="432"
+      y="2"
+      width="10"
+      height="10"
+      rx="2.5"
+      fill="var(--diag-guard-fill)"
+      stroke="var(--diag-guard-stroke)"
+      stroke-dasharray="3 2"
+      stroke-width="1.2"
+    />
+    <text x="448" y="11" font-size="11" fill="var(--text-muted)">pass^k 发布门禁</text>
+  </g>
+</svg>
+
+<style>
+  .eval-fw-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

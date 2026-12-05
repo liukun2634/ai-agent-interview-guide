@@ -1,0 +1,847 @@
+---
+title: "手写题：无框架实现带预算熔断、超时重试与并发工具调度的 Agent Loop"
+shortTitle: "手写生产级 Agent Loop"
+summary: "不依赖任何编排框架，先以 5 个关键澄清问题对齐并发副作用与熔断边界，再用 TypeScript 与 Python 裸写具备三重硬预算、死循环检测、并发限流与分级重试的生产级 Agent Loop。"
+priority: P0
+order: 6
+estimatedMinutes: 20
+tags:
+  - 手写 Agent Loop
+  - 并发工具调度
+  - 三重预算熔断
+  - Doom-Loop 检测
+  - TypeScript & Python
+questionType: coding
+domain: 01-runtime
+targetLevels:
+  - L4
+  - L5
+interviewerSignal: "考察候选人能否脱离编排框架黑盒，用干净可控的异步工程代码兜住超时取消传播、分级重试、并发副作用隔离与预算失控。"
+codeLanguages:
+  - ts
+  - python
+relatedKnowledge:
+  - 01-runtime/agent-loop
+  - 07-observability-ops/latency-cost-reliability
+  - 01-runtime/durable-execution
+relatedQuestions:
+  - conceptual/q01-workflow-vs-agent
+  - coding/q08-idempotent-checkpoint-runner
+  - debugging/q09-tool-loop-and-cost-spike
+relatedCases:
+  - coding-agent
+  - postmortems
+postmortems:
+  - PM-01
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+
+## 面试官评估信号
+
+<SignalCard
+  passBar={[
+    '写代码前能主动澄清并发副作用隔离、预算熔断口径、取消传播、死循环判定与截断上限，而不是直接闷头写 while(true)',
+    '实现三重硬预算（步数、Token、墙钟时间）、单工具超时 + 可重试错误退避、以及结构化错误回传（单工具报错不炸穿整轮）',
+    '正确区分并发限流（Promise.allSettled / Semaphore）与结果顺序对齐，保证每个 tool_call_id 1:1 配对返回'
+  ]}
+  differentiators={[
+    '主动区分只读工具（并发受限扇出）与写副作用工具（串行有序执行），同时按原顺序回填消息数组',
+    '正确处理取消传播：AbortSignal / asyncio.CancelledError 绝不被当作可重试异常吞掉，且所有定时器在 finally 释放零泄漏',
+    '设计规范化参数哈希（Canonical JSON Key 排序）做 Doom-Loop 检测，并在预算临界时预留一轮禁用工具的「优雅收尾总结」'
+  ]}
+  redFlags={[
+    '用裸 Promise.all 并发调工具（一个工具抛错直接带崩整轮），或者把 tool 异常直接 throw 终止整个会话不让模型自愈',
+    '对 400 参数校验错误、权限拒绝或 AbortError/CancelledError 做无脑重试，直接放大成 PM-01 重试风暴',
+    '不做工具返回截断也不清理定时器，把几百 KB 原始返回塞回历史，导致下一轮直接爆上下文或内存泄漏'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+脱离框架裸写生产级 Agent Loop，核心不是那层 `for` 循环，而是套在循环外层的**四道硬不变量**：
+
+1. **三重硬预算 + 优雅收尾**：同时卡死 `maxSteps`、`maxTotalTokens` 与全局 `wallClockTimeoutMs`，触及最后一步或余量不足时切入收尾轮，避免冷冰冰中断；
+2. **读写分离的受控并发调度**：只读工具按 `maxConcurrency` 并发扇出（`Promise.allSettled` / `asyncio.Semaphore` 兜底隔离），写副作用工具串行执行，最终严格按原 `tool_call_id` 顺序回填；
+3. **分级重试与取消穿透**：只对明确标记 `retryable` 的瞬时错误（超时/429/503）做指数退避重试，参数错/权限错立即转为可行动结构化报错喂回模型自愈；全局取消信号必须穿透到 LLM 与工具内部且绝不吞掉；
+4. **规范化 Doom-Loop 检测与大输出截断**：对 `(toolName, canonicalArgs)` 计数拦截原地打转（防 [PM-01](/cases/postmortems/#pm-01)），工具返回先截断再入窗。
+
+</div>
+
+<div slot="s180">
+
+### 第一步：动键盘前必须向面试官确认的 5 个澄清问题
+
+在编码面中，先花 90 秒对齐以下 5 个边界，是区分 L4 与 L5 的第一道分水岭：
+
+1. **并发与副作用语义**：模型单轮返回多个 `tool_calls` 时，哪些是只读工具可并发、哪些带写副作用必须串行？单轮最大并发度（如 `maxConcurrency = 4`）是否有上限？
+2. **预算单位与收尾策略**：硬熔断是按步数、总 Token 还是全局墙钟时间？预算快耗尽时是直接抛错终止，还是预留最后 1 步禁用工具让模型基于已有观测输出收尾摘要？
+3. **取消信号传播（Cancellation Propagation）**：用户主动中止或全局墙钟超时触发时，是否需要将 `AbortSignal` / `CancelledError` 穿透至底层 LLM 调用与正在运行的工具，并保证超时器零泄漏？
+4. **死循环（Doom-Loop）判定口径**：是按 `(tool_name, canonical_args)` 精确重复次数拦截，还是同时监控同一工具连续报错？触发后是强制熔断中止还是注入提示要求切换策略？
+5. **输出截断与错误反馈契约**：单条工具返回的最大字符上限是多少？工具报错后是直接终止循环，还是把 `{ ok: false, retryable, code, hint }` 结构化回传给模型自愈？
+
+### 第二步：TypeScript 无框架完整实现
+
+以下实现零第三方框架依赖，完整覆盖取消链接、读写分区并发限流、单工具超时+选择性指数退避、规范化参数哈希 Doom-Loop 检测、大输出截断与三重预算优雅收尾：
+
+```ts
+export type Message =
+  | { role: 'system' | 'user'; content: string }
+  | { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
+  | { role: 'tool'; toolCallId: string; name: string; content: string };
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface ToolSpec {
+  name: string;
+  sideEffect: 'read' | 'write';
+  timeoutMs?: number;
+  execute: (args: Record<string, unknown>, signal: AbortSignal) => Promise<string>;
+}
+
+export class ToolExecutionError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+    public readonly retryable: boolean,
+    public readonly hint?: string
+  ) {
+    super(message);
+    this.name = 'ToolExecutionError';
+  }
+}
+
+export interface LlmResponse {
+  content: string;
+  toolCalls: ToolCall[];
+  usage: { inputTokens: number; outputTokens: number };
+  stopReason: 'stop' | 'tool_calls' | 'max_tokens';
+}
+
+export interface LlmClient {
+  generate(params: {
+    messages: Message[];
+    allowTools: boolean;
+    signal: AbortSignal;
+  }): Promise<LlmResponse>;
+}
+
+export interface LoopConfig {
+  maxSteps: number;
+  maxTotalTokens: number;
+  wrapUpTokenReserve: number;
+  wallClockTimeoutMs: number;
+  defaultToolTimeoutMs: number;
+  maxConcurrency: number;
+  maxToolRetries: number;
+  baseBackoffMs: number;
+  maxIdenticalCallRepeats: number;
+  maxToolOutputChars: number;
+}
+
+export interface LoopResult {
+  status: 'completed' | 'budget_exhausted' | 'loop_aborted' | 'aborted' | 'truncated';
+  output: string;
+  steps: number;
+  totalTokens: number;
+  messages: Message[];
+}
+
+/** 递归按字典序稳定序列化 JSON，避免键序不同逃过死循环检测 */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
+  return `{${entries.join(',')}}`;
+}
+
+function truncateOutput(raw: string, maxChars: number): string {
+  if (raw.length <= maxChars) return raw;
+  const omitted = raw.length - maxChars;
+  return `${raw.slice(0, maxChars)}\n...[TRUNCATED ${omitted} chars; refine query or narrow range]`;
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+}
+
+async function executeSingleTool(
+  call: ToolCall,
+  tool: ToolSpec | undefined,
+  parentSignal: AbortSignal,
+  cfg: LoopConfig
+): Promise<string> {
+  if (!tool) {
+    return JSON.stringify({
+      ok: false,
+      code: 'UNKNOWN_TOOL',
+      retryable: false,
+      hint: `Tool "${call.name}" is not registered. Choose from available tools.`,
+    });
+  }
+
+  const timeoutMs = tool.timeoutMs ?? cfg.defaultToolTimeoutMs;
+  const maxAttempts = tool.sideEffect === 'write' ? 1 : cfg.maxToolRetries + 1;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (parentSignal.aborted) throw parentSignal.reason ?? new DOMException('Aborted', 'AbortError');
+
+    const localCtrl = new AbortController();
+    const onParentAbort = () => localCtrl.abort(parentSignal.reason);
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      localCtrl.abort(new Error(`Tool "${call.name}" timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    try {
+      const raw = await tool.execute(call.args, localCtrl.signal);
+      return truncateOutput(raw, cfg.maxToolOutputChars);
+    } catch (err) {
+      // 全局取消信号绝不重试，立刻向上传播
+      if (parentSignal.aborted) throw err;
+
+      const retryable = timedOut || (err instanceof ToolExecutionError && err.retryable);
+      if (retryable && attempt < maxAttempts) {
+        const delayMs = cfg.baseBackoffMs * 2 ** (attempt - 1);
+        await sleepWithAbort(delayMs, parentSignal);
+        continue;
+      }
+
+      const code = timedOut
+        ? 'TOOL_TIMEOUT'
+        : err instanceof ToolExecutionError
+          ? err.code
+          : 'TOOL_RUNTIME_ERROR';
+      const hint =
+        err instanceof ToolExecutionError && err.hint
+          ? err.hint
+          : timedOut
+            ? 'Reduce query scope or switch to a narrower tool.'
+            : 'Verify argument types and constraints before retrying.';
+
+      return JSON.stringify({
+        ok: false,
+        code,
+        retryable: false,
+        message: err instanceof Error ? err.message : String(err),
+        hint,
+      });
+    } finally {
+      clearTimeout(timer);
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  }
+
+  return JSON.stringify({ ok: false, code: 'UNREACHABLE', retryable: false });
+}
+
+/** 并发度受限的 Promise 调度器，保持结果与输入索引 1:1 对齐 */
+async function runWithConcurrencyLimit<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let cursor = 0;
+
+  async function next(): Promise<void> {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      try {
+        results[idx] = { status: 'fulfilled', value: await worker(items[idx]) };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => next());
+  await Promise.all(workers);
+  return results;
+}
+
+export async function runAgentLoop(
+  initialMessages: Message[],
+  tools: ToolSpec[],
+  llm: LlmClient,
+  cfg: LoopConfig,
+  externalSignal?: AbortSignal
+): Promise<LoopResult> {
+  const toolMap = new Map(tools.map((t) => [t.name, t]));
+  const messages: Message[] = [...initialMessages];
+  const callCounts = new Map<string, number>();
+
+  // 合并外部取消信号与全局墙钟超时
+  const runCtrl = new AbortController();
+  const onExtAbort = () => runCtrl.abort(externalSignal?.reason);
+  if (externalSignal?.aborted) {
+    return { status: 'aborted', output: '', steps: 0, totalTokens: 0, messages };
+  }
+  externalSignal?.addEventListener('abort', onExtAbort, { once: true });
+
+  let wallClockHit = false;
+  const wallTimer = setTimeout(() => {
+    wallClockHit = true;
+    runCtrl.abort(new Error(`Wall-clock budget ${cfg.wallClockTimeoutMs}ms exceeded`));
+  }, cfg.wallClockTimeoutMs);
+
+  let totalTokens = 0;
+  let steps = 0;
+
+  try {
+    for (let step = 0; step < cfg.maxSteps; step++) {
+      steps = step + 1;
+      const remainingTokens = cfg.maxTotalTokens - totalTokens;
+      const isWrapUpTurn = step === cfg.maxSteps - 1 || remainingTokens <= cfg.wrapUpTokenReserve;
+
+      const resp = await llm.generate({
+        messages,
+        allowTools: !isWrapUpTurn,
+        signal: runCtrl.signal,
+      });
+
+      totalTokens += resp.usage.inputTokens + resp.usage.outputTokens;
+
+      if (isWrapUpTurn || resp.toolCalls.length === 0) {
+        messages.push({ role: 'assistant', content: resp.content });
+        if (resp.stopReason === 'max_tokens') {
+          return { status: 'truncated', output: resp.content, steps, totalTokens, messages };
+        }
+        return {
+          status: isWrapUpTurn && resp.toolCalls.length > 0 ? 'budget_exhausted' : 'completed',
+          output: resp.content,
+          steps,
+          totalTokens,
+          messages,
+        };
+      }
+
+      // 在把 toolCalls 写入历史前先过预算与 Doom-Loop 闸门，严禁留下未配对的悬空 assistant(toolCalls)
+      if (totalTokens >= cfg.maxTotalTokens) {
+        messages.push({ role: 'assistant', content: resp.content });
+        return { status: 'budget_exhausted', output: resp.content, steps, totalTokens, messages };
+      }
+
+      // Doom-Loop 精确签名检测
+      for (const call of resp.toolCalls) {
+        const sig = `${call.name}:${canonicalJson(call.args)}`;
+        const count = (callCounts.get(sig) ?? 0) + 1;
+        callCounts.set(sig, count);
+        if (count > cfg.maxIdenticalCallRepeats) {
+          messages.push({ role: 'assistant', content: resp.content });
+          return {
+            status: 'loop_aborted',
+            output: `Aborted: repeated identical tool call "${call.name}" exceeded limit.`,
+            steps,
+            totalTokens,
+            messages,
+          };
+        }
+      }
+
+      // 通过全部前置闸门后再落盘带 toolCalls 的 assistant 消息，确保与下方 tool_result 严格 1:1 配对
+      messages.push({
+        role: 'assistant',
+        content: resp.content,
+        toolCalls: resp.toolCalls,
+      });
+
+      // 只读工具并发限流执行，写副作用工具严格串行，并保留原始索引顺序
+      const readIndices: number[] = [];
+      const writeIndices: number[] = [];
+      resp.toolCalls.forEach((call, idx) => {
+        const spec = toolMap.get(call.name);
+        if (!spec || spec.sideEffect === 'read') readIndices.push(idx);
+        else writeIndices.push(idx);
+      });
+
+      const outputs = new Array<string>(resp.toolCalls.length);
+
+      const readSettled = await runWithConcurrencyLimit(readIndices, cfg.maxConcurrency, (idx) =>
+        executeSingleTool(resp.toolCalls[idx], toolMap.get(resp.toolCalls[idx].name), runCtrl.signal, cfg)
+      );
+      for (let i = 0; i < readIndices.length; i++) {
+        const settled = readSettled[i];
+        if (settled.status === 'rejected') throw settled.reason;
+        outputs[readIndices[i]] = settled.value;
+      }
+
+      for (const idx of writeIndices) {
+        outputs[idx] = await executeSingleTool(
+          resp.toolCalls[idx],
+          toolMap.get(resp.toolCalls[idx].name),
+          runCtrl.signal,
+          cfg
+        );
+      }
+
+      for (let i = 0; i < resp.toolCalls.length; i++) {
+        messages.push({
+          role: 'tool',
+          toolCallId: resp.toolCalls[i].id,
+          name: resp.toolCalls[i].name,
+          content: outputs[i],
+        });
+      }
+    }
+
+    return { status: 'budget_exhausted', output: '', steps, totalTokens, messages };
+  } catch (err) {
+    if (wallClockHit) {
+      return { status: 'budget_exhausted', output: '', steps, totalTokens, messages };
+    }
+    if (runCtrl.signal.aborted || isAbortError(err)) {
+      return { status: 'aborted', output: '', steps, totalTokens, messages };
+    }
+    throw err;
+  } finally {
+    clearTimeout(wallTimer);
+    externalSignal?.removeEventListener('abort', onExtAbort);
+  }
+}
+```
+
+### 第三步：Python (`asyncio`) 无框架完整实现
+
+Python 版需要特别注意两处异步陷阱：① **`asyncio.CancelledError` 是 `BaseException`，严禁被普通 `except Exception` 吞掉或触发重试**；② 在并行执行多个只读工具时，通过每个任务内部安全捕获异常返回结构化 JSON，再配合 `asyncio.Semaphore` + `asyncio.wait_for` + `asyncio.gather`，可确保单工具超时或报错绝不取消同轮其他健康只读工具：
+
+```python
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Literal, Protocol
+
+
+class ToolExecutionError(Exception):
+    def __init__(
+        self,
+        message: str,
+        code: str,
+        retryable: bool,
+        hint: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+        self.hint = hint
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    args: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    side_effect: Literal["read", "write"]
+    execute: Callable[[dict[str, Any]], Awaitable[str]]
+    timeout_s: float | None = None
+
+
+@dataclass(frozen=True)
+class LlmResponse:
+    content: str
+    tool_calls: list[ToolCall]
+    input_tokens: int
+    output_tokens: int
+    stop_reason: Literal["stop", "tool_calls", "max_tokens"]
+
+
+class LlmClient(Protocol):
+    async def generate(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        allow_tools: bool,
+    ) -> LlmResponse: ...
+
+
+@dataclass(frozen=True)
+class LoopConfig:
+    max_steps: int = 12
+    max_total_tokens: int = 80_000
+    wrap_up_token_reserve: int = 4_000
+    wall_clock_timeout_s: float = 90.0
+    default_tool_timeout_s: float = 10.0
+    max_concurrency: int = 4
+    max_tool_retries: int = 2
+    base_backoff_s: float = 0.5
+    max_identical_call_repeats: int = 2
+    max_tool_output_chars: int = 4_000
+
+
+@dataclass
+class LoopResult:
+    status: Literal["completed", "budget_exhausted", "loop_aborted", "aborted", "truncated"]
+    output: str
+    steps: int
+    total_tokens: int
+    messages: list[dict[str, Any]] = field(default_factory=list)
+
+
+def canonical_signature(name: str, args: dict[str, Any]) -> str:
+    payload = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+    return f"{name}:{digest}"
+
+
+def truncate_output(raw: str, max_chars: int) -> str:
+    if len(raw) <= max_chars:
+        return raw
+    omitted = len(raw) - max_chars
+    return f"{raw[:max_chars]}\n...[TRUNCATED {omitted} chars; narrow query scope]"
+
+
+async def _execute_single_tool(
+    call: ToolCall,
+    tool: ToolSpec | None,
+    sem: asyncio.Semaphore,
+    deadline: float,
+    cfg: LoopConfig,
+) -> str:
+    if tool is None:
+        return json.dumps(
+            {
+                "ok": False,
+                "code": "UNKNOWN_TOOL",
+                "retryable": False,
+                "hint": f'Tool "{call.name}" is not registered.',
+            },
+            ensure_ascii=False,
+        )
+
+    base_timeout = tool.timeout_s if tool.timeout_s is not None else cfg.default_tool_timeout_s
+    max_attempts = 1 if tool.side_effect == "write" else cfg.max_tool_retries + 1
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            async with sem:
+                # 在拿到并发槽位后再重算剩余超时，避免排队耗时造成过期 timeout
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError("Global wall-clock budget exhausted")
+                per_call_timeout = min(base_timeout, remaining)
+                raw = await asyncio.wait_for(tool.execute(call.args), timeout=per_call_timeout)
+            return truncate_output(raw, cfg.max_tool_output_chars)
+        except asyncio.CancelledError:
+            # 外部取消必须立刻透传，严禁吞掉或重试
+            raise
+        except asyncio.TimeoutError:
+            if time.monotonic() >= deadline:
+                raise
+            if attempt < max_attempts:
+                backoff = min(cfg.base_backoff_s * (2 ** (attempt - 1)), max(0.0, deadline - time.monotonic()))
+                await asyncio.sleep(backoff)
+                continue
+            return json.dumps(
+                {
+                    "ok": False,
+                    "code": "TOOL_TIMEOUT",
+                    "retryable": False,
+                    "hint": "Tool timed out; narrow query parameters or try another source.",
+                },
+                ensure_ascii=False,
+            )
+        except ToolExecutionError as exc:
+            if exc.retryable and attempt < max_attempts:
+                remaining_after = deadline - time.monotonic()
+                if remaining_after <= 0:
+                    raise asyncio.TimeoutError("Global wall-clock budget exhausted") from exc
+                await asyncio.sleep(min(cfg.base_backoff_s * (2 ** (attempt - 1)), remaining_after))
+                continue
+            return json.dumps(
+                {
+                    "ok": False,
+                    "code": exc.code,
+                    "retryable": False,
+                    "message": str(exc),
+                    "hint": exc.hint or "Fix arguments before retrying.",
+                },
+                ensure_ascii=False,
+            )
+        except Exception as exc:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "code": "TOOL_RUNTIME_ERROR",
+                    "retryable": False,
+                    "message": str(exc),
+                    "hint": "Unexpected runtime failure; avoid repeating identical inputs.",
+                },
+                ensure_ascii=False,
+            )
+
+    return json.dumps({"ok": False, "code": "UNREACHABLE", "retryable": False})
+
+
+async def run_agent_loop(
+    initial_messages: list[dict[str, Any]],
+    tools: list[ToolSpec],
+    llm: LlmClient,
+    cfg: LoopConfig,
+) -> LoopResult:
+    tool_map = {t.name: t for t in tools}
+    messages = list(initial_messages)
+    call_counts: dict[str, int] = {}
+    sem = asyncio.Semaphore(cfg.max_concurrency)
+    deadline = time.monotonic() + cfg.wall_clock_timeout_s
+
+    total_tokens = 0
+    steps = 0
+
+    try:
+        for step in range(cfg.max_steps):
+            steps = step + 1
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0:
+                return LoopResult("budget_exhausted", "", steps - 1, total_tokens, messages)
+
+            remaining_tokens = cfg.max_total_tokens - total_tokens
+            is_wrap_up = (step == cfg.max_steps - 1) or (remaining_tokens <= cfg.wrap_up_token_reserve)
+
+            resp = await asyncio.wait_for(
+                llm.generate(messages, allow_tools=not is_wrap_up),
+                timeout=remaining_s,
+            )
+            total_tokens += resp.input_tokens + resp.output_tokens
+
+            if is_wrap_up or not resp.tool_calls:
+                messages.append({"role": "assistant", "content": resp.content})
+                if resp.stop_reason == "max_tokens":
+                    return LoopResult("truncated", resp.content, steps, total_tokens, messages)
+                status = "budget_exhausted" if (is_wrap_up and resp.tool_calls) else "completed"
+                return LoopResult(status, resp.content, steps, total_tokens, messages)
+
+            # 先过预算与 Doom-Loop 闸门再写入带 tool_calls 的消息，严禁留下悬空未配对调用
+            if total_tokens >= cfg.max_total_tokens:
+                messages.append({"role": "assistant", "content": resp.content})
+                return LoopResult("budget_exhausted", resp.content, steps, total_tokens, messages)
+
+            # Doom-Loop 精确重复检测
+            for call in resp.tool_calls:
+                sig = canonical_signature(call.name, call.args)
+                call_counts[sig] = call_counts.get(sig, 0) + 1
+                if call_counts[sig] > cfg.max_identical_call_repeats:
+                    messages.append({"role": "assistant", "content": resp.content})
+                    return LoopResult(
+                        "loop_aborted",
+                        f'Aborted: identical tool call "{call.name}" repeated too many times.',
+                        steps,
+                        total_tokens,
+                        messages,
+                    )
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": resp.content,
+                    "tool_calls": [
+                        {"id": c.id, "name": c.name, "args": c.args} for c in resp.tool_calls
+                    ],
+                }
+            )
+
+            # 只读工具限流并发，写工具串行，结果按原序回填；全局截止超时同步取消同批次在途任务
+            read_indices = [
+                i for i, c in enumerate(resp.tool_calls)
+                if (tool_map.get(c.name) is None) or (tool_map[c.name].side_effect == "read")
+            ]
+            write_indices = [
+                i for i, c in enumerate(resp.tool_calls)
+                if (tool_map.get(c.name) is not None) and (tool_map[c.name].side_effect == "write")
+            ]
+            outputs = [""] * len(resp.tool_calls)
+
+            if read_indices:
+                read_tasks = [
+                    asyncio.create_task(
+                        _execute_single_tool(
+                            resp.tool_calls[i], tool_map.get(resp.tool_calls[i].name), sem, deadline, cfg
+                        )
+                    )
+                    for i in read_indices
+                ]
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        read_results = await asyncio.gather(*read_tasks)
+                except BaseException:
+                    for task in read_tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*read_tasks, return_exceptions=True)
+                    raise
+                for idx, content in zip(read_indices, read_results):
+                    outputs[idx] = content
+
+            for idx in write_indices:
+                call = resp.tool_calls[idx]
+                outputs[idx] = await _execute_single_tool(
+                    call, tool_map.get(call.name), sem, deadline, cfg
+                )
+
+            for call, content in zip(resp.tool_calls, outputs):
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "name": call.name,
+                        "content": content,
+                    }
+                )
+
+        return LoopResult("budget_exhausted", "", steps, total_tokens, messages)
+    except asyncio.TimeoutError:
+        return LoopResult("budget_exhausted", "", steps, total_tokens, messages)
+    except asyncio.CancelledError:
+        # 严格遵循 asyncio 取消协议：向外层 TaskGroup/ASGI 原样透传 CancelledError，严禁静默吞掉
+        raise
+```
+
+### 第四步：复杂度与 4 项关键边界自检
+
+- **时间与空间复杂度**：单轮调度器管理 $M$ 个并发工具调用的时间开销为 $O(M \log K_{\text{args}})$（来自参数键排序），总内存随消息历史线性增长 $O(\text{steps} \cdot \bar{L})$，并在工具入口截断保证单条消息有界。
+- **为什么写工具默认 `maxAttempts = 1`**：在未接入端到端幂等键之前，对写操作做客户端自动重试极易引发重复扣款或重复发信；若需重试写工具，必须叠加幂等检查点（见 [手写幂等断点恢复执行器](/questions/coding/q08-idempotent-checkpoint-runner/)）。
+- **为什么不用裸 `Promise.all` 或未捕获异常的 `TaskGroup`**：同轮并发查 3 个只读工具时，第 2 个查库超时不应取消第 1、3 个已接近完成的健康查询，否则浪费已消耗的下游算力且丢失可拼装的局部观测。
+- **为什么要做 1:1 `tool_call_id` 原序回填**：读写分离执行后必须按 `resp.toolCalls` 的原始索引顺序追加 `tool` 消息，否则部分模型 API 会因为 `tool_call_id` 缺失或乱序直接返回 400 协议报错。
+
+</div>
+
+<div slot="prod">
+
+### 生产上线前还需补齐的 4 块拼图
+
+1. **成本级观测埋点**：围绕每次 `llm.generate` 与工具调用打 OTel Span，重点告警 `repeated_tool_call_ratio > 15%`、`p99_steps` 与 `budget_exhausted_rate`（对照 [PM-01](/cases/postmortems/#pm-01) 告警口径）。
+2. **Prefix KV Cache 友好收尾**：上述代码中收尾轮若直接切换 `allowTools = false`（清空 `tools` 数组）会在最后一步触发一次前缀失效；在超长历史场景下，可改用「保持 `tools` 不变 + 尾部注入强约束提示 + 运行时拦截工具调用」来保住最后一步缓存命中（见 [上下文治理与 KV Cache](/questions/conceptual/q02-context-kv-cache/)）。
+3. **写操作幂等与断点恢复**：内存循环一旦进程 OOM 就会丢失所有中间状态；涉及资金、工单变更或数小时人工审批的长任务，不能停留在纯内存循环，必须升级为持久化执行器（见 [状态持久化与断点恢复](/knowledge/01-runtime/durable-execution/)）。
+4. **结构化思考签名透传**：若底层是支持 Interleaved Thinking 的推理模型，`messages.push(assistantMessage)` 必须原样保留原始 `thinking` 块与签名字段，严禁只摘 `content` 字符串导致后续轮次校验报错或推理能力骤降（详见 [Agent 执行循环与推理协同](/knowledge/01-runtime/agent-loop/)）。
+
+</div>
+</AnswerLadder>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸答法只写出教科书式 while 循环和简单计数器，忽略并发副作用、取消传播、重试分类与大输出防护；高分答法先做工程澄清，再用无框架代码精准守住读写分区、Abort 穿透、分级退避、规范化死循环检测与优雅收尾。">
+<div slot="weak">
+
+```ts
+// 常见平庸实现：缺少预算、取消、重试分类、并发隔离与死循环防护
+while (steps < 10) {
+  const res = await llm.chat(messages, tools);
+  messages.push(res);
+  if (!res.toolCalls.length) return res.content;
+  const results = await Promise.all(
+    res.toolCalls.map((c) => tools[c.name](c.args))
+  );
+  results.forEach((r, i) => messages.push({ role: 'tool', content: r }));
+  steps++;
+}
+```
+
+*面试官扣分点*：任意一个工具抛错整轮直接崩溃；并发执行两个写工具引发竞态；无墙钟和 Token 硬预算；模型卡死在重复非法参数上跑满 10 轮烧钱；无工具返回截断也无取消信号透传。
+
+</div>
+
+<div slot="strong">
+
+我会先用 1 分钟向面试官对齐读写并发边界、三重预算收尾策略、取消传播、死循环口径与截断阈值，然后把无框架循环拆成四层清晰职责：
+1. **外层生命周期守卫**：把外部 `AbortSignal` 与 `wallClockTimeoutMs` 合成根取消控制器，并在 `finally` 彻底清理定时器与监听器；
+2. **三重预算 + 优雅收尾**：每轮检查步数、累计 Token 与剩余墙钟，临界时留一轮收尾输出，并校验 `stopReason === 'max_tokens'` 防半截输出冒充完成；
+3. **规范化 Doom-Loop 检测**：对工具参数递归按键名排序后生成指纹，防止键序抖动绕过检测；
+4. **读写分离调度器**：只读工具按并发度上限扇出并仅对 `retryable` 错误做可取消指数退避，写工具严禁盲目并发与无幂等键自动重试，所有非致命错误转为带 `hint` 的结构化 JSON 按原 `tool_call_id` 顺序截断回填。
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官连环追问：当约束条件变化时">
+<FollowupItem
+  round={1}
+  shift="单轮混合读写（模型同一轮吐出 1 个查库存 + 2 个扣库存写工具）"
+  question="你的代码把只读工具和写工具分开了，但如果模型同一轮吐出的顺序是 [写A, 读B, 写C]，先并发跑了读B再跑写A，会不会破坏模型原本期望的读写因果依赖？"
+>
+
+**非常敏锐的并发语义问题！** 盲目把所有读提到写前面确实可能打破 `write-then-read` 因果关系。正确解法是按**连续只读批次（Contiguous Read Batching）**切分执行：
+
+- 扫描 `toolCalls` 数组：连续出现的 `read` 工具打包成一个并发批次（受 `maxConcurrency` 限流），一旦遇到 `write` 工具就形成**内存屏障（Barrier）**——等前一批读全部落完，再按原顺序单独串行执行该写工具，然后再并发下一批连续只读工具。
+- 例如 `[读1, 读2, 写A, 读3, 读4]` 会依次执行：`parallel(读1, 读2) → serial(写A) → parallel(读3, 读4)`，既保住严格顺序一致性，又吃满无依赖只读调用的并发提速。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="墙钟超时但下游写操作已在服务端落库"
+  question="如果一个写工具执行到第 8 秒时触发了全局超时被你的代码 abort 了，但下游支付或工单服务器在第 8.1 秒其实已经处理成功，客户端误以为失败怎么防止状态分裂？"
+>
+
+**分布式系统铁律：超时只代表「结果未知（Unknown Outcome）」，绝不代表「执行失败」。**
+
+1. **底层传递取消与超时宽限**：将 `AbortSignal` 传到底层 `fetch`/gRPC `deadline`，尽可能在下游落库前取消无效计算。
+2. **写工具强制绑定确定性幂等键**：在执行前先持久化意图与 `idempotencyKey`，超时后绝不能直接按「未执行」处理，而是先通过 `reconcile(idempotencyKey)` 查询下游真实终态，或在后续恢复重放时携带相同幂等键获取原回执（具体实现见 [手写幂等断点恢复执行器](/questions/coding/q08-idempotent-checkpoint-runner/)）。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="隐性死循环（模型每次把 page 从 1 改成 2、3、4 持续空查）"
+  question="你的 Doom-Loop 检测器是按精确 (tool, canonicalArgs) 哈希判重的，但如果模型每次把参数微调成 page=1、page=2、page=3 连续 8 轮都查回空数组，精确哈希完全抓不住，怎么升级？"
+>
+
+升级为**双层进度检测（Two-Level Stagnation Detector）**：
+
+1. **L1 精确指纹（阈值 2 次）**：抓完全相同的 `(tool_name, canonical_args)` 机械死循环，立刻拦截。
+2. **L2 语义停滞窗口（阈值 3–4 次）**：记录最近几轮的 `(tool_name, outcome_class)`，当同一工具连续 3–4 轮全部返回 `empty_result` 或同类型 `error_code`（即便参数有细微变化）时，先不直接粗暴中止，而是向尾部观测注入一条结构化纠偏提示（例如「已连续 4 次检索返回空结果，请切换关键词或策略，不得继续翻页」）；若再连续无进展 2 轮则强制熔断收尾。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="流式交互体验（SSE 实时推送中间进度并支持用户点击“停止”）"
+  question="线上用户不可能对着转圈等 60 秒才看到最终结果，如何把你刚写的同步返回函数改造成支持 SSE 流式输出 Token 与工具进度、且用户点停止能秒级回收资源的架构？"
+>
+
+将 `runAgentLoop` 从返回 `Promise<LoopResult>` 升级为 **`AsyncGenerator<AgentEvent>`（Python 为 `AsyncIterator[AgentEvent]`）**：
+
+1. **事件流契约**：定义强类型事件联合体：`step_start`、`llm_delta`（实时流式吐字）、`tool_start`、`tool_end`、`budget_warning`、`final_result`。
+2. **HTTP 断连即取消**：在服务端 SSE 路由层监听客户端连接关闭（`req.on('close', () => ctrl.abort())`）直接联动根 `AbortController`；在 `finally` 块里确保 `iterator.return()` 被调用，立即终止在途 LLM 流与子工具请求，防止僵尸任务后台继续烧 Token。
+
+</FollowupItem>
+</FollowupChain>

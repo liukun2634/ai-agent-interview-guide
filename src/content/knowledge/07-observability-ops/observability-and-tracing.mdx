@@ -1,0 +1,226 @@
+---
+title: "Agent 可观测性：OTel 语义规范、Trace 树与失败归因"
+shortTitle: "可观测性与 Trace 归因"
+summary: "解释传统 HTTP 200 APM 为何对 Agent 失明，基于 OpenTelemetry GenAI 语义规范建立 Session→Turn→LLM/Tool/Guardrail 瀑布树、结构化失败归因分类与脱敏录播回放体系。"
+priority: P0
+order: 16
+estimatedMinutes: 15
+tags: ["可观测性", "OpenTelemetry", "Trace追踪", "失败归因", "确定性回放"]
+domain: "07-observability-ops"
+mentalHurdle: "沿用微服务监控思维只盯接口 200 OK 和平均延迟，却看不到模型在 200 OK 背后经历了 12 次工具重试、KV Cache 失效和最终语义编造。"
+hasCode: true
+hasMath: false
+diagramId: "observability-trace"
+relatedKnowledge: ["07-observability-ops/latency-cost-reliability", "05-eval-posttraining/agent-evaluation", "05-eval-posttraining/data-flywheel-and-posttraining", "01-runtime/durable-execution"]
+relatedQuestions: ["debugging/q09-tool-loop-and-cost-spike", "debugging/q11-flaky-agent-regression"]
+relatedCases: ["coding-agent", "deep-research-agent", "postmortems"]
+postmortems: ["PM-01", "PM-02", "PM-05"]
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import ObservabilityTraceSvg from '@diagrams/ObservabilityTraceSvg.astro';
+import Callout from '@components/Callout.astro';
+import TraceTimeline from '@components/TraceTimeline.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+传统微服务运维有一套久经考验的监控直觉：看 HTTP 5xx 错误率、看接口 P99 延迟、看 CPU 与内存水位。但把这套 APM 仪表盘套在 AI Agent 上，几乎每天都会上演**“大盘一片绿、业务一片惨”**的怪象。
+
+一个生产 Agent 完全可以连续返回 `HTTP 200 OK`、网关错误率保持在 0.01% 以下，而水面之下却正在发生灾难：它在一次对话里陷入死循环空转了 14 步、因为前缀缓存失效白烧了 20 万未缓存 Token、某个核心工具静默返回空数组导致模型靠编造糊弄了用户，或者上下文压缩直接抹掉了第 1 轮的用户核心约束。**在 Agent 系统中，协议层的 200 OK 只说明推理网关没宕机，对“有没有把事做对、花了多少代偿成本”完全失明。**
+
+要让非确定性的多步执行系统变得可诊断、可归因、可优化，必须用 **OpenTelemetry（OTel）GenAI 语义规范**重构全链路瀑布树，并建立面向上游工程子系统的结构化失败归因体系。
+
+<DiagramFrame
+  id="observability-trace"
+  title="OpenTelemetry GenAI Trace 瀑布树（Waterfall Span View）"
+  caption="基于 OpenTelemetry GenAI 语义约定的分布式追踪瀑布树：从 Session、Turn 到区分 Cached/Uncached Prefill 与 TTFT 的 LLM Span、并行扇出的 Tool Span（含 429 指数退避重试）、Guardrail 检查及异步回写的 Eval Score Tag，将延迟、成本、缓存与质量锚定在同一条 Trace 上。"
+  wide
+>
+  <ObservabilityTraceSvg />
+</DiagramFrame>
+
+## OpenTelemetry GenAI 语义规范与 Span 层级建模
+
+采用行业标准的 **OpenTelemetry GenAI Semantic Conventions（`gen_ai.*`）** 而不是自造私有日志格式，核心价值在于把 Agent 推理调用与下游微服务、数据库、沙箱容器放进**同一条分布式 Trace**，并且避免被单一商业可观测性厂商锁定。
+
+如上图瀑布树所示，一条完整的生产级 Agent Trace 应按五层嵌套建模：
+
+1. **Session / Conversation 根级上下文（`gen_ai.conversation.id`）**：串联跨多轮用户交互的全局标识，聚合整场会话的累计费用、总步数与最终业务转化结果。
+2. **Turn / Agent 执行 Span（`invoke_agent` / `agent.turn`）**：对应单次用户请求进入 Agent Loop 到退出的完整生命周期，必采字段包括 `agent.step_count`、`agent.termination_reason`（如 `completed`、`max_steps`、`budget_exceeded`、`policy_blocked`、`hitl_suspended`）以及 `app.harness_version` / `app.prompt_version`（便于对比发版前后回归）。
+3. **LLM 推理 Span（`chat`）**：Agent 成本与延迟的心脏，必须精细拆分以下指标：
+   - **模型实际落点**：同时记录 `gen_ai.request.model` 与 `gen_ai.response.model`（揪出云厂商静默路由或快照版本变更）。
+   - **Token 细粒度构成**：`gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens`，以及决定账单生死的三项明细——**缓存命中读取 Token（`gen_ai.usage.cache_read.input_tokens`）**、**缓存写入 Token（`gen_ai.usage.cache_creation.input_tokens`）**与**隐式推理 Token（Reasoning Tokens）**。
+   - **时延切面与终止原因**：`gen_ai.server.time_to_first_token`（TTFT）、端到端耗时、以及 `gen_ai.response.finish_reasons`（精准区分正常结束 `stop`、工具调用 `tool_calls`、超长截断 `length` 与安全拒答 `content_filter`）。
+4. **Tool / Sandbox 执行 Span（`execute_tool`）**：记录 `gen_ai.tool.name`、`gen_ai.tool.call.id`、是否并行扇出、重试次数（`retry.attempt`）、结构化错误码（`schema_error` / `http_429` / `timeout` / `permission_denied`）以及沙箱进程 Exit Code。
+5. **Guardrail Span 与异步 Eval Score Tag**：护栏 Span 记录策略版本、命中规则与处置动作；异步离线裁判或用户点赞/差评则通过 `trace_id` 事后回写为 Score Event，让**质量分、延迟、费用与缓存命中率**在同一个看板上联动下钻。
+
+下面是一段精简的 TypeScript OpenTelemetry 埋点示范，展示如何在一次 LLM Span 中规范采集缓存命中率、TTFT 与脱敏后的摘要哈希：
+
+```ts
+import { SpanStatusCode, trace } from '@opentelemetry/api';
+
+const tracer = trace.getTracer('agent-runtime', '2.4.0');
+
+interface LlmCallTelemetry {
+  provider: string;
+  requestModel: string;
+  responseModel: string;
+  promptVersion: string;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  ttftMs: number;
+  finishReason: string;
+  costUsd: number;
+}
+
+export async function tracedLlmTurn<T>(
+  sessionId: string,
+  turnIndex: number,
+  promptVersion: string,
+  invoke: () => Promise<{ result: T; telemetry: LlmCallTelemetry }>
+): Promise<T> {
+  return tracer.startActiveSpan(`chat turn#${turnIndex}`, async (span) => {
+    try {
+      span.setAttributes({
+        'gen_ai.operation.name': 'chat',
+        'gen_ai.conversation.id': sessionId,
+        'agent.turn.index': turnIndex,
+        'app.prompt.version': promptVersion,
+      });
+
+      const { result, telemetry } = await invoke();
+      const cacheHitRatio =
+        telemetry.inputTokens > 0
+          ? Number((telemetry.cacheReadTokens / telemetry.inputTokens).toFixed(4))
+          : 0;
+
+      span.setAttributes({
+        'gen_ai.provider.name': telemetry.provider,
+        'gen_ai.request.model': telemetry.requestModel,
+        'gen_ai.response.model': telemetry.responseModel,
+        'gen_ai.usage.input_tokens': telemetry.inputTokens,
+        'gen_ai.usage.output_tokens': telemetry.outputTokens,
+        'gen_ai.usage.cache_read.input_tokens': telemetry.cacheReadTokens,
+        'gen_ai.usage.cache_creation.input_tokens': telemetry.cacheCreationTokens,
+        'gen_ai.usage.reasoning_tokens': telemetry.reasoningTokens,
+        'gen_ai.server.time_to_first_token': telemetry.ttftMs / 1000,
+        'gen_ai.response.finish_reasons': [telemetry.finishReason],
+        'agent.cache.hit_ratio': cacheHitRatio,
+        'agent.cost.usd': telemetry.costUsd,
+      });
+
+      if (telemetry.finishReason === 'length') {
+        span.addEvent('output_truncated', { reason: 'max_tokens_reached' });
+      }
+      span.setStatus({ code: SpanStatusCode.OK });
+      return result;
+    } catch (err) {
+      span.recordException(err as Error);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+      throw err;
+    } finally {
+      span.end();
+    }
+  });
+}
+```
+
+<Callout type="must-know" priority="P0" title="最容易漏采却最救命的三个字段：Cache Read、Finish Reason 与 Prompt Version">
+排查 [PM-02 账单暴涨](/cases/postmortems/#pm-02) 靠的是 `cache_read.input_tokens` 骤降曲线；排查“工具 JSON 莫名解析失败”靠的是 `finish_reasons = length`（输出被截断而非模型不会写 JSON）；排查“周三下午质量突然下跌”靠的是把 `app.prompt.version` 与 `gen_ai.response.model` 拉成维度对比。
+</Callout>
+
+## 从瀑布树读懂一次真实执行：TraceTimeline 排障示范
+
+面对一次 2.4 秒的真实请求，合格的排障视角不是只看总耗时，而是沿着关键路径（Critical Path）逐 Span 核验并发扇出、重试放大与多轮前缀缓存健康度：
+
+<TraceTimeline
+  title="典型排障 Trace：并行工具扇出、429 退避重试与多轮缓存命中验证"
+  steps={[
+    {
+      step: 'Turn 1 · LLM Span #1（意图规划与工具扇出）',
+      actor: 'llm',
+      duration: '820ms (TTFT 210ms)',
+      tokens: 'in 7.3k (cached 6.2k) / out 180',
+      status: 'cached',
+      detail: '静态 System Prompt 与工具定义命中 85% 前缀缓存，一次规划并行输出 search_docs 与 query_db 两个工具调用，避免两次串行往返。'
+    },
+    {
+      step: 'Tool Span A · search_docs（并发执行）',
+      actor: 'tool',
+      duration: '360ms',
+      status: 'ok',
+      detail: '知识库混合检索按期返回 Top-5 片段，与 Tool B 并发运行，未落入关键路径瓶颈。'
+    },
+    {
+      step: 'Tool Span B · query_db（429 限流 -> 退避重试成功）',
+      actor: 'tool',
+      duration: '660ms (attempt #2)',
+      status: 'warn',
+      detail: '首次调用命中下游 DB 网关 429 限流，经指数退避重试 1 次成功；由于重试拉长了关键路径，Turn 1 等待时间由 Tool B 主导（max(360ms, 660ms) = 660ms）。'
+    },
+    {
+      step: 'Guardrail Check · 入上下文 PII 与注入扫描',
+      actor: 'guard',
+      duration: '120ms',
+      status: 'ok',
+      detail: '在工具回执拼入消息历史前完成敏感字段脱敏与规则检查，无拦截，耗时可控。'
+    },
+    {
+      step: 'Turn 2 · LLM Span #2（最终综合回复）',
+      actor: 'llm',
+      duration: '590ms',
+      tokens: 'in 8.9k (cached 8.2k) / out 310',
+      status: 'cached',
+      detail: 'Turn 1 完整前缀继续命中 92% KV Cache，仅对新增的 700 个工具返回 Token 做增量 Prefill，验证 Harness 未破坏前缀稳定性。'
+    },
+    {
+      step: 'Async Eval Score Tag（异步在线质检回写）',
+      actor: 'subagent',
+      duration: 'async +120ms',
+      status: 'ok',
+      detail: '不阻塞用户返回；离线旁路评测回写 quality=0.96、tool_ok=true、grounded=1.0 至同一 trace_id，支撑质量-成本双轴大盘。'
+    }
+  ]}
+/>
+
+## 面向行动的工程失败归因分类法（Failure Taxonomy）
+
+许多团队做了 Trace 采集，最后却只产出了一张“本周 Bad Case 率 12%”的报表——研发根本不知道该修检索、修工具、修压缩还是换模型。可观测性的终极目标是**可行动的根因路由（Actionable Attribution）**，每一条异常 Trace 都应被自动或半自动归入六个互斥的工程根因桶：
+
+| 失败归因桶 | 核心 Trace 特征信号 | 责任子系统与修复方向 | 关联典型故障 |
+| --- | --- | --- | --- |
+| **1. Retrieval Miss（检索缺失）** | 工具正常返回但关键证据未出现在检索片段中，导致模型拒答或臆测 | 知识库切块、混合检索重排、Agentic RAG 改写 | — |
+| **2. Tool Schema / Exec Error（工具故障）** | `execute_tool` 报错频发：JSON 参数校验失败、错选同名工具、下游 4xx/5xx/超时 | 重写工具描述、精简工具集（渐进披露）、下游限流重试 | [PM-04](/cases/postmortems/#pm-04) |
+| **3. Policy / Guardrail Block（策略拦截）** | `guardrail.check` 阻断或误杀合法业务请求、HITL 长时间无人审批超时 | 调整 ABAC 阈值、校准误报规则、优化 Tier 1 草稿降级 | — |
+| **4. Loop / Budget Timeout（循环与熔断）** | 相同工具参数连续失败、步数撞顶 `max_steps`、墙钟超时或费用熔断 | 增强错误提示可行动性、去重循环检测器、收紧单步超时 | [PM-01](/cases/postmortems/#pm-01) |
+| **5. Context Compaction Loss（压缩失真）** | 早期 Turn 明确出现的事实/约束在 Compaction 或多 Agent Handoff 后消失 | 改为结构化摘要、关键状态外置 Files-as-Memory、显式 Handoff 契约 | [PM-05](/cases/postmortems/#pm-05) |
+| **6. Model Reasoning Error（模型推理失误）** | 正确证据已完整在上下文中、工具全成功、前缀无丢失，但逻辑推理/遵循仍出错 | 优化提示词与外部验证闭环、升级推理模型或针对性后训练 | — |
+
+<Callout type="pitfall" priority="P0" title="把所有线上故障统称为“模型幻觉”，会让你改错 70% 的地方">
+实战数据反复证明：线上标注为“答错了”的 Agent Bad Case 中，往往超过六到七成根源在于检索没召回、工具报错信息模糊、上下文压缩抹掉关键约束或 Handoff 丢包，真正属于纯模型推理失误的比例远低于直觉。先按这六个桶拆分看板，工程投入才不会南辕北辙。
+</Callout>
+
+<PriorityBlock level="P1" label="P1 工程深化：PII 安全脱敏采集与确定性 Record-Replay 调试">
+
+## PII 安全脱敏采集与确定性 Record-Replay 调试
+
+把完整 Prompt 与工具返回值原样写进遥测后端，会立刻触发两大现实问题：**隐私合规红线**（把客户 PII、医疗记录或源码泄露给第三方 APM 平台）与**存储账单爆炸**（多步长上下文全量落盘，遥测成本甚至反超推理成本）。
+
+### 1. 分层采样与保序伪匿名化（PII-Safe Telemetry）
+
+- **热层元数据 100% 采集**：所有 Span 的耗时、Token 明细、缓存命中率、费用、工具名、错误码与结束原因全部不含敏感正文，100% 保留用于实时告警、P95 监控与成本分账。
+- **冷层正文尾部采样（Tail-Based Sampling）**：在 OTel Collector 边缘层对 Prompt/工具正文的 PII 执行**带盐确定性哈希替换**（例如把同一真实邮箱在整条 Trace 内稳定替换为 `[EMAIL_9c2f]`——既彻底屏蔽隐私，又让排障工程师依然能看出“Turn 1 查出来的邮箱和 Turn 3 发信填的邮箱到底是不是同一个”）。正文存储采用尾部采样策略：100% 留存异常、超预算、高延迟与用户差评 Trace，仅抽样 1%–5% 健康基准流量，并设置严格 TTL 自动清理。
+
+### 2. 确定性录播回放（Deterministic Record-Replay / Tool VCR）
+
+调试分布式 Agent 最痛苦的体验莫过于**无法复现**：上周二晚上某条 Trace 触发了离奇的工具死循环，但今天在本地重跑时，实时数据库状态变了、外部网页更新了、搜索排序漂移了，Bug 怎么也复现不出来。
+
+高阶 Agent 平台的核心调试武器是 **Record-Replay 工具录播（Tool VCR Cassette）**：
+
+1. **生产脱敏录制**：在关键边界（所有工具返回值、检索结果片段、沙箱 stdout、系统墙钟时间）以 `(step_index, tool_name, normalized_args_hash)` 为键录制确定性快照磁带（Cassette）。
+2. **本地与 CI 确定性回放**：排障或修复 Harness / Prompt / 上下文压缩算法时，将执行引擎切换为 Replay 模式——所有外部工具调用直接命中冻结的 Cassette 返回值，**不碰真实生产库、不产生外部副作用、完全屏蔽外部网络抖动**。
+3. **精准隔离变量**：当外部世界被冻结为常量后，工程师可以在几十秒内反复修改 Compaction 阈值或工具错误提示并重跑同一条故障现场，直接验证修复是否生效，并将这条 Cassette 一键沉淀进 [回归黄金评测集](/knowledge/05-eval-posttraining/agent-evaluation/)。
+
+</PriorityBlock>

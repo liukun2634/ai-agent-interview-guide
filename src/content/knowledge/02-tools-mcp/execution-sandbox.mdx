@@ -1,0 +1,251 @@
+---
+title: '代码与浏览器执行沙箱隔离设计'
+shortTitle: '执行沙箱与隔离'
+summary: '剖析原生 Docker 容器为何挡不住不可信 LLM 生成代码，定量对比 Docker+seccomp、gVisor、Firecracker MicroVM 与 Wasm 的隔离与性能权衡，并给出零凭据代注入、出网白名单与浏览器沙箱设计。'
+priority: 'P1'
+order: 6
+estimatedMinutes: 13
+tags:
+  - 执行沙箱
+  - Firecracker
+  - gVisor
+  - WebAssembly
+  - 凭据代理隔离
+domain: '02-tools-mcp'
+mentalHurdle: '不少团队以为“把生成代码丢进 Docker 跑”就叫安全沙箱，却忽略了默认容器共享宿主机内核、直通云元数据服务且常通过环境变量泄露明文 API Key，一旦被间接注入即可横向打穿集群。'
+hasCode: true
+hasMath: false
+relatedKnowledge:
+  - '02-tools-mcp/tool-calling-and-codeact'
+  - '06-safety-security/prompt-injection-trifecta'
+  - '06-safety-security/guardrails-and-hitl'
+  - '07-observability-ops/latency-cost-reliability'
+relatedQuestions:
+  - 'conceptual/q03-mcp-vs-cli-codeact'
+  - 'debugging/q10-prompt-injection-exfiltration'
+  - 'system-design/q12-enterprise-coding-agent'
+relatedCases:
+  - 'coding-agent'
+  - 'computer-use-agent'
+  - 'postmortems'
+postmortems:
+  - 'PM-03'
+---
+
+import Callout from '@components/Callout.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import DecisionFlow from '@components/DecisionFlow.astro';
+
+## 为什么原生 Docker 容器挡不住不可信的 LLM 生成代码
+
+设计 Coding Agent、CodeAct 编排或 Browser Agent 时，第一条安全假设必须是：**大模型生成的每一行代码、安装的每一个第三方包、浏览的每一个外部网页，都等同于攻击者提交的不可信恶意载荷。** 哪怕发起任务的终端用户完全善意，代码仓库里的一个 `README.md`、一条 `npm postinstall` 钩子，或者检索回来的外部文档，都可能通过[间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)劫持模型写出窃密或逃逸脚本。
+
+许多早期产品直接拿原生 `docker run` 当沙箱，结果在安全审计时四面漏风：
+
+1. **共享宿主机 Linux 内核（Shared Kernel Escape Surface）**：Docker 本质只是基于 `namespaces`（视图隔离）和 `cgroups`（资源配额）的进程封装，所有容器共享同一套宿主机内核暴露的 300 多个系统调用（包括历史上频繁爆出提权漏洞的 `io_uring`、eBPF、netfilter、overlayfs）。只要不可信代码利用任意一个内核 CVE 完成提权逃逸，就能接管整台宿主机并读取同节点上所有其他租户的内存与代码。
+2. **云元数据服务（IMDS）SSRF 与内网横向移动**：默认容器网络拥有直连出网能力，LLM 被诱导执行一行 `curl http://169.254.169.254/latest/meta-data/iam/security-credentials/`，就能直接扒走宿主机 EC2/GCE 节点的云 IAM 临时凭据，或顺着 VPC 路由扫描内网 Redis、Kubernetes API Server 与内部数据库。
+3. **危险挂载与跨租户残留**：误挂 `/var/run/docker.sock`（等价于交出宿主机 Root）、复用宿主机共享 `/tmp` 目录，或为了省启动耗时让不同用户的任务复用同一个长寿容器，都会导致敏感代码残留与持久化后门污染下一位租户。
+4. **环境变量直塞明文密钥（The `process.env` Trap）**：这是线上最常见也最惨痛的低级错误——为了方便沙箱内代码调用 GitHub、数据库或 LLM，直接把 `GITHUB_TOKEN`、`OPENAI_API_KEY` 塞进容器环境变量。任何被诱导执行 `env`、`cat /proc/self/environ` 或打印异常栈的脚本，都能瞬间把明文凭据外泄（参见 [PM-03 致命三角数据外泄](/cases/postmortems/#pm-03)）。
+
+<Callout type="must-know" title="容器是打包与资源边界，不是多租户不可信代码的安全边界" priority="P0">
+  面试时给出清晰的分层判据：**标准容器解决的是“依赖一致与资源限流”，无法提供硬内核隔离。** 一旦沙箱需要运行任意不可信 LLM 生成代码或多租户并发执行，必须升级到用户态内核拦截（gVisor）、硬件虚拟化微虚拟机（Firecracker）或能力隔离运行时（Wasm/Isolate），并配合零明文凭据代理。
+</Callout>
+
+## 四类主流执行隔离技术的定量工程权衡
+
+生产架构里没有免费的安全——更强的内核隔离几乎总是伴随着冷启动延迟、系统调用性能税或生态兼容性的权衡：
+
+1. **加固容器（Docker + 非 root + 只读 RootFS + `cap-drop=ALL` + seccomp-bpf）**：启动仅 50–200ms、近乎零性能损耗、完整 Linux 兼容性；但依然共享宿主机内核，**只适合单租户受控内网，或作为外层独立 VM 之内的二次加固**。
+2. **用户态内核（gVisor / `runsc`）**：用内存安全语言编写的用户态内核 Sentry 截获容器绝大部分 syscall 并自行实现，只向宿主机内核透传极窄的受限系统调用集合。冷启动约 100–300ms，单沙箱额外内存底噪约 15–30MB，直接作为 Kubernetes `RuntimeClass` 即可落地无需 KVM 裸金属。主要代价是**高频 syscall / 小文件 I/O 负载**（如大型代码库 `git status`、大量动态链接编译）存在可观的性能折损，极少数冷门内核接口不兼容。
+3. **微虚拟机（Firecracker MicroVM / Cloud Hypervisor / Kata）**：借助硬件虚拟化（KVM）为每个沙箱分配**完全独立的 Guest Linux 内核**，把宿主机攻击面压到极简的 Rust VMM 层。全冷启动约 300ms–1s，而配合内存快照恢复（Snapshot Restore / Warm Pool）可将唤醒延迟压至 **125ms 左右甚至更低**；单 VM 虚拟化底噪低至 5–15MB 内存（不含 Guest 自身内存），原生 Linux 与二进制兼容性几乎 100%。代价是对宿主机有 KVM / 裸金属基础设施门槛，且快照镜像与虚拟网络运维复杂度显著高于普通容器。
+4. **WebAssembly（WASI） / V8 Isolate**：依靠软件故障隔离与**显式能力安全（Capability-Based Security）**——默认零文件权限、零网络权限，只有宿主显式注入的句柄才可访问。冷启动可达 **低于 5ms**，内存开销按百 KB 至数 MB 计，单机可承载数千并发；唯一硬短板是**原生生态兼容性**——跑纯 JS/TS/Rust/轻量表达式极其丝滑，但无法直接跑原生 `bash`、`pytest`（含 C/C++ 扩展）、`gcc` 或完整浏览器。
+
+<TradeoffMatrix
+  caption="四类执行沙箱隔离方案定量工程权衡"
+  columns={['隔离边界（内核面）', '典型冷启动延迟', '单实例内存底噪', 'Linux / 工具链兼容性', '基础设施与运维要求', '典型适用场景']}
+  rows={[
+    {
+      label: 'Docker + seccomp 加固',
+      badge: '共享内核',
+      cells: [
+        '弱（仍共享宿主机内核，靠 seccomp 缩减 syscall）',
+        '50–200ms',
+        '极低（数 MB）',
+        '100% 原生 Linux 兼容',
+        '最低（任意云主机 / K8s 直接运行）',
+        '单租户本地开发机、外层已有独立 VM 兜底',
+      ],
+    },
+    {
+      label: 'gVisor（runsc）',
+      badge: '用户态内核拦截',
+      cells: [
+        '强（Sentry 拦截绝大部分 syscall，大幅缩减宿主机面）',
+        '100–300ms',
+        '中低（约 15–30MB 额外底噪）',
+        '高（常规 Python/Node/Go 可用，高频 I/O 有性能税）',
+        '低（无需裸金属，K8s 原生 RuntimeClass）',
+        '无 KVM 条件的云上 K8s 集群多租户代码执行',
+      ],
+    },
+    {
+      label: 'Firecracker MicroVM',
+      badge: '硬件虚拟化独立内核',
+      cells: [
+        '最强（KVM 硬件隔离 + 独立 Guest 内核，极简 VMM）',
+        '全冷启 300ms–1s；快照恢复约 100–150ms',
+        '低（约 5–15MB VMM + Guest 分配内存）',
+        '极高（完整 Linux 发行版、C 扩展、git、编译链）',
+        '高（需裸金属或嵌套虚拟化 + 快照池编排）',
+        '商业级多租户 Coding Agent、全功能 CodeAct 平台',
+      ],
+    },
+    {
+      label: 'Wasm (WASI) / V8 Isolate',
+      badge: '能力隔离运行时',
+      cells: [
+        '强（无共享 OS 内核暴露，严格按能力句柄授权）',
+        '极快（通常低于 5ms）',
+        '极低（百 KB 至数 MB）',
+        '有限（不支持任意 Linux ELF、C 扩展或完整 bash）',
+        '低中（可高密度嵌入应用进程或边缘节点）',
+        '高并发轻量 CodeAct 脚本、JSON 清洗与确定性插件',
+      ],
+    },
+  ]}
+/>
+
+## 零凭据代注入、出网白名单与资源四重配额
+
+即便上了 Firecracker MicroVM，如果沙箱本身网络裸奔或者环境变量里躺着生产 API Key，攻击者根本不需要做内核逃逸——直接通过合法网络把密钥和工作区源码打包发走就够了。完整沙箱必须把**计算隔离、网络边界、凭据边界与生命周期**打包设计：
+
+### 1. 零明文密钥架构：Proxy-Injected Credentials（外置凭据代注入）
+
+黄金铁律：**沙箱内部（环境变量、磁盘文件、进程内存）永远不得出现任何真实长期凭据。**
+
+正确拓扑是让沙箱处于**无默认外网路由的隔离网络命名空间**中，所有出站流量唯一出口是宿主机侧的 **Egress Credential Proxy**（通过 Unix Domain Socket、vsock 或受控本地代理端口通信）：
+
+1. 沙箱内仅注入一个无权限的短时效替身令牌（如 `GITHUB_TOKEN=sandbox_ephemeral_token_9f2a`），且把代理地址配置为 `HTTPS_PROXY`；
+2. 沙箱发起 `GET https://api.github.com/repos/acme/app/issues` 请求到达宿主机代理；
+3. 代理先校验目标域名与路径是否在当前任务的精确白名单内；再执行 DNS 解析并校验**解析后的实际 IP 绝对不属于私网段或云元数据网段**（封死 DNS Rebinding 绕过）；
+4. 全部放行后，代理在宿主机内存中把请求头里的替身令牌替换为真实短期受限 Token，再转发给上游；如果沙箱里的恶意代码试图请求 `https://evil.example.com`，代理直接 `403` 拒断，且绝不会注入任何真实密钥。
+
+下面这段 TypeScript 代码展示了宿主机 Egress Proxy 的核心防线（DNS 解析后二次 IP 校检 + 域名路径绑定代注入）：
+
+```ts
+import { lookup } from 'node:dns/promises';
+import net from 'node:net';
+
+interface UpstreamBinding {
+  host: string;
+  allowedPathPrefixes: string[];
+  injectHeader: () => Promise<{ name: string; value: string }>;
+}
+
+function isBlockedPrivateOrMetaIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return (
+      a === 10 ||                                // 10.0.0.0/8 内网
+      a === 127 ||                               // 127.0.0.0/8 回环
+      (a === 169 && b === 254) ||                // 169.254.169.254 云 IMDS
+      (a === 172 && b >= 16 && b <= 31) ||       // 172.16.0.0/12 内网
+      (a === 192 && b === 168) ||                // 192.168.0.0/16 内网
+      a === 0
+    );
+  }
+  // 阻断 IPv6 回环、链路本地（fe80::）与唯一本地地址（fc00::/7）
+  const low = ip.toLowerCase();
+  return low === '::1' || low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd');
+}
+
+export async function authorizeAndBuildUpstreamRequest(
+  rawUrl: string,
+  bindings: UpstreamBinding[]
+): Promise<{ resolvedIp: string; url: URL; authHeader: { name: string; value: string } }> {
+  const url = new URL(rawUrl);
+  if (url.protocol !== 'https:') throw new Error('Only HTTPS egress is permitted');
+
+  const binding = bindings.find(
+    (b) => b.host === url.hostname && b.allowedPathPrefixes.some((p) => url.pathname.startsWith(p))
+  );
+  if (!binding) throw new Error(`Egress denied for host/path: ${url.hostname}${url.pathname}`);
+
+  // 关键防线：校验 DNS 解析后的实际目标 IP，防止攻击者域名解析指向 169.254.169.254
+  const resolved = await lookup(url.hostname, { all: true });
+  for (const rec of resolved) {
+    if (isBlockedPrivateOrMetaIp(rec.address)) {
+      throw new Error(`SSRF / DNS rebinding blocked: ${url.hostname} -> ${rec.address}`);
+    }
+  }
+
+  // 仅在宿主机代理内存中为白名单目标注入真实凭据，沙箱进程全程不可见
+  const authHeader = await binding.injectHeader();
+  return { resolvedIp: resolved[0].address, url, authHeader };
+}
+```
+
+<Callout type="pitfall" title="出网白名单只校验域名不校验解析后 IP，会被 DNS Rebinding 轻松绕过" priority="P1">
+  如果代理放行了某个允许外部域名，但只在 DNS 查询前比对字符串，攻击者可以把自己的域名 A 记录配置为 `169.254.169.254` 或内网 K8s ClusterIP（甚至第一次返回公网 IP、TTL=0、第二次返回内网 IP）。生产代理必须**先自行解析 DNS、校验目标 IP 不在任何私网/回环/链路本地 CIDR 内，然后直接连接那个校验过的 IP 地址**，禁止底层 HTTP 客户端二次解析。
+</Callout>
+
+### 2. 短暂文件系统与资源四重硬配额
+
+沙箱不仅要防数据窃取，还要防不可信代码通过死循环、Fork 炸弹或磁盘写满把宿主机打瘫：
+
+- **短暂化只读文件系统（Ephemeral RootFS）**：根文件系统以只读挂载，只开放受容量上限约束的临时可写层（如 512MB–2GB `overlayfs`/`tmpfs`）；任务或会话结束后**立即销毁或回滚到干净基础快照**，杜绝跨租户持久化污染。
+- **进程数硬上限（`pids.max`）**：例如限制单沙箱最多 64–128 个进程/线程，让一行 Fork Bomb 在几毫秒内撞墙失败，丝毫不影响宿主机调度器。
+- **CPU / 内存无 Swap 硬上限**：严格设定 `cpu.max` 与 `memory.max` 并**关闭 Swap**，宁可让异常脚本干脆触发 cgroup OOM Kill，也绝不让它通过疯狂换页拖垮整台物理机 IO。
+- **进程组级墙钟超时（Wall-Clock Timeout）**：超时熔断时必须向整个 cgroup 或进程组发送 `SIGKILL`，防止父进程被杀后后台脱壳子进程继续悄悄占满算力。
+
+## 浏览器执行沙箱（Computer-Use / Browser Agent）的特有防线
+
+相比纯代码沙箱，驱动无头浏览器执行操作的 Computer-Use / Browser Agent（详见[浏览器与桌面操控案例](/cases/computer-use-agent/)）面对着额外的攻击面：
+
+- **Chromium 自身庞大的 C++ 渲染与 JS 攻击面**：必须把浏览器本身放进独立 MicroVM 或 gVisor 容器里运行，不要在业务后端宿主机上直接拉起 Playwright / Puppeteer。
+- **会话凭据污染与接管风险**：严禁复用真实员工的日常浏览器 Profile 或长期 SSO Cookie。应当为每个任务动态创建全新临时 Profile，仅注入当前任务所需的短时效受限会话，且严格限制可导航域名白名单。
+- **下载目录与不可信视觉输入**：所有网页下载的文件落盘在禁用执行权限（`noexec`）的隔离目录中；任何网页 DOM 文本、弹窗内容、截图 OCR 结果都被视为高风险不可信输入，进入高危表单提交、转账、权限修改等最终点击动作前必须走外置[护栏与 HITL 审批](/knowledge/06-safety-security/guardrails-and-hitl/)。
+
+<PriorityBlock level="P2" label="Warm Pool 预热池与快照恢复：如何在强隔离下把冷启动压进 150ms">
+  很多团队不敢上 Firecracker MicroVM，担心每次跑代码都要等 1 秒开机启动拖慢交互体验。大规模 Agent 平台的标准解法是**热快照池（Snapshot Warm Pool）**：
+  1. 预先把装好常见工具链（Python、Node、Git）的干净 MicroVM 启动到空闲待命态，导出内存页文件与设备状态作为不可变基线快照；
+  2. 调度器在集群里维护按需扩缩的预热池，请求抵达时通过 **Copy-on-Write（CoW）只读映射**恢复快照，并刷新独立随机种子（防止虚拟机克隆后 PRNG 熵碰撞导致 TLS 随机数重复）；
+  3. 再以增量只读/写时复制方式挂载当前租户的工作区代码，用完即焚。实测可把强硬件隔离沙箱的分配延迟稳定压在 100–150ms 区间，兼顾安全性与交互流畅度。
+</PriorityBlock>
+
+## 执行沙箱选型决策树
+
+<DecisionFlow
+  title="代码与浏览器执行沙箱架构选型决策树"
+  nodes={[
+    {
+      condition: '多租户商业级 Coding Agent / 全功能 CodeAct，需完整 Linux、git、编译链与任意第三方依赖',
+      recommendation: 'Firecracker MicroVM（配合快照 Warm Pool）+ 外置 Egress 凭据代理',
+      badge: '多租户金标准',
+      rationale: '提供硬件级独立 Guest 内核，既完全兼容原生 Linux 生态，又能通过快照恢复将启动延迟压至百毫秒级。',
+      pitfall: '从快照克隆多台 VM 时务必重播内核随机数熵并重置网络 MAC/IP，避免加密与网络冲突。',
+    },
+    {
+      condition: '高并发轻量 CodeAct 数据清洗、规则脚本或 DSL，无需运行原生 Linux 二进制与 C 扩展',
+      recommendation: 'WebAssembly（WASI）或 V8 Isolate 能力沙箱',
+      badge: '极致密度与低延迟',
+      rationale: '冷启动低于 5ms、内存开销低两个数量级，且默认零文件零网络的能力模型天然缩小攻击面。',
+      pitfall: '不要低估生态边界——一旦用户需求演进到需要 pandas/numpy/bash/git，Wasm 会立刻撞上天花板。',
+    },
+    {
+      condition: '部署在无 KVM/裸金属条件的托管 Kubernetes 上，需要安全隔离不可信 Python/Node 脚本',
+      recommendation: 'gVisor（runsc）RuntimeClass + K8s NetworkPolicy + Egress 凭据代理',
+      badge: '云原生平衡解',
+      rationale: '零硬件改造即可在标准 K8s 集群拦截绝大多数宿主机 syscall，安全性远高于原生 Docker。',
+      pitfall: '对大仓库高频小文件 I/O 场景需提前做基准压测，避免构建或 git 操作出现意外尾延迟。',
+    },
+    {
+      condition: 'Browser / Computer-Use Agent 需要访问外部网页并操作带登录态的 SaaS 后台',
+      recommendation: 'MicroVM / gVisor 内运行一次性无头浏览器 + 任务级独立 Profile + URL 白名单 + 写操作 HITL',
+      badge: '双层纵深隔离',
+      rationale: '同时兜底浏览器渲染进程漏洞、网页间接提示注入与高权限登录态横向滥用。',
+      pitfall: '绝对不要在沙箱里直接复用员工个人长期 Chrome Profile 或在未审核的情况下放行支付/发信点击。',
+    },
+  ]}
+/>

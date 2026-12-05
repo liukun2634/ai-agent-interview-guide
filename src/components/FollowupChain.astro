@@ -1,0 +1,32 @@
+---
+interface Props {
+  title?: string;
+}
+
+const { title = '面试官连环追问链' } = Astro.props;
+---
+
+<section class="followup-chain my-6 rounded-xl border p-4 sm:p-5" aria-label={title}>
+  <div class="mb-4 flex items-center justify-between gap-2 pb-2.5 border-b" style="border-color: var(--border-subtle)">
+    <div class="flex items-center gap-2">
+      <span class="text-xs font-mono font-bold px-2 py-0.5 rounded" style="background-color: var(--accent-soft); color: var(--accent)">
+        FOLLOW-UP
+      </span>
+      <h3 class="!m-0 text-base font-bold" style="color: var(--text-primary)">
+        {title}
+      </h3>
+    </div>
+    <span class="text-xs" style="color: var(--text-muted)">点击展开参考应对</span>
+  </div>
+
+  <div class="space-y-3">
+    <slot />
+  </div>
+</section>
+
+<style>
+  .followup-chain {
+    background-color: var(--bg-elevated);
+    border-color: var(--border-subtle);
+  }
+</style>

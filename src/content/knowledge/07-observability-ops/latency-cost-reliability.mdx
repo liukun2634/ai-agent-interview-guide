@@ -1,0 +1,151 @@
+---
+title: "延迟预算、成本建模、熔断降级与模型路由"
+shortTitle: "延迟成本与高可用熔断"
+summary: "用端到端多轮延迟与成本公式拆解 TTFT、TPOT、并行工具与 Prefix Cache 杠杆，建立步数/预算/墙钟三重硬熔断机制，并规避跨厂商 Fallback 引发的缓存击穿与协议失配陷阱。"
+priority: P0
+order: 17
+estimatedMinutes: 16
+tags: ["延迟建模", "成本工程", "Prompt缓存", "模型路由", "熔断降级"]
+domain: "07-observability-ops"
+mentalHurdle: "只按单次调用的 Token 单价估算成本，忽略多轮前缀二次方增长与缓存命中率，并在故障降级时随意跨厂商切换模型导致 KV Cache 清零与思维链签名失效。"
+hasCode: false
+hasMath: true
+relatedKnowledge: ["03-context-memory/context-engineering", "07-observability-ops/observability-and-tracing", "01-runtime/agent-loop", "01-runtime/durable-execution"]
+relatedQuestions: ["conceptual/q02-context-kv-cache", "debugging/q09-tool-loop-and-cost-spike"]
+relatedCases: ["coding-agent", "deep-research-agent", "postmortems"]
+postmortems: ["PM-01", "PM-02"]
+---
+
+import Callout from '@components/Callout.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+从单轮聊天机器人跨越到多步 AI Agent，最容易被低估的不是模型智商，而是**多轮循环带来的非线性延迟累加与二次方 Token 成本爆炸**。单轮问答里 2 秒的延迟、0.003 美元的费用看起来微不足道；放进一个 8 轮循环、每轮追加 3,000 Token 工具日志的 Agent 里，如果不做前缀缓存与并行扇出，端到端响应能瞬间飙到 35 秒以上，单次会话成本放大 20 倍以上。
+
+要让 Agent 在真实高并发场景里既“用得起”又“扛得住”，必须用精确的数学模型看清延迟与成本的主导项，用**三重硬熔断**锁死失控边界，并避开高可用降级中最隐蔽的**跨厂商 Fallback 陷阱**。
+
+## 端到端多轮延迟建模与感知延迟优化
+
+对于一次执行 $N$ 轮 Agent 循环的请求，端到端完成延迟 $T_{\text{total}}$ 可以精确分解为：
+
+$$
+T_{\text{total}} = \sum_{i=1}^{N} \left( \text{TTFT}_i + L_{\text{out},i} \cdot \text{TPOT}_i + \max_{j \in \mathcal{J}_i} T_{\text{tool},i,j} \right) + T_{\text{overhead}}
+$$
+
+公式里每一项都直接对应一把明确的工程优化扳手：
+
+- **循环轮数 $N$（头号乘数）**：每多 1 轮循环，就要完整重付一次网络往返、Prefill、Decode 和工具等待。通过**合并粗粒度业务工具、启用并行 Tool Calls 或 CodeAct 批处理**把 6 轮压成 3 轮，通常比换更快的推理硬件收益更大。
+- **首字延迟 $\text{TTFT}_i$（Time to First Token）**：受排队时间与**未缓存 Prefill 长度**主导。高命中率的 Prefix KV Cache 能跳过绝大部分重复前缀的矩阵计算，将多轮长上下文的 TTFT 压缩数倍。
+- **解码耗时 $L_{\text{out},i} \cdot \text{TPOT}_i$**：注意 $L_{\text{out},i}$ 不仅包含可见输出，还包含**隐式推理 Token（Reasoning / Thinking Tokens）**！如果推理模型在一道简单工具路由题上先思考 2,000 个隐藏 Token，按 $\text{TPOT} = 15\text{ ms}$ 计算，用户白屏干等整整 $30\text{ s}$ 才看到第一个字——因此必须按任务复杂度分级控制 `reasoning_effort` 或思考预算上限。
+- **并行工具关键路径 $\max_{j \in \mathcal{J}_i} T_{\text{tool},i,j}$**：当单轮需要查知识库（350ms）、查订单表（250ms）与查物流接口（500ms）时，串行耗时是 $\sum T = 1100\text{ ms}$，而并行扇出把等待压缩到最慢工具的 $\max T = 500\text{ ms}$。
+- **系统胶水开销 $T_{\text{overhead}}$**：包含同步护栏检查、序列化、Checkpoint 持久化与网关转发，应严格控制在单轮几十毫秒量级。
+
+**端到端延迟 vs 用户感知延迟（Perceived Latency）**：对超过 3 秒的多步任务，不能等 $T_{\text{total}}$ 全部结束再吐出结果。通过 SSE 流式推送中间进度事件（“正在检索订单记录…”“正在核对退款政策…”）、工具执行状态卡片与最终文本逐字流式输出，即使总耗时同为 6 秒，用户主观等待焦虑也会大幅下降。
+
+## 多轮 Token 成本建模与三大经济学杠杆
+
+多轮 Agent 的真实会话费用 $C_{\text{session}}$ 必须把**命中缓存的输入 Token**、**未命中缓存的输入 Token** 以及**输出/推理 Token**分开核算：
+
+$$
+C_{\text{session}} = \sum_{i=1}^{N} \left( L_{\text{cached},i} \cdot p_{\text{cache}} + L_{\text{uncached},i} \cdot p_{\text{in}} + L_{\text{out},i} \cdot p_{\text{out}} \right)
+$$
+
+其中 $p_{\text{cache}}$ 通常是标准输入单价 $p_{\text{in}}$ 的 $0.1 \sim 0.25$ 倍，而输出单价 $p_{\text{out}}$ 往往是 $p_{\text{in}}$ 的 $3 \sim 5$ 倍。
+
+如果静态前缀长度为 $S_0$（System Prompt + 工具 Schema），每轮工具返回与回复新增 $\Delta$ 个 Token，整场 $N$ 轮会话累计发送的总输入 Token 数为：
+
+$$
+L_{\text{in,total}} = \sum_{i=1}^{N} \bigl(S_0 + (i - 1)\Delta\bigr) = N S_0 + \frac{N(N - 1)}{2}\Delta
+$$
+
+看清这个二次项 $\frac{N(N-1)}{2}\Delta$，就能瞬间理解生产账单为什么会突然暴涨（详见 [PM-02：KV Cache 前缀静默失效与账单暴涨](/cases/postmortems/#pm-02)）：假设 $S_0 = 8,000$、$\Delta = 2,000$、跑 $N = 10$ 轮，总输入量高达 $170,000\text{ tokens}$！在前缀缓存稳定时，第 2–10 轮绝大部分内容都按极低的 $p_{\text{cache}}$ 计费；一旦某个工程师随手在 System Prompt 顶部塞了实时时间戳 `current_time`，或每轮动态删改了工具列表顺序，缓存命中率瞬间跌到 $0\%$，输入费用立刻膨胀 $4\times \sim 10\times$，同时 TTFT 全线恶化。
+
+### 三大高 ROI 成本杠杆
+
+1. **前缀缓存卫生（Prefix Cache Hygiene）**：保持 `[System Prompt -> 固定排序的工具定义 -> 静态 Few-Shot]` 在会话周期内逐字节不可变，把当前时间、动态检索记忆与状态变更追加到消息流尾部；详见 [上下文工程与 KV Cache 优化](/knowledge/03-context-memory/context-engineering/)，目标是将多轮循环的缓存命中率稳定在 $80\%$ 以上。
+2. **分层模型路由（Tiered Model Routing）**：把昂贵的旗舰推理模型留给真正需要复杂规划、多源综合与代码生成的环节，把意图分类、结构化抽取、日志摘要、工具结果压缩等子任务路由给速度快、单价低一个数量级的轻量模型。**关键约束**：路由应发生在**会话入口或独立上下文的子任务/子 Agent 边界**，绝不要在同一个长对话前缀里来回交替调用模型 A 和模型 B，否则每换一次模型就亲手砸碎一次对方的 KV Cache！
+3. **动态工具裁剪与观察截断（Tool Pruning & Observation Trimming）**：工具数量超过 20–30 个时，采用渐进披露或元工具发现机制，避免把上万 Token 的冷门 Schema 塞进每一轮 $S_0$；对返回大块 HTML、完整数据库行或 50KB 堆栈日志的工具输出，在工具网关层做头尾截断 + 工作区文件落盘句柄化，牢牢压住每轮增量 $\Delta$。
+
+<Callout type="must-know" priority="P0" title="省钱最大杠杆不是压缩几百字 System Prompt，而是保住前缀缓存与控制 Δ 膨胀">
+在 10 轮循环中，把 System Prompt 费劲删掉 500 个字省下的钱微乎其微；保住 85% 以上的 Prefix Cache 命中率、截断一次 20KB 的冗余工具输出、或通过并行工具把 8 轮降到 4 轮，往往能直接砍掉 60%–80% 的真实月度账单。
+</Callout>
+
+## 三重硬熔断机制（Triple Hard Circuit Breakers）
+
+永远不要指望大模型自己“懂得适可而止”——模型没有成本概念，也没有墙钟时间感，遇到模糊错误提示极易陷入死循环（参见 [PM-01：死循环与重试风暴导致预算击穿](/cases/postmortems/#pm-01)）。任何生产 Agent Harness 都必须在推理循环外围硬编码**三把彼此独立的确定性熔断闸刀**：
+
+1. **最大步数硬上限 + 重复循环检测（Max Steps & Loop Guard）**：按业务形态设定硬上限（例如实时客服 `max_steps = 8`，异步编程 Agent `max_steps = 30`）；同时维护 `(tool_name, normalized_args_hash)` 滑动窗口，同一参数连续报错 2–3 次或输出高度重复动作时提前触发语义死循环熔断，不等步数耗尽。
+2. **Token 与费用双水位预算（Soft + Hard Budget Cap）**：每次发起 LLM 请求前，由 Harness 实时累计当前会话已消耗的 Token 与折算费用（USD）。到达 **85% 软预算水位**时，停止派发新工具调用，注入系统收尾指令，**把最后 15% 预算留给模型生成一份基于已有证据的降级总结**；到达 **100% 硬预算水位**时强制终止，绝不超支。
+3. **全链路墙钟 SLA 截止时间（Wall-Clock Deadline Propagation）**：请求进入网关时即计算绝对截止时间戳 `deadline_ts = now() + sla_ms` 并透传给所有 LLM 调用与下游工具；单次工具超时必须取 `min(tool_timeout, remaining_ms - reserve_ms)`，确保绝不因一个挂死的外部 MCP 服务把整条会话拖成空白的 `504 Gateway Timeout`。
+
+<Callout type="pitfall" priority="P0" title="没有“软预算保留最后一轮总结”的硬熔断，会把高成本执行变成零交付">
+如果把 100% 预算或步数全部耗尽后直接抛出 `MaxStepsExceededError`，用户等了 20 秒、公司烧了 0.30 美元，最后只换来一句冰冷的系统错误。预留最后 1 轮“无工具强制汇总（Final Synthesis Turn）”，把已查明的事实、已完成步骤和未决阻塞清晰呈现给用户或人工客服，体验与 ROI 会截然不同。
+</Callout>
+
+## 高可用降级策略与跨厂商 Fallback 陷阱
+
+上游大模型接口出现 429 限流、区域性 TTFT 飙升或 5xx 宕机在生产中是常态。很多架构图习惯顺手画一条“主模型失败 -> 自动 Fallback 到另一家厂商模型”的箭头，但在多步 Agent 场景下，**盲目做会话中途（Mid-Session）跨厂商 Fallback 往往比短暂等待重试更致命**。
+
+<TradeoffMatrix
+  caption="Agent 上游故障降级与高可用路由策略权衡矩阵"
+  columns={['切换粒度', 'KV Cache 与上下文影响', '协议与行为一致性', '适用场景与推荐度']}
+  rows={[
+    {
+      label: '同厂商多区域 / 多部署池故障转移',
+      badge: 'Mid-Session 首选',
+      cells: [
+        '单次 LLM 请求级（主部署 429/5xx 切备用 Region 或 PTU 切按量池）',
+        '跨区域可能损失一次前缀缓存，但同引擎重建稳定、无格式转换损耗',
+        '模型权重、Tool Schema、Thinking 签名与行为分布 100% 一致',
+        '生产高可用第一道主防线，配合指数退避与熔断器使用'
+      ]
+    },
+    {
+      label: '同家族型号降级（Frontier -> Fast）',
+      badge: '限流削峰备选',
+      cells: [
+        '会话入口路由级（或低复杂度收尾步骤）',
+        '不同模型 KV Cache 不共享，仅建议在新会话或简单总结阶段切换',
+        'API 协议与工具调用格式高度兼容，但复杂推理 pass^k 显著下降',
+        '大促流量洪峰、免费用户配额耗尽或低风险只读问答降级'
+      ]
+    },
+    {
+      label: '跨厂商会话中途 Fallback（A -> B）',
+      badge: '高危慎用',
+      cells: [
+        '多步循环中途强切另一家厂商模型',
+        'KV Cache 瞬间 100% 归零，长前缀全量重算极易击穿剩余 SLA',
+        'Thinking 加密签名报错、JSON Schema 严格度漂移、安全与提示词偏移',
+        '除非经过规范化中间层剥离与双厂商回归验证，否则避免在循环中途强切'
+      ]
+    },
+    {
+      label: '确定性流程 / 只读检索 / 转人工兜底',
+      badge: '终极保底',
+      cells: [
+        '全局上游不可用或超出三重熔断上限时触发',
+        '不依赖大模型推理，彻底摆脱上游可用性瓶颈',
+        '100% 确定性可控，附带已有 Trace 摘要无缝转交人工或异步排队重试',
+        '金融/交易/核心客服的 SLA 终极底线保障'
+      ]
+    }
+  ]}
+/>
+
+<PriorityBlock level="P1" label="P1 生产深水区：跨厂商 Mid-Session Fallback 的四大隐形陷阱">
+
+### 为什么会话中途直接跨厂商 Fallback 频频翻车？
+
+如果在一次 6 轮循环的第 4 轮遇到厂商 A 报 503，直接把原始 `messages[]` 和 `tools[]` 转发给厂商 B，会同时踩爆四个暗雷：
+
+1. **KV Cache 清零引发二级雪崩**：第 4 轮消息历史可能已经累计 40,000 Token；切到厂商 B 后瞬间从 90% 缓存命中跌为 0% 全量冷 Prefill，不仅费用陡增，厂商 B 的首字延迟很可能直接撞穿剩余墙钟 SLA，引发更剧烈的超时重试风暴。
+2. **Reasoning / Thinking 签名协议断裂**：现代推理模型（如 Anthropic Extended Thinking 的加密签名 `thinking` 块、OpenAI Responses API 的 `reasoning` 项）要求多轮回传原厂商校验签名以维持推理连贯性。把带厂商 A 签名的消息直接喂给厂商 B 会立刻触发 `400 Bad Request`；粗暴删除又会让模型丢失前几轮的关键推导前提。
+3. **Tool Schema 与严格 JSON 子集不兼容**：各厂商对 JSON Schema（如 `anyOf`、`oneOf`、可选字段、`additionalProperties: false`、并行 `tool_call_id` 长度与字符集限制）的实现存在大量细微差异，原本在厂商 A 稳定运行半年的工具集切到厂商 B 后极易大面积报 Schema 校验错误。
+4. **未经验证的 Prompt 与安全漂移**：在厂商 A 上校准到 `pass^5 = 95%` 的系统提示词、拒答口径与护栏边界，换到厂商 B 后往往出现过度调用工具或漏循政策条款的静默退化。
+
+</PriorityBlock>
+
+<Callout type="deep-dive" priority="P1" title="正确的跨厂商容灾：建在“会话边界 + 规范化消息中间层 + 双栈回归集”上">
+真正可靠的跨厂商高可用设计遵循三条规则：① **循环中途优先同厂商多 Region/多部署容灾**；② **跨厂商切换默认在“新会话边界”执行**，由健康探针按 1–5 分钟窗口切流；③ 若业务确实要求极端故障下会话中途跨厂商接管，必须通过**厂商无关的 Canonical Transcript Adapter** 剥离专属推理签名、映射标准化 Tool Schema，并在 CI 中为备用厂商长期维护独立的 [黄金回归集](/knowledge/05-eval-posttraining/agent-evaluation/)。
+</Callout>

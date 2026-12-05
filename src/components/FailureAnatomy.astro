@@ -1,0 +1,128 @@
+---
+import { withBase } from '@lib/paths';
+import PriorityBadge from './PriorityBadge.astro';
+
+export interface FailureRelatedLink {
+  label: string;
+  href: string;
+}
+
+interface Props {
+  id: string;
+  code: string;
+  title: string;
+  severity: 'P0' | 'P1';
+  category: string;
+  symptom: string;
+  rootCause: string;
+  blastRadius: string;
+  mitigation: string;
+  detectionMetric: string;
+  relatedLinks: FailureRelatedLink[];
+}
+
+const {
+  id,
+  code,
+  title,
+  severity,
+  category,
+  symptom,
+  rootCause,
+  blastRadius,
+  mitigation,
+  detectionMetric,
+  relatedLinks = [],
+} = Astro.props;
+---
+
+<article
+  id={id}
+  class="failure-anatomy my-7 surface-card overflow-hidden scroll-mt-[84px]"
+>
+  <header class="border-b px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-2.5" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+    <div class="flex flex-wrap items-center gap-2.5">
+      <span class="font-mono text-xs font-bold px-2 py-0.5 rounded border" style="background-color: var(--fail-bg); color: var(--fail-fg); border-color: var(--fail-border)">
+        {code}
+      </span>
+      <h3 class="!m-0 text-base sm:text-lg font-bold" style="color: var(--text-primary)">
+        {title}
+      </h3>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <span class="text-xs px-2 py-0.5 rounded border" style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-muted)">
+        {category}
+      </span>
+      <PriorityBadge level={severity} compact />
+    </div>
+  </header>
+
+  <div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x" style="border-color: var(--border-subtle)">
+    <div class="p-4 sm:p-5 space-y-3.5">
+      <div>
+        <div class="fa-label">线上症状 · Symptom</div>
+        <p class="!m-0 text-sm leading-relaxed" style="color: var(--text-secondary)">{symptom}</p>
+      </div>
+      <div>
+        <div class="fa-label">根因拆解 · Root Cause</div>
+        <p class="!m-0 text-sm leading-relaxed" style="color: var(--text-secondary)">{rootCause}</p>
+      </div>
+      <div>
+        <div class="fa-label fa-label--warn">爆炸半径 · Blast Radius</div>
+        <p class="!m-0 text-sm leading-relaxed" style="color: var(--text-secondary)">{blastRadius}</p>
+      </div>
+    </div>
+
+    <div class="p-4 sm:p-5 space-y-3.5" style="background-color: var(--bg-elevated)">
+      <div>
+        <div class="fa-label fa-label--pass">工程缓解与止血 · Mitigation</div>
+        <p class="!m-0 text-sm leading-relaxed" style="color: var(--text-secondary)">{mitigation}</p>
+      </div>
+      <div>
+        <div class="fa-label fa-label--metric">关键观测告警指标 · Detection Metric</div>
+        <p class="!m-0 font-mono text-xs sm:text-[13px] rounded-lg border px-3 py-2 leading-relaxed" style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary)">
+          {detectionMetric}
+        </p>
+      </div>
+    </div>
+  </div>
+
+  {relatedLinks.length > 0 && (
+    <footer class="border-t px-4 py-2.5 sm:px-5 flex flex-wrap items-center gap-2" style="border-color: var(--border-subtle); background-color: var(--bg-page)">
+      <span class="text-xs font-semibold" style="color: var(--text-muted)">延伸精读：</span>
+      {relatedLinks.map((link) => (
+        <a
+          href={withBase(link.href)}
+          class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium !no-underline"
+          style="border-color: var(--border-strong); background-color: var(--bg-surface); color: var(--accent)"
+        >
+          {link.label} →
+        </a>
+      ))}
+    </footer>
+  )}
+</article>
+
+<style>
+  .fa-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: var(--text-muted);
+    margin-bottom: 0.3rem;
+    text-transform: uppercase;
+  }
+
+  .fa-label--warn {
+    color: var(--fail-fg);
+  }
+
+  .fa-label--pass {
+    color: var(--pass-fg);
+  }
+
+  .fa-label--metric {
+    color: var(--accent);
+  }
+</style>

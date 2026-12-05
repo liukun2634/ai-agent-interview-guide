@@ -1,0 +1,142 @@
+---
+import type { SidebarGroup } from '@lib/navigation';
+import PriorityBadge from './PriorityBadge.astro';
+
+interface Props {
+  groups: SidebarGroup[];
+  currentHref: string;
+}
+
+const { groups, currentHref } = Astro.props;
+
+const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHref}/`;
+---
+
+<nav class="sidebar-nav" aria-label="文档导航">
+  {groups.map((group) => {
+    if (group.items.length === 0) return null;
+    const hasActive = group.items.some((i) => i.href === normalizedCurrent);
+    const defaultOpen = hasActive || group.collection === 'guides' || group.collection === 'knowledge';
+    return (
+      <details class="sidebar-group" open={defaultOpen}>
+        <summary class="sidebar-group-summary">
+          <span class="truncate">{group.label}</span>
+          <span class="sidebar-chevron" aria-hidden="true">▾</span>
+        </summary>
+        <ul class="sidebar-list">
+          {group.items.map((item) => {
+            const active = item.href === normalizedCurrent;
+            return (
+              <li
+                class="sidebar-nav-item"
+                data-priority={item.priority}
+                data-active={active ? 'true' : 'false'}
+              >
+                <a
+                  href={item.href}
+                  class:list={['sidebar-link', active && 'is-active']}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  <span class="progress-dot" data-progress-dot={item.itemId}></span>
+                  <span class="sidebar-link-label">{item.shortTitle}</span>
+                  <PriorityBadge level={item.priority} compact />
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </details>
+    );
+  })}
+</nav>
+
+<style>
+  .sidebar-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .sidebar-group {
+    border-bottom: 1px solid var(--border-subtle);
+    padding-bottom: 0.45rem;
+  }
+
+  .sidebar-group:last-child {
+    border-bottom: 0;
+  }
+
+  .sidebar-group-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.4rem 0.5rem;
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
+    cursor: pointer;
+    list-style: none;
+    border-radius: 6px;
+    user-select: none;
+  }
+
+  .sidebar-group-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .sidebar-group-summary:hover {
+    color: var(--text-primary);
+    background-color: var(--bg-subtle);
+  }
+
+  .sidebar-chevron {
+    font-size: 0.72rem;
+    transition: transform 0.15s ease;
+  }
+
+  .sidebar-group:not([open]) .sidebar-chevron {
+    transform: rotate(-90deg);
+  }
+
+  .sidebar-list {
+    list-style: none;
+    margin: 0.15rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sidebar-link {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.36rem 0.5rem;
+    border-radius: 7px;
+    font-size: 0.82rem;
+    line-height: 1.35;
+    color: var(--text-secondary);
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+
+  .sidebar-link:hover {
+    background-color: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+
+  .sidebar-link.is-active {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .sidebar-link-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>

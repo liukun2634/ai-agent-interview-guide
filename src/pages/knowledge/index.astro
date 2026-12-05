@@ -1,0 +1,108 @@
+---
+import BaseLayout from '@layouts/BaseLayout.astro';
+import PriorityBadge from '@components/PriorityBadge.astro';
+import { DOMAINS, getAllContent } from '@lib/navigation';
+import { entryHref } from '@lib/paths';
+
+const bundle = await getAllContent();
+---
+
+<BaseLayout
+  title="8 大核心知识域"
+  description="系统覆盖 AI Agent 运行时循环、工具与 MCP、上下文与记忆、多 Agent 编排、评测后训练、安全护栏、可观测性与系统设计。"
+>
+  <div class="mx-auto max-w-[1160px] px-4 sm:px-6 py-8 sm:py-10">
+    <header class="mb-8">
+      <div class="text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
+        Knowledge Architecture · 8 Domains
+      </div>
+      <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight m-0 mb-2" style="color: var(--text-primary)">
+        AI Agent 工程知识体系
+      </h1>
+      <p class="text-sm leading-relaxed m-0 max-w-2xl" style="color: var(--text-secondary)">
+        从底层执行闭环到生产级治理，每一篇都围绕一个关键理解难点、可验证的架构取舍与反例边界展开。
+      </p>
+
+      <!-- Quick domain jump chips -->
+      <div class="mt-4 flex flex-wrap gap-2">
+        {DOMAINS.map((d) => (
+          <a
+            href={`#domain-${d.id}`}
+            class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium"
+            style="border-color: var(--border-subtle); background-color: var(--bg-surface); color: var(--text-secondary)"
+          >
+            <span class="font-mono font-bold" style="color: var(--accent)">{d.num}</span>
+            <span>{d.shortLabel}</span>
+          </a>
+        ))}
+      </div>
+    </header>
+
+    <div class="space-y-8">
+      {DOMAINS.map((domain) => {
+        const items = bundle.knowledge
+          .filter((k) => k.data.domain === domain.id)
+          .sort((a, b) => a.data.order - b.data.order);
+        return (
+          <section
+            id={`domain-${domain.id}`}
+            class="scroll-mt-[84px] surface-card p-5 sm:p-6"
+          >
+            <div class="flex flex-wrap items-start justify-between gap-3 pb-4 mb-4 border-b" style="border-color: var(--border-subtle)">
+              <div>
+                <div class="flex items-center gap-2 mb-1">
+                  <span class="font-mono text-xs font-bold px-2 py-0.5 rounded" style="background-color: var(--accent-soft); color: var(--accent)">
+                    DOMAIN {domain.num}
+                  </span>
+                  <PriorityBadge level={domain.priority} compact />
+                </div>
+                <h2 class="text-lg sm:text-xl font-bold m-0" style="color: var(--text-primary)">
+                  {domain.label}
+                </h2>
+                <p class="text-xs sm:text-sm m-0 mt-1" style="color: var(--text-muted)">
+                  {domain.tagline}
+                </p>
+              </div>
+              <span class="font-mono text-xs" style="color: var(--text-muted)">
+                {items.length} 篇专题
+              </span>
+            </div>
+
+            {items.length > 0 ? (
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3" data-p0-dim-non-p0>
+                {items.map((entry) => (
+                  <a
+                    href={entryHref('knowledge', entry.id)}
+                    class="rounded-xl border p-4 block transition-colors hover:border-[var(--accent-border)]"
+                    style="border-color: var(--border-subtle); background-color: var(--bg-page)"
+                    data-priority={entry.data.priority}
+                  >
+                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                      <div class="flex items-center gap-2">
+                        <span class="progress-dot" data-progress-dot={`knowledge/${entry.id}`}></span>
+                        <PriorityBadge level={entry.data.priority} compact />
+                      </div>
+                      <span class="font-mono text-[11px]" style="color: var(--text-muted)">
+                        {entry.data.estimatedMinutes} min
+                      </span>
+                    </div>
+                    <h3 class="text-sm sm:text-[15px] font-bold m-0 mb-1" style="color: var(--text-primary)">
+                      {entry.data.title}
+                    </h3>
+                    <p class="text-xs leading-relaxed m-0 line-clamp-2" style="color: var(--text-secondary)">
+                      {entry.data.summary}
+                    </p>
+                  </a>
+                ))}
+              </div>
+            ) : (
+              <p class="text-xs m-0" style="color: var(--text-muted)">
+                该知识域专题内容正在装配中。
+              </p>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  </div>
+</BaseLayout>

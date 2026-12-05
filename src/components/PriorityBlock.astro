@@ -1,0 +1,79 @@
+---
+import PriorityBadge from './PriorityBadge.astro';
+
+interface Props {
+  level: 'P1' | 'P2';
+  label?: string;
+}
+
+const {
+  level,
+  label = level === 'P1' ? 'P1 进阶深化内容' : 'P2 架构师扩展内容',
+} = Astro.props;
+---
+
+<section
+  class="priority-block my-6"
+  data-priority-block
+  data-priority={level}
+  data-expanded="false"
+>
+  <div class="priority-block-collapsed-bar items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-sm">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <PriorityBadge level={level} compact />
+      <span class="truncate font-medium" style="color: var(--text-secondary)">
+        {label}（仅看 P0 模式下已折叠）
+      </span>
+    </div>
+    <button
+      type="button"
+      class="pb-expand-btn shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium"
+      data-priority-block-toggle
+      aria-expanded="false"
+    >
+      展开此节
+    </button>
+  </div>
+
+  <div class="priority-block-body rounded-xl border p-4 sm:p-5">
+    <div class="mb-3 flex items-center justify-between gap-2 pb-2.5 border-b" style="border-color: var(--border-subtle)">
+      <div class="flex items-center gap-2">
+        <PriorityBadge level={level} compact />
+        <span class="text-xs font-semibold tracking-wide" style="color: var(--text-muted)">
+          {label}
+        </span>
+      </div>
+    </div>
+    <div class="priority-block-content">
+      <slot />
+    </div>
+  </div>
+</section>
+
+<style>
+  .priority-block-collapsed-bar {
+    background-color: var(--bg-subtle);
+    border-color: var(--border-subtle);
+  }
+  .priority-block-body {
+    background-color: var(--bg-elevated);
+    border-color: var(--border-subtle);
+  }
+  .pb-expand-btn {
+    background-color: var(--bg-surface);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+  .pb-expand-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .priority-block-content :global(> :first-child) {
+    margin-top: 0;
+  }
+  .priority-block-content :global(> :last-child) {
+    margin-bottom: 0;
+  }
+</style>

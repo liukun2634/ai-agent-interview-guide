@@ -1,0 +1,253 @@
+---
+title: '结构化输出、受限解码税与流式控制面'
+shortTitle: '结构化输出与流式控制'
+summary: '深入受限解码（FSM/CFG Logit Masking）的底层机制与隐性 Schema 税，剖析字段顺序和过严枚举如何静默拉低推理准确率，并给出流式 SSE 工具调用增量拼接与 AbortSignal 全链路取消实现。'
+priority: 'P1'
+order: 3
+estimatedMinutes: 12
+tags:
+  - 结构化输出
+  - 受限解码
+  - Schema Tax
+  - SSE 流式解析
+  - AbortSignal
+domain: '01-runtime'
+mentalHurdle: '很多工程师以为开启 Strict JSON Schema 就一劳永逸，却忽略了受限解码只保语法不保语义，不合理的字段顺序与动态大枚举会同时拉低推理准确率并打爆首字延迟。'
+hasCode: true
+hasMath: false
+relatedKnowledge:
+  - '01-runtime/agent-loop'
+  - '02-tools-mcp/tool-calling-and-codeact'
+  - '07-observability-ops/latency-cost-reliability'
+relatedQuestions:
+  - 'coding/q06-bare-metal-agent-loop'
+  - 'conceptual/q01-workflow-vs-agent'
+  - 'debugging/q09-tool-loop-and-cost-spike'
+relatedCases:
+  - 'coding-agent'
+  - 'computer-use-agent'
+postmortems:
+  - 'PM-01'
+---
+
+import Callout from '@components/Callout.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+import DecisionFlow from '@components/DecisionFlow.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+
+## 受限解码（Constrained Decoding）如何工作：100% 合法语法的边界
+
+早期工程团队为了拿到可解析的 JSON，只能在 Prompt 里三令五申“只输出合法 JSON，不要加 Markdown 代码块”，再在业务侧套正则提取和 `JSON.parse()` 重试。现代推理引擎（如基于 XGrammar、Outlines、Guidance 等思路的实现）和主流模型 API 提供的 **Structured Outputs（Strict Mode）**，把这件事下沉到了解码采样层：
+
+1. **文法编译（Grammar Compilation）**：在解码开始前，将开发者传入的 JSON Schema、正则表达式或 EBNF 上下文无关文法（CFG），编译为有限状态机（FSM）或下推自动机，并预先映射到当前模型词表（通常 100k–256k 个 token）的合法转移位掩码（Bitmask）。
+2. **逐 Token Logit Masking**：在每一步自回归解码产生词表概率分布之前，查询自动机当前状态允许输出的合法 Token 集合，将所有非法 Token 的 logit 强行置为负无穷（等价于采样概率严格归零），再执行 `softmax` 与采样。
+3. **确定性跳转优化（Jump-Forward / Speculative Coalescing）**：当文法在某个位置只存在唯一合法前缀（例如字段名 `","confidence": `）时，部分引擎可直接跳过多余的前向计算，批量推进确定性结构 Token。
+
+这套机制在数学上保证了**只要没有撞上 `max_tokens` 长度截断，输出就 100% 满足语法与类型约束**。但线上大量事故恰恰来自对这条保证的过度外推——**语法合法完全不等于语义正确**：
+
+- 模型可以把本该填在 `billing_address` 的字符串填进 `shipping_address`，语法 100% 通过；
+- 模型可以编造一个完全不存在、但刚好符合正则 `^ORD-[0-9]{6}$` 的订单号；
+- 更隐蔽的是，受限解码本身会改写模型的采样轨迹，从而引入容易被忽视的 **Schema 税（Schema Tax）**。
+
+<Callout type="must-know" title="受限解码是语法栅栏，不是语义裁判" priority="P0">
+  开启 Strict JSON Schema 消灭的是**解析层崩溃（`SyntaxError`）**，而不是业务层错误。对于涉及金额、权限、外部 ID 的结构化输出，仍然必须在 Harness 侧执行**业务语义校验**（如存在性核验、范围交叉检查、跨字段一致性规则），并在校验失败时返回可行动错误提示让模型自纠。
+</Callout>
+
+## 隐性“Schema 税”：为什么严谨的 Schema 反而可能让模型变笨
+
+在真实评测集上，经常能观察到一个反直觉的现象：**把同一个任务从自由文本改成严格的嵌套 JSON Schema 后，格式错误率降到了 0%，但核心业务判断准确率却下降了 5%–15%，同时首字延迟（TTFT）飙升。** 这种现象通常源于四项可定位、可消除的“Schema 税”：
+
+### 1. 字段顺序税（Field Ordering Penalty）
+
+自回归 Transformer 严格从左到右逐 token 生成，后面输出的 token 可以注意前面已经生成的内容，但前面的 token 绝对看不到后面的内容。
+
+如果你在 Schema 里写成：
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "is_fraud": { "type": "boolean" },
+    "risk_score": { "type": "number" },
+    "reasoning": { "type": "string" }
+  },
+  "required": ["is_fraud", "risk_score", "reasoning"]
+}
+```
+
+当受限解码把模型锁死在先吐 `"is_fraud": ` 时，模型还没有机会把几条矛盾的交易线索在上下文里显式展开推演，只能凭单次前向传播的直觉硬赌 `true` 或 `false`。一旦第一个布尔值赌错，后面的 `reasoning` 会被自回归惯性带偏，沦为“为错误结论事后编造理由”。
+
+**工程解法**：在非原生慢思考模型上，务必把推导/证据字段（如 `evidence_quotes`、`analysis`）排在最终结论字段（`is_fraud`、`final_action`）之前；如果使用原生推理模型，则将推演完全留给内部 Thinking 通道，Schema 本身只保留精简的终态决策字段，避免双重推理浪费解码时间。
+
+### 2. 过严枚举与必填字段导致的“强制幻觉”
+
+假设业务要求提取工单中的 `root_cause_category` 和 `affected_version`，但用户提交的原始工单压根没提版本号，且故障原因属于一个新出现的类型。如果 Schema 把两个字段都标成 `required`、不允许 `null`，并且枚举列表里没有 `"unknown"` / `"other"`，Logit Mask 就会**把所有表达“信息不足”的合法词全数屏蔽**，迫使模型从剩下的非法语境里硬挑一个最像的枚举值或凭空捏造版本号。
+
+**工程解法**：为所有可能缺失或超纲的字段显式设计**逃生阀（Escape Hatch）**——允许 `["string", "null"]`，在枚举中保留 `"unknown"` / `"needs_clarification"`，并在字段说明中明确“信息不足时必须填 `null`，禁止猜测”。
+
+### 3. 文法编译 TTFT 税与 Grammar Cache 击穿
+
+把一个带多层 `anyOf`/`oneOf`、复杂正则和超长列表的 JSON Schema 编译成词表级状态机，首次编译可能耗费数百毫秒到数秒。推理服务通常会对 Schema 做指纹缓存（Grammar Cache），但如果业务代码**把每个请求动态变化的数百个业务 ID 塞进 Schema 的 `enum` 字段**（例如当前租户下的 300 个商品 SKU），每一个请求都会生成全新的 Schema 指纹，直接导致 Grammar Cache 命中率归零、尾延迟爆炸。
+
+### 4. 过度切碎结构偏离预训练分布
+
+把本应流畅表达的内容强行拆解成极深层级的嵌套 JSON（例如让模型用 12 层 AST JSON 节点表示一段代码修改或长报告），不仅引入海量引号、括号和转义符开销，还会让模型离开它最擅长的自然语言与代码分布，显著削弱推理连贯性。经验法则：**用 JSON 约束高价值的路由、参数和元数据，把长文本与代码主体保持在单一字符串或独立输出通道中。**
+
+<Callout type="pitfall" title="严禁把请求级动态 ID 列表塞进 Strict Schema 的 enum" priority="P1">
+  高并发场景下，每次动态拼装 `enum: dynamicProductIds` 会同时触发两个灾难：一是频繁重编文法击穿服务端 Grammar Cache 拖垮 TTFT；二是把上下文前缀里的工具/Schema 定义搞得每轮都变，顺带击穿 KV Cache。正确做法是 Schema 中保持普通的 `type: "string"`，在工具执行层做 O(1) 集合校验，不合法时返回“最相近的合法候选 ID”让模型下一轮秒修。
+</Callout>
+
+## 流式控制面：SSE 增量 Tool Call 拼接与 AbortSignal 取消传播
+
+在交互式 Agent 中，流式传输（Server-Sent Events，SSE）不只是为了给用户展示打字机效果，更是**运行时控制面**的关键观测与干预通道：只有按 chunk 实时消费流，Harness 才能做到首字延迟可观测、检测到异常循环或敏感泄露时秒级截断，并在用户点下停止按钮后立刻止损算力与工具副作用。
+
+### 1. SSE 增量 `tool_calls` 拼接的三个经典暗坑
+
+主流大模型流式协议在模型决定调用工具时，不会等整段 JSON 生成完再吐出，而是按 `index` 分片推送增量片段：
+
+- **暗坑一：元信息稀疏下发**：通常只有该 `index` 的第一个 chunk 携带 `id` 和 `function.name`，后续数十个 chunk 里只有 `arguments` 增量字符串碎片；必须按 `index` 维护聚合桶，不能覆盖已有 `id`/`name`。
+- **暗坑二：禁止在半截 JSON 上直接 `JSON.parse` 或提前触发副作用**：网络分片可能刚好把一个转义字符 `\"` 或多字节 UTF-8 字符劈成两半；所有副作用工具都必须等到 `finish_reason === 'tool_calls'`（或块结束事件）后，对拼装完整的参数字符串做 `JSON.parse` 与 Schema 校验通过，才能真正分发执行。
+- **暗坑三：异常终结的容错闭环**：如果流因 `finish_reason === 'length'` 截断，拼出来的 `arguments` 必然是非法 JSON。不要让未捕获异常炸穿整个 Agent，而应将其归类为可恢复的 `ToolArgumentParseError`，按重试预算决定重试或截断降级。
+
+### 2. AbortSignal 全链路取消传播
+
+当用户主动点击取消、系统护栏在中途拦截，或单次 Run 撞上全局超时预算时，取消信号（`AbortSignal`）必须贯穿三条链路，**少传一条都会造成资源泄漏或账单黑洞**：
+
+1. **上游 LLM 连接**：将 `signal` 传入 `fetch` / SDK 流客户端，立刻断开 TCP/HTTP2 流，防止服务端继续白算并计费后续数千个输出 token；
+2. **在途工具与沙箱子进程**：将同一个派生 `AbortController` 传给所有并行工具调用，外部 HTTP 请求立即取消，本地/沙箱子进程先发 `SIGTERM`、宽限期满后 `SIGKILL` 整个进程组；
+3. **状态机事务收口**：将当前 Run 干净地标记为 `cancelled`，绝不把残缺的 `assistant(tool_calls)` 写入持久化历史而缺少配对的 `tool_result`，否则用户稍后继续对话时整个会话都会因协议失配而卡死。
+
+下面是一段生产级的流式工具调用聚合器与取消传播骨架：
+
+```ts
+export async function consumeToolStream(
+  stream: AsyncIterable<StreamChunk>,
+  signal: AbortSignal
+): Promise<StreamAssembleResult> {
+  const buckets = new Map<number, { id: string; name: string; rawArgs: string }>();
+  let textBuffer = '';
+  let finishReason: string | null = null;
+
+  for await (const chunk of stream) {
+    if (signal.aborted) {
+      throw new AbortError('Agent stream cancelled by caller or budget gate');
+    }
+    if (chunk.textDelta) textBuffer += chunk.textDelta;
+    if (chunk.finishReason) finishReason = chunk.finishReason;
+
+    for (const delta of chunk.toolCallDeltas ?? []) {
+      const slot = buckets.get(delta.index) ?? { id: '', name: '', rawArgs: '' };
+      if (delta.id) slot.id = delta.id;
+      if (delta.name) slot.name = delta.name;
+      if (delta.argumentsDelta) slot.rawArgs += delta.argumentsDelta;
+      buckets.set(delta.index, slot);
+    }
+  }
+
+  // 流完全闭合且非长度截断时，才做统一反序列化校验
+  if (finishReason === 'length') {
+    return { status: 'truncated', text: textBuffer, toolCalls: [] };
+  }
+
+  const toolCalls: ParsedToolCall[] = [];
+  for (const [, slot] of [...buckets.entries()].sort(([a], [b]) => a - b)) {
+    const parsed = safeJsonParse(slot.rawArgs);
+    if (!parsed.ok) {
+      return { status: 'malformed_tool_args', text: textBuffer, failedTool: slot.name, error: parsed.error };
+    }
+    toolCalls.push({ id: slot.id, name: slot.name, args: parsed.value });
+  }
+  return { status: 'ok', text: textBuffer, toolCalls };
+}
+```
+
+<PriorityBlock level="P2" label="Partial JSON 渐进解析的正确使用边界">
+  对于纯展示型 UI（例如边生成边渲染一张结构化对比卡片、进度步骤列表），可以在流式消费过程中用容错的 Partial JSON 解析器实时补全未闭合括号并推给前端，显著改善交互流畅度。但**严禁把 Partial JSON 用于触发任何带外部副作用的动作，甚至不宜提前触发高成本外部检索**——因为模型在后半段流中完全可能修正意图、撞上护栏拦截或因网络中断回滚，展示面与执行面必须严格解耦。
+</PriorityBlock>
+
+## 选型决策树与方案权衡矩阵
+
+<DecisionFlow
+  title="结构化输出策略选型决策树"
+  nodes={[
+    {
+      condition: '高吞吐信息抽取 / 固定分类路由，字段扁平且枚举集合静态（少于 30 项）',
+      recommendation: 'Constrained Decoding（Strict JSON Schema）',
+      badge: '稳定首选',
+      rationale: '文法一次编译后可被服务端长期缓存，零解析重试开销，且在确定性抽取任务中语法保障收益远大于 Schema 税。',
+      pitfall: '务必为可能缺失的字段留好 null 或 unknown 逃生阀，避免强迫模型编造。',
+    },
+    {
+      condition: '复杂多条件审批、风控判定或代码评审，需要深入推演后再给结构化结论',
+      recommendation: 'Reasoning 通道（或前置 analysis 字段）+ 精简终态 Schema',
+      badge: '精度优先',
+      rationale: '把推演空间还给模型，避免结论字段排在最前引发的盲猜与事后合理化效应。',
+      pitfall: '不要把复杂推理过程也强行拆成几十个嵌套子字段，保持推演区为自由文本或原生 thinking。',
+    },
+    {
+      condition: '工具参数包含大量请求级动态 ID，或参数主体为大段源码 / Markdown',
+      recommendation: '宽松类型 Schema + Harness 侧语义校验与自纠报错',
+      badge: '兼顾缓存',
+      rationale: '避免动态 enum 击穿服务端 Grammar Cache 与 KV Cache；源码字段保持单一 string，减少复杂转义负担。',
+      pitfall: '报错文案必须给出合法范围与近似候选值，否则模型容易陷入盲目重试。',
+    },
+    {
+      condition: '用户交互敏感的长生成任务，需要边出字边展示卡片并随时支持打断',
+      recommendation: 'SSE 流式传输 + 展示面 Partial 渲染 + 执行面全量校验后触发 + AbortSignal',
+      badge: '体验与可控并重',
+      rationale: '前端立即可见进展，后端在完整闭合前不放行任何副作用，且中途取消可即时止损算力与工具进程。',
+      pitfall: '中断后务必清理悬空 tool_calls，不要写入残缺半截对话轮次。',
+    },
+  ]}
+/>
+
+<TradeoffMatrix
+  caption="四种结构化输出实现路线工程对比"
+  columns={['语法合规率', 'TTFT 与编译开销', '复杂推理精度影响', '动态字段适应性', '典型适用环节']}
+  rows={[
+    {
+      label: 'Prompt 约束 + 事后校验重试',
+      badge: '零协议依赖',
+      cells: [
+        '约 95%–99%（需重试兜底）',
+        '无文法编译开销；重试时尾延迟翻倍',
+        '最小；保留模型完整自然表达空间',
+        '极高；业务侧可任意写复杂校验规则',
+        '不支持 Strict Mode 的开源/小模型、自由格式生成',
+      ],
+    },
+    {
+      label: 'Native Tool Calling（非严格）',
+      badge: '常规工具调用',
+      cells: [
+        '高（强模型接近 99.5%+）',
+        '低；无额外复杂文法编译延迟',
+        '小；贴合工具调用后训练分布',
+        '高；无需静态穷举全部枚举',
+        '常规 Agent 多轮工具调用、含大段代码参数的写工具',
+      ],
+    },
+    {
+      label: 'Constrained Decoding（Strict）',
+      badge: '文法级强约束',
+      cells: [
+        '100%（未触及长度截断前提下）',
+        '首次编译有明显 TTFT 税，命中缓存后极低',
+        '中等风险；字段顺序不当或过严枚举会掉点',
+        '低；动态改 Schema 会击穿缓存',
+        '固定结构抽取、确定性路由器、严格 API 协议对齐',
+      ],
+    },
+    {
+      label: 'Reasoning + 精简终态 Schema',
+      badge: '高精度组合',
+      cells: [
+        '100%（终态块受限）',
+        '取决于思考预算，但大幅减少返工轮数',
+        '最优；推理与格式化彻底解耦',
+        '中高；推演与结构字段各司其职',
+        '高价值决策、评测裁判（Judge）、复杂根因归类',
+      ],
+    },
+  ]}
+/>

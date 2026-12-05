@@ -1,0 +1,228 @@
+---
+// SystemDesignWhiteboardSvg.astro — 60-Second Interview Whiteboard 6-Layer Production Agent Architecture
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 920 520"
+  class="diagram-svg w-full h-auto block sys-wb-svg"
+  role="img"
+  aria-labelledby="sys-wb-title sys-wb-desc"
+>
+  <title id="sys-wb-title">面试 60 秒白板：6 层生产级 AI Agent 标准架构图</title>
+  <desc id="sys-wb-desc">
+    自上而下展示 6 层生产级 AI Agent 标准分层架构：L1 接入与流式网关、L2 编排与 Durable Harness、L3 上下文与记忆层、L4 工具路由/MCP/沙箱执行面、L5 策略护栏与 HITL 审批闸门、L6 OTel 遥测与离线评测飞轮，以及右侧从 L6 反哺 L2 与 L3 的持续演进闭环。
+  </desc>
+
+  <defs>
+    <marker
+      id="sys-wb-arrow-edge"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6"
+      markerHeight="6"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-edge)" />
+    </marker>
+    <marker
+      id="sys-wb-arrow-obs"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-obs-stroke)" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect
+    x="1"
+    y="1"
+    width="918"
+    height="518"
+    rx="14"
+    fill="var(--diag-canvas)"
+    stroke="var(--border-subtle)"
+    stroke-width="1"
+  />
+
+  <!-- Title Bar -->
+  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
+    面试 60 秒白板：生产级 AI Agent 6 层标准架构
+  </text>
+  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+    自顶向下分层阐述 · 关注边界、状态持久化、隔离与飞轮闭环
+  </text>
+  <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
+
+  <!-- ==================== LAYER 1: GATEWAY & STREAMING EDGE ==================== -->
+  <rect x="24" y="56" width="774" height="58" rx="10" fill="var(--diag-control-fill)" fill-opacity="0.28" stroke="var(--diag-control-stroke)" stroke-width="1.5" />
+  <rect x="34" y="66" width="166" height="38" rx="7" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-opacity="0.5" />
+  <text x="44" y="83" font-size="12" font-weight="700" fill="var(--diag-control-stroke)">L1 接入与流式网关</text>
+  <text x="44" y="98" font-size="10" class="diag-mono" fill="var(--text-muted)">Gateway &amp; Streaming</text>
+
+  <rect x="212" y="66" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--border-subtle)" />
+  <text x="304" y="89" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">SSE / WebSocket 流式推送</text>
+
+  <rect x="408" y="66" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--border-subtle)" />
+  <text x="500" y="89" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">租户鉴权 · 限流与配额</text>
+
+  <rect x="604" y="66" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--border-subtle)" />
+  <text x="696" y="89" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">会话路由 · 背压与取消</text>
+
+  <!-- Vertical Connectors L1 -> L2 -->
+  <line x1="411" y1="114" x2="411" y2="124" stroke="var(--diag-edge)" stroke-width="1.8" marker-end="url(#sys-wb-arrow-edge)" />
+
+  <!-- ==================== LAYER 2: ORCHESTRATION & DURABLE HARNESS ==================== -->
+  <rect x="24" y="128" width="774" height="58" rx="10" fill="var(--diag-control-fill)" fill-opacity="0.38" stroke="var(--diag-control-stroke)" stroke-width="1.6" />
+  <rect x="34" y="138" width="166" height="38" rx="7" fill="var(--diag-control-fill)" stroke="var(--diag-control-stroke)" stroke-opacity="0.6" />
+  <text x="44" y="155" font-size="12" font-weight="700" fill="var(--diag-control-stroke)">L2 编排与 Durable Harness</text>
+  <text x="44" y="170" font-size="10" class="diag-mono" fill="var(--text-muted)">Stateful Orchestration</text>
+
+  <rect x="212" y="138" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-opacity="0.5" />
+  <text x="304" y="161" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">Agent Loop 状态机控制</text>
+
+  <rect x="408" y="138" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-opacity="0.5" />
+  <text x="500" y="161" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">Event Log / 快照 / 幂等回放</text>
+
+  <rect x="604" y="138" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-opacity="0.5" />
+  <text x="696" y="161" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">步数 · Token · 死循环熔断</text>
+
+  <!-- Vertical Connectors L2 -> L3 -->
+  <line x1="411" y1="186" x2="411" y2="196" stroke="var(--diag-edge)" stroke-width="1.8" marker-end="url(#sys-wb-arrow-edge)" />
+
+  <!-- ==================== LAYER 3: CONTEXT & MEMORY TIER ==================== -->
+  <rect x="24" y="200" width="774" height="58" rx="10" fill="var(--diag-data-fill)" fill-opacity="0.32" stroke="var(--diag-data-stroke)" stroke-width="1.6" />
+  <rect x="34" y="210" width="166" height="38" rx="7" fill="var(--diag-data-fill)" stroke="var(--diag-data-stroke)" stroke-opacity="0.55" />
+  <text x="44" y="227" font-size="12" font-weight="700" fill="var(--diag-data-stroke)">L3 上下文与记忆层</text>
+  <text x="44" y="242" font-size="10" class="diag-mono" fill="var(--text-muted)">Context &amp; Memory</text>
+
+  <rect x="212" y="210" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-opacity="0.5" />
+  <text x="304" y="233" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">KV Cache 前缀稳定与压缩</text>
+
+  <rect x="408" y="210" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-opacity="0.5" />
+  <text x="500" y="233" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">Files-as-Memory 工作区</text>
+
+  <rect x="604" y="210" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-data-stroke)" stroke-opacity="0.5" />
+  <text x="696" y="233" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">混合检索 · 冲突覆写与衰减</text>
+
+  <!-- Vertical Connectors L3 -> L4 -->
+  <line x1="411" y1="258" x2="411" y2="268" stroke="var(--diag-edge)" stroke-width="1.8" marker-end="url(#sys-wb-arrow-edge)" />
+
+  <!-- ==================== LAYER 4: TOOLS / MCP / SANDBOX EXECUTION PLANE ==================== -->
+  <rect x="24" y="272" width="774" height="58" rx="10" fill="var(--diag-exec-fill)" fill-opacity="0.34" stroke="var(--diag-exec-stroke)" stroke-width="1.6" />
+  <rect x="34" y="282" width="166" height="38" rx="7" fill="var(--diag-exec-fill)" stroke="var(--diag-exec-stroke)" stroke-opacity="0.55" />
+  <text x="44" y="299" font-size="12" font-weight="700" fill="var(--diag-exec-stroke)">L4 工具 / MCP / 沙箱面</text>
+  <text x="44" y="314" font-size="10" class="diag-mono" fill="var(--text-muted)">Tools &amp; Sandbox Exec</text>
+
+  <rect x="212" y="282" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-opacity="0.5" />
+  <text x="304" y="305" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">动态工具发现 + SKILL.md</text>
+
+  <rect x="408" y="282" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-opacity="0.5" />
+  <text x="500" y="305" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">MCP 网关 + OAuth 2.1</text>
+
+  <rect x="604" y="282" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-exec-stroke)" stroke-opacity="0.5" />
+  <text x="696" y="305" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">CodeAct 容器 / 微虚机沙箱</text>
+
+  <!-- Vertical Connectors L4 -> L5 -->
+  <line x1="411" y1="330" x2="411" y2="340" stroke="var(--diag-edge)" stroke-width="1.8" marker-end="url(#sys-wb-arrow-edge)" />
+
+  <!-- ==================== LAYER 5: POLICY GUARDRAILS & HITL APPROVAL GATE ==================== -->
+  <rect
+    x="24"
+    y="344"
+    width="774"
+    height="58"
+    rx="10"
+    fill="var(--diag-guard-fill)"
+    stroke="var(--diag-guard-stroke)"
+    stroke-width="1.8"
+    stroke-dasharray="7 4"
+  />
+  <rect x="34" y="354" width="166" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-dasharray="4 2" />
+  <text x="44" y="371" font-size="12" font-weight="700" fill="var(--diag-guard-stroke)">L5 策略护栏与 HITL 闸门</text>
+  <text x="44" y="386" font-size="10" class="diag-mono" fill="var(--text-muted)">Guardrails &amp; Approval</text>
+
+  <rect x="212" y="354" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.6" />
+  <text x="304" y="377" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">注入检测与 PII 脱敏</text>
+
+  <rect x="408" y="354" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.6" />
+  <text x="500" y="377" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">控制流 / 数据流泳道隔离</text>
+
+  <rect x="604" y="354" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.6" />
+  <text x="696" y="377" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">高危外部写操作人工审批</text>
+
+  <!-- Vertical Connectors L5 -> L6 -->
+  <line x1="411" y1="402" x2="411" y2="412" stroke="var(--diag-edge)" stroke-width="1.8" marker-end="url(#sys-wb-arrow-edge)" />
+
+  <!-- ==================== LAYER 6: OTEL TELEMETRY & OFFLINE EVAL FLYWHEEL ==================== -->
+  <rect x="24" y="416" width="774" height="58" rx="10" fill="var(--diag-obs-fill)" fill-opacity="0.34" stroke="var(--diag-obs-stroke)" stroke-width="1.6" />
+  <rect x="34" y="426" width="166" height="38" rx="7" fill="var(--diag-obs-fill)" stroke="var(--diag-obs-stroke)" stroke-opacity="0.55" />
+  <text x="44" y="443" font-size="12" font-weight="700" fill="var(--diag-obs-stroke)">L6 OTel 遥测与评测飞轮</text>
+  <text x="44" y="458" font-size="10" class="diag-mono" fill="var(--text-muted)">Telemetry &amp; Eval Loop</text>
+
+  <rect x="212" y="426" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-opacity="0.5" />
+  <text x="304" y="449" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">OTel GenAI Trace 瀑布树</text>
+
+  <rect x="408" y="426" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-opacity="0.5" />
+  <text x="500" y="449" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">Token 成本与 P95 监控</text>
+
+  <rect x="604" y="426" width="184" height="38" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-opacity="0.5" />
+  <text x="696" y="449" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-primary)">黄金集回归 + pass^k 门禁</text>
+
+  <!-- ==================== RIGHT FEEDBACK LOOP: L6 -> L2 / L3 ==================== -->
+  <path
+    d="M 798 445 L 856 445 L 856 157 L 802 157"
+    fill="none"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="2"
+    stroke-dasharray="6 4"
+    marker-end="url(#sys-wb-arrow-obs)"
+  />
+  <path
+    d="M 856 229 L 802 229"
+    fill="none"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="2"
+    stroke-dasharray="6 4"
+    marker-end="url(#sys-wb-arrow-obs)"
+  />
+
+  <!-- Clean horizontal pill box on vertical return rail (no rotated text!) -->
+  <rect
+    x="814"
+    y="270"
+    width="82"
+    height="86"
+    rx="9"
+    fill="var(--diag-canvas)"
+    stroke="var(--diag-obs-stroke)"
+    stroke-width="1.4"
+  />
+  <text x="855" y="294" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--diag-obs-stroke)">
+    <tspan x="855" dy="0">评测飞轮</tspan>
+    <tspan x="855" dy="1.45em">持续反哺</tspan>
+    <tspan x="855" dy="1.45em">编排与</tspan>
+    <tspan x="855" dy="1.45em">上下文</tspan>
+  </text>
+
+  <!-- Bottom Interview Delivery Cue -->
+  <rect x="24" y="486" width="872" height="22" rx="5" fill="var(--diag-node-fill)" stroke="var(--border-subtle)" />
+  <text x="460" y="501" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-secondary)">
+    白板口述节奏（60 秒）：先画 L1–L4 主干跑通业务，再用 L5 虚线护栏补齐安全边界，最后用 L6 遥测与右侧评测飞轮完成生产闭环
+  </text>
+</svg>
+
+<style>
+  .sys-wb-svg {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .diag-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+</style>

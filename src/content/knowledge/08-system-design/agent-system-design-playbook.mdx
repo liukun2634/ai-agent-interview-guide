@@ -1,0 +1,197 @@
+---
+title: "AI Agent 系统设计面试方法论与白板 6 步骨架"
+shortTitle: "Agent 系统设计方法论"
+summary: "拆解 45 分钟 AI Agent 系统设计面试的时间分配与 6 步白板骨架，串联需求边界、6 层架构图、上下文与成本估算、安全隔离、故障恢复及 pass^k 评测门禁，并给出 L4/L5/L6 评分矩阵。"
+priority: P0
+order: 18
+estimatedMinutes: 18
+tags: ["系统设计", "白板架构", "面试方法论", "L4-L6分层", "容量估算"]
+domain: "08-system-design"
+mentalHurdle: "把 Agent 系统设计答成“调大模型 API + 接几个工具”的线性画框，既没有先质疑是否需要 Agent，也缺乏 Token/延迟量化估算、安全隔离边界与故障自愈闭环。"
+hasCode: false
+hasMath: true
+diagramId: "system-design-whiteboard"
+relatedKnowledge: ["01-runtime/agent-loop", "01-runtime/durable-execution", "03-context-memory/context-engineering", "05-eval-posttraining/agent-evaluation", "06-safety-security/prompt-injection-trifecta", "07-observability-ops/latency-cost-reliability"]
+relatedQuestions: ["system-design/q12-enterprise-coding-agent", "system-design/q13-enterprise-support-agent", "system-design/q14-deep-research-platform", "conceptual/q01-workflow-vs-agent"]
+relatedCases: ["coding-agent", "deep-research-agent", "computer-use-agent", "postmortems"]
+postmortems: ["PM-01", "PM-02", "PM-03", "PM-04", "PM-05", "PM-06"]
+---
+
+import DiagramFrame from '@components/DiagramFrame.astro';
+import SystemDesignWhiteboardSvg from '@diagrams/SystemDesignWhiteboardSvg.astro';
+import Callout from '@components/Callout.astro';
+import RubricMatrix from '@components/RubricMatrix.astro';
+import DecisionFlow from '@components/DecisionFlow.astro';
+import PriorityBlock from '@components/PriorityBlock.astro';
+
+传统分布式系统设计面试（比如“设计一个短链系统”或“设计朋友圈 Feed 流”）的核心矛盾是高并发读写、分库分表与一致性权衡。而 **AI Agent 系统设计面试**的底层矛盾截然不同：你是在为一个**概率型推理核心（Probabilistic Brain）**设计一套**确定性工程外壳（Deterministic Harness）**。
+
+在这个体系里，系统崩盘的原因很少是 MySQL 连接数打满，而往往是：**不该自治的地方给了写权限、多轮上下文失控导致 KV Cache 失效与延迟飙升、间接注入打穿私密数据、工具死循环烧光预算，或者模型升级后因为没有 `pass^k` 回归门禁引发全线静默退化**。下面这套经过实战提炼的 **45 分钟节奏与 6 步白板骨架**，可以帮助你在任何 Agent 系统设计题中稳稳掌控全局。
+
+## 45 分钟面试全局节奏与白板 6 步骨架
+
+面试官只有 45 分钟（扣除寒暄与反问约 38–40 分钟有效表达），最忌讳前 20 分钟沉迷画 CRUD 鉴权表，最后 3 分钟才匆忙提一句“我们再加个护栏和评测”。推荐严格按以下 6 步推进：
+
+### 第 1 步（0–5 分钟）：需求澄清、自治边界与“是否真需要 Agent”
+
+L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而是先反问业务边界：**“这个场景里哪些步骤是固定路径（用确定性 Workflow 更快更稳），只有哪些开放不确定环节才真正需要 Agent 自主循环？”**（核心判据详见 [Workflow vs Agent 辨析](/questions/conceptual/q01-workflow-vs-agent/)）。
+
+随后在 3 分钟内敲定四个决定架构形态的硬约束：
+
+1. **自治级别与爆炸半径（Autonomy & Blast Radius）**：只读回答、生成可逆草稿（Tier 1），还是直接触发退款/发信/改库（Tier 2/3）？错一次的代价是多少？
+2. **交互形态与延迟 SLA**：同步实时对话（要求首字低于 1.5 秒、端到端低于 8 秒），还是异步长程任务（如 Coding Agent / Deep Research，允许运行 5–20 分钟并支持中途暂停恢复）？
+3. **单位成本天花板（Unit Economics）**：单次工单预算上限是 0.05 美元，还是单次代码 PR 允许花费 1–3 美元？这直接决定能不能用旗舰推理模型、允许跑几轮循环。
+4. **数据信任域与合规要求**：是否同时接触私密内部数据、不可信外部输入与外发通道（是否命中 [致命三角](/knowledge/06-safety-security/prompt-injection-trifecta/)）？是否涉及 PII 脱敏与审计留痕？
+
+<Callout type="must-know" priority="P0" title="开场 3 分钟的黄金区分点：先划清“哪里不用 Agent”">
+敢于指出“支付扣款状态机和权限校验绝不能交给 Agent 自由发挥，应拆成确定性 Workflow 节点，只在非结构化意图消歧、多工具诊断或开放式代码修改阶段启用 Agent Loop”，能立刻建立极强的资深架构师信号。
+</Callout>
+
+### 第 2 步（5–12 分钟）：60 秒画出生产级 6 层标准白板架构
+
+不要东一榔头西一棒子地连线。直接自顶向下画出**生产级 AI Agent 6 层标准架构**，并按“先画 L1–L4 主干跑通业务，再用 L5 虚线护栏补齐安全边界，最后用 L6 遥测与右侧评测飞轮完成生产闭环”的顺序在 60 秒内口述清晰：
+
+<DiagramFrame
+  id="system-design-whiteboard"
+  title="面试 60 秒白板：生产级 AI Agent 6 层标准架构"
+  caption="面试白板通用 6 层架构骨架：L1 接入与流式网关、L2 编排与 Durable Harness、L3 上下文与记忆层、L4 工具/MCP/沙箱执行面、L5 策略护栏与 HITL 审批闸门、L6 OTel 遥测与离线评测飞轮，以及右侧 L6 反哺 L2/L3 的持续演进闭环。"
+  wide
+>
+  <SystemDesignWhiteboardSvg />
+</DiagramFrame>
+
+每一层的核心职责一句讲透，为后续深挖留好钩子：
+
+- **L1 接入与流式网关**：SSE/WebSocket 流式推送、租户鉴权与配额限流、客户端断连背压与任务取消信号。
+- **L2 编排与 Durable Harness**：Agent Loop 状态机、Event Log / 检查点持久化与幂等回放、步数/预算/死循环三重熔断。
+- **L3 上下文与记忆层**：Prefix KV Cache 静态前缀维护、Compaction 压缩策略、Files-as-Memory 工作区外置、混合检索与长期记忆冲突衰减。
+- **L4 工具 / MCP / 沙箱面**：动态工具发现与渐进披露（`SKILL.md`）、MCP 网关与短凭证 OAuth 2.1、CodeAct 微虚机/容器隔离沙箱。
+- **L5 策略护栏与 HITL 闸门**：确定性 Policy-as-Code（服务端注入租户身份）、控制流/数据流双泳道隔离、双向 DLP 脱敏与分级异步审批。
+- **L6 OTel 遥测与评测飞轮**：`gen_ai.*` 分布式瀑布树、Token/缓存/失败归因监控、脱敏黄金回归集与 `pass^k` 发布门禁，并通过右侧飞轮持续反哺 L2 编排与 L3 上下文。
+
+### 第 3 步（12–20 分钟）：Harness、上下文与 KV Cache 纸背估算
+
+在白板上亮出 2 分钟的**纸背量化估算（Back-of-the-Envelope Math）**，瞬间拉开与纯概念选手的差距。以“日均 5 万单企业客服 Agent”为例：
+
+- **前缀与多轮增量假设**：静态 System Prompt + 精简工具集 $S_0 \approx 6,000\text{ tokens}$，单工单平均 $N = 4$ 轮，每轮工具返回与回复增量 $\Delta \approx 1,500\text{ tokens}$。
+- **总输入与缓存效果**：单单累计输入约 $4 \times 6,000 + 6 \times 1,500 = 33,000\text{ tokens}$；通过保持前缀不可变实现 **85% Prefix Cache 命中率**，仅有约 $5,000\text{ tokens}$ 按全价未缓存输入计费、$28,000\text{ tokens}$ 享缓存折扣，单工单综合推理成本可稳控在 **0.02–0.04 美元**区间（反之若动态时间戳破坏缓存，费用立刻飙升数倍，直接踩坑 [PM-02](/cases/postmortems/#pm-02)）。
+- **延迟预算拆解**：目标端到端 P95 小于 8 秒 -> 限制平均 $N \le 4$ 轮、强制单轮多工具并行扇出（关键路径取 $\max T_{\text{tool}}$ 而非 $\sum T_{\text{tool}}$）、对高频简单查单路由至轻量快速模型，同时用 SSE 流式推送进度压低感知等待。
+- **长程上下文防爆**：超过 60% 窗口水位触发结构化 Compaction，大体积工具返回（日志/工单附件）落盘到工作区文件仅传路径摘要，避免撑爆每轮增量 $\Delta$。
+
+### 第 4 步（20–29 分钟）：工具 / MCP / 沙箱与安全隔离深挖
+
+这一段聚焦两个面试官最爱追问的实战深水区：
+
+1. **工具治理与执行隔离**：工具数量扩张到几十上百个时，不能全量塞进上下文引发 Schema 膨胀与误调用（[PM-04](/cases/postmortems/#pm-04)），必须采用**分层工具检索 / 渐进披露**；需要运行任意代码或解析不可信文件时，放入无宿主机凭证、有网络出口白名单的短命容器/微虚机沙箱（Firecracker / gVisor）。
+2. **安全边界与致命三角拆断**：明确声明“Prompt 指令和概率护栏都不是权限边界”。具体说明如何在你的方案里拆断 [致命三角](/knowledge/06-safety-security/prompt-injection-trifecta/)（双泳道隔离不可信输入、Tool Gateway 服务端强制注入 `tenant_id`、短生命周期能力令牌、禁用 Markdown 外链图片防隐蔽外泄），并对工具做 **Tier 0–3 风险分级**。
+
+### 第 5 步（29–37 分钟）：故障模式、幂等恢复与 HITL 闭环
+
+主动把系统放进“线上一定会出故障”的视角里推演，至少点透四个核心韧性设计：
+
+- **死循环与成本失控（[PM-01](/cases/postmortems/#pm-01)）**：三重硬熔断（Max Steps + 重复调用检测 / 85% 软预算总结 + 100% 硬预算 / 墙钟 SLA 截断）。
+- **Worker 宕机与非幂等写操作**：基于 [Durable Execution](/knowledge/01-runtime/durable-execution/) 的 Event Log 检查点，所有外部写工具强制绑定确定性 `idempotency_key`，崩溃重放时直接复用已成功工具回执，绝不重复扣款或重复发信。
+- **异步 HITL 审批与状态漂移**：高危操作持久化挂起释放算力；审批人 4 小时后点击确认恢复时，Tool Gateway 强制二次校验 **`preconditionEtag`、审批 TTL 与实时额度策略**，并通过 Diff 影响面摘要对抗审批疲劳（详见 [纵深护栏与 HITL 审批](/knowledge/06-safety-security/guardrails-and-hitl/)）。
+- **上游 LLM 限流与容灾**：循环中途优先同厂商多区域/多部署容灾，明确点出**会话中途跨厂商 Fallback 会击穿 KV Cache 并破坏 Thinking 签名与 Tool Schema 兼容性**（详见 [延迟成本与高可用熔断](/knowledge/07-observability-ops/latency-cost-reliability/)），极端不可用时降级为确定性流程或带摘要转人工。
+
+### 第 6 步（37–45 分钟）：Trajectory 评测、`pass^k` 与灰度发布闭环
+
+用生产级的演进闭环漂亮收尾，而不是“画完上线就结束”：
+
+- **三层评测金字塔**：底层沙箱环境状态断言 + 中层 Trajectory 顺序/步数不变量 + 顶层经专家校准（$\kappa \ge 0.80$）的原子 Rubric LLM Judge，杜绝 [PM-06](/cases/postmortems/#pm-06) 式的静默回归。
+- **按场景选定发布门禁指标**：可单测校验的 Coding Agent 关注 **`pass@k`** 与验证成本；直接面向外部客户写操作的客服/运营 Agent 必须以 **`pass^k`** 作为 Prompt、工具与模型升级的硬门禁。
+- **OTel 观测与影子/灰度发布**：全链路 `gen_ai.*` 瀑布树 + 六桶失败归因看板 + PII 脱敏 Tool VCR 录播；变更先跑离线黄金集，再经 Shadow 流量回放与 5%–20% 租户灰度，按线上 Trace 持续反哺黄金集与后续蒸馏决策。
+
+## 按业务形态动态调整 6 层白板深挖重心
+
+6 层架构是通用骨架，但面对不同真题，不能平均用力——拿到题目后应立刻判断核心瓶颈落在哪两层，主动向面试官提议重点展开：
+
+<DecisionFlow
+  title="三大高频 Agent 系统设计真题的深挖重心偏移"
+  nodes={[
+    {
+      condition: '题目为企业级 Coding Agent / 自动修 Bug 平台（参考真题 Q12）',
+      recommendation: '重兵深挖 L2 长程 Durable Loop + L3 Files-as-Memory + L4 断网微虚机沙箱 + L6 单测验证与 pass@k',
+      badge: '长程异步 + 强确定性验证',
+      rationale: '核心难点是跨数十轮循环不丢代码脉络、高并发沙箱冷启动与网络隔离、以及利用编译器/单测形成低成本自动修复闭环。',
+      pitfall: '不要把大量时间花在低延迟 TTFT 优化上；Coding Agent 容忍分钟级完成，却绝对不能容忍沙箱逃逸或污染主干分支。'
+    },
+    {
+      condition: '题目为企业级客服 / 工单处理 / 财务运营 Agent（参考真题 Q13）',
+      recommendation: '重兵深挖 L1 低延迟流式 + L5 致命三角拆断与 Policy-as-Code + Tier 2/3 带 ETag 的 HITL + L6 pass^k 门禁',
+      badge: '高合规 + 强一致性底线',
+      rationale: '客服与业务写操作单次失误直接造成资损与合规事故，单单成本与实时延迟又极为敏感，风控隔离、审批防漂移与 pass^k 稳定性是绝对核心。',
+      pitfall: '切忌忽略跨租户越权（BOLA）与 Markdown 外链图片外泄，也切忌用 pass@5 来论证退款流程可靠。'
+    },
+    {
+      condition: '题目为深度研究（Deep Research）或多源分析平台（参考真题 Q14）',
+      recommendation: '重兵深挖 L2 编排器-并行 Worker 扇出契约 + L3 工作区产出物卸载与引用溯源 + L5 零内网凭证外部沙箱 + L6 校准 Judge',
+      badge: '多 Agent 上下文隔离',
+      rationale: '单上下文放不下几十篇网页全文，必须用 Sub-Agent 并行采集并按结构化 Handoff 契约回收精炼证据（规避 PM-05 传话失真），同时确保外部网页无法触碰内部私密数据。',
+      pitfall: '避免把所有子 Agent 全做成自由对话式网状协作，会导致协调开销失控、引用出处断裂且难以追踪归因。'
+    }
+  ]}
+/>
+
+## 面试官视角：L4 / L5 / L6 系统设计评分标准矩阵
+
+面试官在写评估反馈时，看重的从来不是你背出了多少热门框架名字，而是你在五个核心工程维度上呈现的**系统深度与权衡判断力**：
+
+<RubricMatrix
+  whiteboard60s={[
+    '先问清自治边界、爆炸半径、延迟 SLA 与单位成本上限，明确“为什么不用纯 Workflow”',
+    '自上而下 60 秒画出 L1 接入网关 -> L2 Durable Harness -> L3 上下文记忆 -> L4 工具/MCP/沙箱主干',
+    '用虚线标出 L5 确定性 Policy-as-Code 闸门、控制/数据双泳道隔离与分级 HITL 审批流',
+    '补上 L6 OTel GenAI 瀑布树、pass^k 评测门禁以及右侧“Trace 反哺编排与上下文”的演进闭环',
+    '亮出 2 分钟纸背估算（轮数 N、前缀缓存命中率、单次费用与关键路径延迟），锁定瓶颈层',
+    '主动询问面试官：“以上 6 层里您希望我优先深挖上下文缓存、安全隔离还是容错恢复？”'
+  ]}
+  dimensions={[
+    {
+      name: '自治边界与架构建模（Autonomy & Modeling）',
+      l4: '直接套用固定 ReAct 循环 + 若干工具调用，未区分确定性 Workflow 与自主 Agent 边界，能跑通主流程。',
+      l5: '先界定业务自治边界与非功能约束（SLA/成本/爆炸半径），清晰划分 L1–L6 分层职责，仅在开放不确定环节引入 Agent Loop。',
+      l6: '能围绕业务演进做模块化边界解耦，明确单 Agent vs 多 Agent 上下文隔离的真实触发条件，并规划从 Harness 演进到轻量模型蒸馏的长期路线。'
+    },
+    {
+      name: '上下文与成本量化（Context & Cost Math）',
+      l4: '定性提及“上下文太长要截断摘要”“贵的地方用便宜模型”，缺少多轮增长与缓存的量化推导。',
+      l5: '能用公式做纸背估算（多轮前缀二次方增长、Prefix Cache 静态前缀卫生、并行工具关键路径与模型分层路由），给出明确单次成本与延迟预算。',
+      l6: '洞察隐式推理 Token 对 TTFT/TPOT 的冲击、路由切换对 KV Cache 的反作用，能结合 Files-as-Memory 与动态工具渐进披露系统性压降单单成本。'
+    },
+    {
+      name: '工具治理与安全隔离（Tools & Security Boundary）',
+      l4: '提及加一层 Prompt 提示防注入、加一个 LLM Guardrail 审查输入输出，对高危操作弹确认框。',
+      l5: '指出概率模型不能作权限边界，用致命三角识别外泄面；在 Tool Gateway 强制服务端注入租户身份（Policy-as-Code）、落实 Tier 0–3 风险分级与沙箱网络白名单。',
+      l6: '系统设计控制流/数据流双泳道或污点隔离架构，封堵 Markdown 渲染等隐蔽外泄通道，设计双向 DLP 脱敏、不可篡改审计链与反审批疲劳的 Tier 1 草稿体系。'
+    },
+    {
+      name: '高可用与故障恢复（Reliability & Failure Recovery）',
+      l4: '加上基础重试与 max_steps 限制，能处理常规工具报错与接口超时。',
+      l5: '设计三重硬熔断（步数/软硬预算/墙钟 SLA）、Durable Event Log 检查点与工具幂等键；异步 HITL 恢复时强制 ETag 状态漂移校验。',
+      l6: '透彻分析跨厂商 Mid-Session Fallback 的缓存击穿、Thinking 签名与 Schema 漂移陷阱，制定同厂商多部署优先 + 规范化中间层 + 确定性降级兜底的分级容灾预案。'
+    },
+    {
+      name: '评测门禁与可观测演进（Eval & Observability）',
+      l4: '收集日志看平均延迟和报错率，靠人工抽查 Case 或单次跑通演示验收上线。',
+      l5: '构建三层评测金字塔（状态断言 > Trajectory > 校准后 Judge）、区分 pass@k 与 pass^k 设发布门禁，基于 OTel gen_ai.* 瀑布树做六桶失败归因。',
+      l6: '打通 PII 脱敏采样、Tool VCR 确定性录播回放、按 Cohen’s Kappa 持续校准裁判以及“线上 Trace -> 黄金集 -> Harness/后训练选型”的组织级数据飞轮。'
+    }
+  ]}
+/>
+
+<PriorityBlock level="P1" label="P1 面试策略：如何在追问中展现 Staff 级工程判断力">
+
+## 面试防踩坑：主动暴露权衡而不是硬背架构大杂烩
+
+在 45 分钟里，高分候选人与平庸候选人的最大差别往往不在“画了多少组件”，而在**能不能为画上去的每一个组件辩护，并主动指出它的代价**：
+
+<Callout type="pitfall" priority="P0" title="系统设计面试最容易翻车的三种白板反模式">
+1. **为了显得高级强行上 Multi-Agent**：如果拆成 5 个 Agent 却说不出上下文隔离、权限隔离或并行提速的硬理由，只会暴露出对 [PM-05 Handoff 传话失真](/cases/postmortems/#pm-05) 与延迟翻倍的盲区。
+2. **用“再加一个审核 Agent”替代确定性工程**：遇到安全、幻觉或循环问题一律回答“加一个 Supervisor Agent 检查它”——两个概率系统串联既拉高成本，也不能提供硬性安全承诺。
+3. **只讲静态组件，不讲动态演进与量化边界**：没有纸背 Token 算账、没有失败回放机制、没有 `pass^k` 上线门禁的架构图，在面试官眼里只是停留在 PPT 阶段的原型。
+</Callout>
+
+**实战引导技巧**：每讲完一个核心设计点，顺手用一句**“代价与备选方案”**收口——例如：“为了拆断致命三角，我们引入了隔离数据泳道做结构化提取，代价是多了约 300ms 延迟和一次小模型调用费用；如果这个业务未来只是内部只读检索、不接外部不可信输入，我会毫不犹豫去掉这一层以换取更低的 P95。”这种克制、有取舍、敢做减法的工程直觉，正是 Staff / Principal 级面试官最期待看到的真实信号。
+
+</PriorityBlock>
