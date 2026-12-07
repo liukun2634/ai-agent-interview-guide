@@ -2,7 +2,6 @@
 title: "排障题：线上 Agent 突发死循环工具调用与账单暴涨，如何定位与止血？"
 shortTitle: "排障：死循环与账单暴涨"
 summary: "通过真实 OTel 轨迹还原前缀缓存击穿与工具重试死循环叠加引发的二次方账单暴涨，系统拆解 3 分钟紧急止血、Trace 三因定界与运行时架构级免疫方案。"
-priority: P0
 order: 9
 estimatedMinutes: 15
 tags:
@@ -94,10 +93,10 @@ import Callout from '@components/Callout.astro';
     {
       step: 'Turn 14 · 上游网关强制断连（504 Gateway Timeout）',
       actor: 'guard',
-      duration: '12.9s',
+      duration: '9.96s',
       tokens: 'in: 41,200 | cache_read: 0 | aborted',
       status: 'fail',
-      detail: '整条会话耗时突破 75s 网关墙钟上限被直接掐断，用户拿到空白报错；单次会话烧掉约 364k 全价输入 Token（正常基线的 28 倍），零有效交付。'
+      detail: '累计耗时达 75.0s 触发网关墙钟上限被直接掐断，用户拿到空白报错；单次会话烧掉约 364.7k 全价输入 Token（正常热前缀基线 ~13k 等效输入的 28 倍），零有效交付。'
     }
   ]}
 />
@@ -193,20 +192,50 @@ import Callout from '@components/Callout.astro';
   ]}
 />
 
-用多轮输入总量公式可以一眼算清为何本例会如此惨烈：设静态前缀 $S_0 = 14{,}200\text{ tokens}$，每轮错误交互增量 $\Delta \approx 2{,}000\text{ tokens}$，空转 $N = 14$ 轮时总输入高达：
+用多轮输入总量公式可以一眼算清为何本例会如此惨烈：设静态前缀 $S_0 = 14{,}200\text{ tokens}$，本轨迹 14 轮平均每轮错误交互增量 $\Delta \approx 1{,}825\text{ tokens}$，空转 $N = 14$ 轮时总全价输入高达：
 
 $$
-L_{\text{in,total}} = N S_0 + \frac{N(N - 1)}{2}\Delta = 14 \times 14{,}200 + 91 \times 2{,}000 = 380{,}800\text{ tokens}
+L_{\text{in,total}} = N S_0 + \frac{N(N - 1)}{2}\Delta = 14 \times 14{,}200 + 91 \times 1{,}825 \approx 364{,}875\text{ tokens}
 $$
 
-正常 3 轮且 85% 命中前缀缓存时，等效全价输入只有约 18,000 tokens；而「14 轮死循环（PM-01）」叠加「0% 缓存命中（PM-02）」直接把单会话等效全价输入放大超过 **20 倍**，同时占满 GPU Prefill 队列把正常流量拖死。
+而在正常 3 轮会话且跨会话共享热静态前缀（约 85% 命中 Prefix Cache，含 1.25x 缓存写入溢价与 0.1x 缓存读取折扣）时，单会话等效全价输入仅约 **13,000 tokens**；「14 轮死循环（PM-01）」叠加「0% 缓存命中（PM-02）」直接把单会话等效全价输入放大约 **28 倍**，同时占满 GPU Prefill 队列把正常流量拖死。
+
+在事故排查前 10 分钟，可直接通过 OTel Span 聚合查询一键锁定双因指纹：
+
+```sql
+SELECT
+  attributes['app.prompt.version'] AS prompt_ver,
+  COUNT(DISTINCT trace_id) AS sessions,
+  ROUND(AVG(attributes['gen_ai.usage.cache_read.input_tokens'] * 1.0
+        / NULLIF(attributes['gen_ai.usage.input_tokens'], 0)), 3) AS cache_hit_ratio,
+  PERCENTILE_CONT(0.99) WITHIN GROUP (ORDER BY step_count) AS p99_steps,
+  SUM(CASE WHEN attributes['tool.status'] = 'error' THEN 1 ELSE 0 END) AS tool_errors
+FROM otel_genai_spans
+WHERE timestamp >= NOW() - INTERVAL '30 minutes'
+GROUP BY 1 ORDER BY p99_steps DESC;
+```
 
 ### 3. Phase 3：四项架构级永久根治（让同类故障物理上不再复发）
 
-1. **建立可行动错误契约（Actionable Error Contract）**：工具网关严禁把裸 400/500 堆栈直接喂给模型。所有错误统一封装为结构化字段：`retryable`（布尔值，4xx 校验/鉴权错为 `false`，严禁 HTTP 客户端自动重试）、`error_code`、`field_diagnostics`（明确指出 `start_date must match YYYY-MM-DD, got 12/01/2026`）以及 `suggested_next_action`。清晰的修正指引能在第 2 轮把 80% 以上的参数错误直接收敛。
+1. **建立可行动错误契约（Actionable Error Contract）**：工具网关严禁把裸 400/500 堆栈直接喂给模型。所有错误统一封装为结构化字段：`retryable`（布尔值，4xx 校验/鉴权错为 `false`，严禁 HTTP 客户端自动重试）、`error_code`、`field_diagnostics` 以及 `suggested_next_action`，通常能在第 2 轮把 80% 以上的参数错误直接收敛：
+
+```json
+// Before（诱发 11 轮盲目死循环）
+{ "error": "Error: Invalid request payload" }
+
+// After（可行动错误契约：模型第 2 轮直接自修正）
+{
+  "ok": false,
+  "retryable": false,
+  "error_code": "INVALID_DATE_FORMAT",
+  "field_diagnostics": { "start_date": "got '12/01/2026', expected ISO-8601 'YYYY-MM-DD'" },
+  "suggested_next_action": "Re-call query_billing_ledger with start_date='2026-12-01' without retrying raw payload."
+}
+```
+
 2. **运行时 Doom-Loop 指纹熔断器**：在 Agent Harness 维护当前会话的工具调用窗口，计算规范化签名 `(tool_name, canonical_args_hash, error_signature)`。同一签名连续报错 **2 次** 时，拦截工具执行并向模型注入系统纠偏提示（强制切换路径或向用户澄清）；连续 **3 次** 或同一工具在无新观测进展下累计失败达阈值，直接触发硬熔断退出循环。
 3. **三重硬熔断 + 85% 软预算优雅收尾**：在代码层强制绑定三把独立闸刀——`max_steps`、`max_session_cost_usd`（85% 软水位时**保持静态 `tools` 前缀不变以免再次击穿 KV Cache**，改为尾部追加收敛指令并通过 `tool_choice: "none"` 或运行时策略层阻断新工具派发，触发 1 轮 Final Synthesis 总结已获取事实；100% 硬水位立即中止）以及全链路透传的 `wall_clock_deadline_ts`（单次工具超时取 `min(tool_timeout, remaining_ms - reserve_ms)`），彻底消灭“烧光钱换来空白 504”。
-4. **Append-Only 前缀缓存纪律与 CI 门禁**：严禁在 System Prompt 头部或工具列表前插入秒级时间戳、`request_id`、A/B 调试随机数；工具 Schema 按名称确定性字典序排列且参数字段顺序冻结；把动态时间、实时余额统一后置到最新 User 消息或粗粒度到小时；在 CI 中加入 **Prefix Byte-Stability 单元测试**（连续构造两轮请求，断言截至上一轮末尾的序列化字节前缀完全一致），并对生产 `prompt_cache_hit_rate` 配置低于 60% 持续 5 分钟的 P1 告警。
+4. **Append-Only 前缀缓存纪律与 CI 门禁**：严禁在 System Prompt 头部或工具列表前插入秒级时间戳、`request_id`、A/B 调试随机数；工具 Schema 按名称确定性字典序排列且参数字段顺序冻结；把动态时间、实时余额统一后置到最新 User 消息或粗粒度到小时；在 CI 中加入 **Prefix Byte-Stability 单元测试**（连续构造两轮请求，断言截至上一轮末尾的序列化字节前缀完全一致），并对生产 `prompt_cache_hit_rate` 配置低于 60% 持续 5 分钟的 SEV-1 告警。
 
 </div>
 
@@ -221,7 +250,7 @@ $$
 </div>
 </AnswerLadder>
 
-<Callout type="pitfall" title="常见隐形放大器：外层重试策略与内层 Agent 循环的“双层共振”" priority="P0">
+<Callout type="pitfall" title="常见隐形放大器：外层重试策略与内层 Agent 循环的“双层共振”">
 很多团队排查完模型循环后，忽略了 HTTP 客户端自带的 3 次重试和任务队列的 3 次死信重试：内层模型自己重试 10 轮 × 工具层网络重试 3 次 × 上层 Worker 超时重入队 3 次，一个坏请求瞬间就能对下游业务库打成 **90 倍重试风暴**。工程铁律：确定性参数/业务错（4xx）在工具层零重试；网络瞬时错（429/503）仅在单层做有界退避重试；所有写工具强制带幂等键。
 </Callout>
 
@@ -264,7 +293,7 @@ $$
   question="排障 5 分钟后突然发现，陷入死循环反复调用的不是只读查账接口，而是 create_refund 或 send_notification 这类写接口，而且当时没加幂等键，现在怎么应急止损和核账？"
 >
 
-一旦涉及非幂等写副作用，故障级别立即升至 **P0 资损事故**，按四步处置：
+一旦涉及非幂等写副作用，故障级别立即升至 **SEV-0 资损事故**，按四步处置：
 
 1. **立刻切断写工具执行闸门**：在 Tool Gateway 直接将涉事写工具切换为 Deny 或降级成人工工单队列（Tier 1 草稿），先确保零新增重复写请求。
 2. **基于 Trace ID 导出受影响范围**：从 OTel `execute_tool` Span 与下游业务写日志中按时间窗拉出所有 `call_count > 1` 的 `(conversation_id, order_id)` 清单，交给账务/业务对账脚本识别重复入账记录并启动冲正流程。

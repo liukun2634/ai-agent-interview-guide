@@ -11,7 +11,7 @@
 >
   <title id="trifecta-title">致命三角（The Lethal Trifecta）与控制/数据流隔离架构</title>
   <desc id="trifecta-desc">
-    左侧用三圆维恩交集展示致命三角：访问私密数据、暴露于不可信外部输入、具备外部写或外发能力三者齐聚形成高危外泄区；右侧展示拆断三角的双泳道架构：不可信外部内容进入隔离数据泳道（Quarantined Data Lane），经结构化提取与冷炭灰虚线策略闸门后才进入特权控制泳道（Privileged Control Lane）。
+    左侧用三圆维恩交集展示致命三角：访问私密数据、暴露于不可信外部输入、具备外部写或外发能力三者齐聚形成高危外泄区；右侧展示拆断三角的双泳道架构：不可信外部内容进入隔离数据泳道（Quarantined Data Lane），经受限提取模型与策略 Schema 闸门后才进入特权控制泳道（Privileged Control Lane）。
   </desc>
 
   <defs>
@@ -63,6 +63,7 @@
 
   <!-- Canvas -->
   <rect
+    class="diag-canvas-bg"
     x="1"
     y="1"
     width="918"
@@ -73,11 +74,11 @@
     stroke-width="1"
   />
 
-  <!-- Title Bar -->
-  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
-    致命三角（The Lethal Trifecta）与控制 / 数据流隔离
+  <!-- Blueprint Header -->
+  <text x="26" y="30" font-size="11.5" font-weight="700" letter-spacing="0.06em" class="diag-mono" fill="var(--accent)">
+    BLUEPRINT 08 · LETHAL TRIFECTA &amp; DUAL-LANE ISOLATION
   </text>
-  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+  <text x="894" y="30" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
     三要素叠加必生提示词注入外泄 · 架构级拆断优于事后拦截
   </text>
   <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
@@ -103,9 +104,9 @@
     cy="188"
     r="92"
     fill="var(--diag-data-fill)"
-    fill-opacity="0.58"
+    fill-opacity="0.48"
     stroke="var(--diag-data-stroke)"
-    stroke-width="1.8"
+    stroke-width="2"
   />
 
   <!-- Venn Circle 2 (Bottom-Left): Untrusted External Input -->
@@ -114,9 +115,9 @@
     cy="292"
     r="92"
     fill="var(--diag-threat-fill)"
-    fill-opacity="0.58"
+    fill-opacity="0.48"
     stroke="var(--diag-threat-stroke)"
-    stroke-width="1.8"
+    stroke-width="2"
   />
 
   <!-- Venn Circle 3 (Bottom-Right): External State Change / Exfiltration -->
@@ -125,9 +126,9 @@
     cy="292"
     r="92"
     fill="var(--diag-exec-fill)"
-    fill-opacity="0.58"
+    fill-opacity="0.48"
     stroke="var(--diag-exec-stroke)"
-    stroke-width="1.8"
+    stroke-width="2"
   />
 
   <!-- Non-Overlapping Labels inside each Venn Crescent -->
@@ -319,12 +320,3 @@
     <text x="544" y="11" font-size="11" fill="var(--text-muted)">特权控制泳道</text>
   </g>
 </svg>
-
-<style>
-  .trifecta-svg {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-  .diag-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-</style>

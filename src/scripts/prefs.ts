@@ -6,7 +6,6 @@ export type ProgressStatus = 'mastered' | 'flagged';
 
 export interface UserPrefs {
   theme?: ThemeMode;
-  p0Only: boolean;
   recallMode: boolean;
 }
 
@@ -15,15 +14,14 @@ export type ProgressMap = Record<string, ProgressStatus>;
 export function readPrefs(): UserPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { p0Only: false, recallMode: false };
+    if (!raw) return { recallMode: false };
     const parsed = JSON.parse(raw) as Partial<UserPrefs>;
     return {
       theme: parsed.theme === 'dark' || parsed.theme === 'light' ? parsed.theme : undefined,
-      p0Only: Boolean(parsed.p0Only),
       recallMode: Boolean(parsed.recallMode),
     };
   } catch {
-    return { p0Only: false, recallMode: false };
+    return { recallMode: false };
   }
 }
 
@@ -87,7 +85,6 @@ export function applyPrefsToDOM(prefs: UserPrefs): void {
   const root = document.documentElement;
   const theme = getEffectiveTheme(prefs);
   root.setAttribute('data-theme', theme);
-  root.setAttribute('data-p0-only', prefs.p0Only ? 'true' : 'false');
 
   document.querySelectorAll<HTMLButtonElement>('[data-theme-toggle]').forEach((btn) => {
     btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
@@ -95,11 +92,6 @@ export function applyPrefsToDOM(prefs: UserPrefs): void {
       'title',
       theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'
     );
-  });
-
-  document.querySelectorAll<HTMLButtonElement>('[data-p0-toggle]').forEach((btn) => {
-    btn.setAttribute('aria-pressed', prefs.p0Only ? 'true' : 'false');
-    btn.classList.toggle('is-active', prefs.p0Only);
   });
 
   const recallScope = document.querySelector<HTMLElement>('[data-recall-scope]');
@@ -155,27 +147,127 @@ export function syncProgressToDOM(map: ProgressMap): void {
   });
 }
 
+const LANG_LABEL_MAP: Record<string, string> = {
+  ts: 'TypeScript',
+  typescript: 'TypeScript',
+  tsx: 'TSX',
+  js: 'JavaScript',
+  javascript: 'JavaScript',
+  jsx: 'JSX',
+  py: 'Python',
+  python: 'Python',
+  json: 'JSON',
+  jsonc: 'JSONC',
+  yaml: 'YAML',
+  yml: 'YAML',
+  sql: 'SQL',
+  sh: 'Shell',
+  bash: 'Bash',
+  zsh: 'Shell',
+  shell: 'Shell',
+  powershell: 'PowerShell',
+  pwsh: 'PowerShell',
+  http: 'HTTP',
+  dockerfile: 'Dockerfile',
+  docker: 'Dockerfile',
+  md: 'Markdown',
+  markdown: 'Markdown',
+  mdx: 'MDX',
+  html: 'HTML',
+  css: 'CSS',
+  go: 'Go',
+  rust: 'Rust',
+  rs: 'Rust',
+  text: 'Plain Text',
+  plaintext: 'Plain Text',
+  txt: 'Plain Text',
+};
+
+const COPY_ICON_SVG =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const CHECK_ICON_SVG =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+function normalizeLangLabel(raw: string | null): string {
+  if (!raw) return 'Code';
+  const key = raw.trim().toLowerCase();
+  return LANG_LABEL_MAP[key] ?? raw.toUpperCase();
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function initCodeCopyButtons(): void {
   document.querySelectorAll<HTMLPreElement>('pre.astro-code').forEach((pre) => {
-    if (pre.querySelector('.code-copy-btn')) return;
+    if (pre.closest('.code-block')) return;
+
+    const rawLang =
+      pre.getAttribute('data-language') ||
+      pre.querySelector('code')?.className.match(/language-([\w-]+)/)?.[1] ||
+      'text';
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'code-block';
+
+    const bar = document.createElement('div');
+    bar.className = 'code-block-bar';
+
+    const pill = document.createElement('span');
+    pill.className = 'code-lang-pill';
+    pill.textContent = normalizeLangLabel(rawLang);
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'code-copy-btn';
-    btn.textContent = '复制';
     btn.setAttribute('aria-label', '复制代码块');
+    btn.innerHTML = `${COPY_ICON_SVG}<span>复制</span>`;
+
+    let resetTimer = 0;
     btn.addEventListener('click', async () => {
       const code = pre.querySelector('code')?.textContent ?? pre.textContent ?? '';
-      try {
-        await navigator.clipboard.writeText(code);
-        btn.textContent = '已复制';
-        window.setTimeout(() => {
-          btn.textContent = '复制';
-        }, 1600);
-      } catch {
-        btn.textContent = '复制失败';
+      const ok = await copyTextWithFallback(code);
+      window.clearTimeout(resetTimer);
+      if (ok) {
+        btn.classList.add('is-copied');
+        btn.innerHTML = `${CHECK_ICON_SVG}<span>已复制</span>`;
+      } else {
+        btn.innerHTML = `${COPY_ICON_SVG}<span>复制失败</span>`;
       }
+      resetTimer = window.setTimeout(() => {
+        btn.classList.remove('is-copied');
+        btn.innerHTML = `${COPY_ICON_SVG}<span>复制</span>`;
+      }, 1700);
     });
-    pre.appendChild(btn);
+
+    bar.appendChild(pill);
+    bar.appendChild(btn);
+
+    pre.parentNode?.insertBefore(wrapper, pre);
+    wrapper.appendChild(bar);
+    wrapper.appendChild(pre);
   });
 }
 
@@ -214,14 +306,6 @@ export function initSitePrefs(): void {
       const current = getEffectiveTheme(readPrefs());
       const next: ThemeMode = current === 'dark' ? 'light' : 'dark';
       applyPrefsToDOM(writePrefs({ theme: next }));
-    });
-  });
-
-  // Global "仅看 P0" toggle
-  document.querySelectorAll<HTMLButtonElement>('[data-p0-toggle]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const cur = readPrefs();
-      applyPrefsToDOM(writePrefs({ p0Only: !cur.p0Only }));
     });
   });
 
@@ -270,30 +354,24 @@ export function initSitePrefs(): void {
     });
   });
 
-  // PriorityBlock inline expand/collapse override
-  document.querySelectorAll<HTMLButtonElement>('[data-priority-block-toggle]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const block = btn.closest<HTMLElement>('[data-priority-block]');
-      if (!block) return;
-      const expanded = block.getAttribute('data-expanded') === 'true';
-      block.setAttribute('data-expanded', expanded ? 'false' : 'true');
-      btn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
-    });
-  });
-
-  // Copy permalink buttons (DiagramFrame)
+  // Copy permalink buttons (DiagramFrame) — preserves inline SVG icon!
   document.querySelectorAll<HTMLButtonElement>('[data-copy-permalink]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const hash = btn.getAttribute('data-copy-permalink') ?? '';
       const url = `${window.location.origin}${window.location.pathname}${hash}`;
-      try {
-        await navigator.clipboard.writeText(url);
-        const orig = btn.textContent;
-        btn.textContent = '已复制链接';
-        window.setTimeout(() => {
-          btn.textContent = orig;
-        }, 1500);
-      } catch {
+      const labelEl = btn.querySelector<HTMLElement>('[data-copy-label]');
+      const ok = await copyTextWithFallback(url);
+      if (ok) {
+        btn.classList.add('is-copied');
+        if (labelEl) {
+          const orig = labelEl.textContent;
+          labelEl.textContent = '已复制';
+          window.setTimeout(() => {
+            btn.classList.remove('is-copied');
+            labelEl.textContent = orig;
+          }, 1500);
+        }
+      } else {
         window.location.hash = hash;
       }
     });

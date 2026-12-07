@@ -2,6 +2,9 @@ import { getCollection, type CollectionEntry } from 'astro:content';
 import { entryHref, withBase } from './paths';
 
 export type Priority = 'P0' | 'P1' | 'P2';
+export type Severity = 'SEV-1' | 'SEV-2';
+export type TargetLevel = 'L4' | 'L5' | 'L6';
+export type CodeLanguage = 'ts' | 'python';
 export type CollectionKey = 'guides' | 'knowledge' | 'questions' | 'cases';
 export type DomainId =
   | '01-runtime'
@@ -13,14 +16,21 @@ export type DomainId =
   | '07-observability-ops'
   | '08-system-design';
 export type QuestionType = 'conceptual' | 'coding' | 'debugging' | 'system-design';
-export type PostmortemId = 'PM-01' | 'PM-02' | 'PM-03' | 'PM-04' | 'PM-05' | 'PM-06';
+export type PostmortemId =
+  | 'PM-01'
+  | 'PM-02'
+  | 'PM-03'
+  | 'PM-04'
+  | 'PM-05'
+  | 'PM-06'
+  | 'PM-07'
+  | 'PM-08';
 
 export interface DomainMeta {
   id: DomainId;
   num: string;
   label: string;
   shortLabel: string;
-  priority: Priority;
   tagline: string;
   firstSlug: string;
 }
@@ -28,7 +38,6 @@ export interface DomainMeta {
 export interface DomainSummary extends DomainMeta {
   href: string;
   totalCount: number;
-  p0Count: number;
   questionCount: number;
 }
 
@@ -44,7 +53,7 @@ export interface PostmortemMeta {
   title: string;
   anchor: string;
   category: string;
-  severity: 'P0' | 'P1';
+  severity: Severity;
 }
 
 export interface NavItem {
@@ -54,7 +63,6 @@ export interface NavItem {
   title: string;
   shortTitle: string;
   href: string;
-  priority: Priority;
   order: number;
   estimatedMinutes: number;
   domain?: DomainId;
@@ -83,10 +91,38 @@ export interface RelatedLinkCard {
   title: string;
   summary: string;
   href: string;
-  priority: Priority;
   collection: CollectionKey | 'postmortem';
   collectionLabel: string;
   badgeText?: string;
+  metaLabel?: string;
+}
+
+export function formatLevels(levels: readonly string[]): string {
+  if (!levels || levels.length === 0) return '';
+  const unique = Array.from(new Set(levels));
+  if (unique.length === 1) return unique[0];
+  if (unique.length === 3 && unique.includes('L4') && unique.includes('L5') && unique.includes('L6')) {
+    return 'L4–L6';
+  }
+  if (unique.length === 2) {
+    if (unique.includes('L4') && unique.includes('L5')) return 'L4–L5';
+    if (unique.includes('L5') && unique.includes('L6')) return 'L5–L6';
+  }
+  return unique.join(' / ');
+}
+
+export function formatCodeLanguages(langs: readonly CodeLanguage[]): string {
+  if (!langs || langs.length === 0) return '';
+  return langs.map((l) => (l === 'ts' ? 'TS' : 'Py')).join(' · ');
+}
+
+export function extractQuestionCode(slug: string, fallbackOrder?: number): string {
+  const m = slug.match(/(?:^|\/)(q\d+)/i);
+  if (m) return m[1].toUpperCase();
+  if (typeof fallbackOrder === 'number') {
+    return `Q${String(fallbackOrder).padStart(2, '0')}`;
+  }
+  return 'Q';
 }
 
 export const COLLECTION_LABELS: Record<CollectionKey, string> = {
@@ -102,7 +138,6 @@ export const DOMAINS: DomainMeta[] = [
     num: '01',
     label: 'Agent 运行时与执行循环',
     shortLabel: '运行时循环',
-    priority: 'P0',
     tagline: 'Agent Harness 循环、Durable Checkpointing、推理预算与受限解码税',
     firstSlug: '01-runtime/agent-loop',
   },
@@ -111,7 +146,6 @@ export const DOMAINS: DomainMeta[] = [
     num: '02',
     label: '工具调用、CodeAct 与 MCP',
     shortLabel: '工具与 MCP',
-    priority: 'P0',
     tagline: '渐进披露、CodeAct、MCP 生产安全、A2A 边界与执行沙箱隔离',
     firstSlug: '02-tools-mcp/tool-calling-and-codeact',
   },
@@ -120,7 +154,6 @@ export const DOMAINS: DomainMeta[] = [
     num: '03',
     label: '上下文工程与记忆系统',
     shortLabel: '上下文与记忆',
-    priority: 'P0',
     tagline: 'KV Cache 前缀命中、Compaction 策略、Files-as-Memory 与 Agentic RAG',
     firstSlug: '03-context-memory/context-engineering',
   },
@@ -129,7 +162,6 @@ export const DOMAINS: DomainMeta[] = [
     num: '04',
     label: '规划、验证与多智能体编排',
     shortLabel: '规划与多智能体',
-    priority: 'P1',
     tagline: '外部验证闭环、多智能体上下文隔离拓扑与级联失效防控',
     firstSlug: '04-planning-multi-agent/planning-and-reflection',
   },
@@ -138,7 +170,6 @@ export const DOMAINS: DomainMeta[] = [
     num: '05',
     label: '评测工程与后训练飞轮',
     shortLabel: '评测与后训练',
-    priority: 'P0',
     tagline: 'Trajectory 评测、pass@k vs pass^k、Judge 校准与 SFT/RFT/RL 边界',
     firstSlug: '05-eval-posttraining/agent-evaluation',
   },
@@ -147,7 +178,6 @@ export const DOMAINS: DomainMeta[] = [
     num: '06',
     label: '安全边界、护栏与 HITL',
     shortLabel: '安全与护栏',
-    priority: 'P0',
     tagline: '间接提示注入、Lethal Trifecta 控制流隔离、Policy-as-Code 与分级审批',
     firstSlug: '06-safety-security/prompt-injection-trifecta',
   },
@@ -156,7 +186,6 @@ export const DOMAINS: DomainMeta[] = [
     num: '07',
     label: '可观测性、延迟与成本工程',
     shortLabel: '观测与运维',
-    priority: 'P0',
     tagline: 'OpenTelemetry 语义追踪、Token/延迟建模、模型路由与三重硬熔断',
     firstSlug: '07-observability-ops/observability-and-tracing',
   },
@@ -165,7 +194,6 @@ export const DOMAINS: DomainMeta[] = [
     num: '08',
     label: '端到端 Agent 系统设计',
     shortLabel: '系统设计',
-    priority: 'P0',
     tagline: '面试白板 6 步骨架、L4/L5/L6 分层评分标准与核心架构权衡',
     firstSlug: '08-system-design/agent-system-design-playbook',
   },
@@ -214,42 +242,56 @@ export const POSTMORTEMS: Record<PostmortemId, PostmortemMeta> = {
     title: '死循环与重试风暴导致预算击穿',
     anchor: 'pm-01',
     category: '运行时与终止边界',
-    severity: 'P0',
+    severity: 'SEV-1',
   },
   'PM-02': {
     id: 'PM-02',
     title: 'KV Cache 前缀静默失效与账单暴涨',
     anchor: 'pm-02',
     category: '上下文与成本',
-    severity: 'P0',
+    severity: 'SEV-1',
   },
   'PM-03': {
     id: 'PM-03',
     title: '致命三角间接注入导致数据外泄',
     anchor: 'pm-03',
     category: '安全与隔离边界',
-    severity: 'P0',
+    severity: 'SEV-1',
   },
   'PM-04': {
     id: 'PM-04',
     title: 'MCP Schema 膨胀导致工具误调用',
     anchor: 'pm-04',
     category: '工具路由与协议',
-    severity: 'P0',
+    severity: 'SEV-1',
   },
   'PM-05': {
     id: 'PM-05',
     title: '多 Agent Handoff 丢包与传话失真',
     anchor: 'pm-05',
     category: '多智能体编排',
-    severity: 'P1',
+    severity: 'SEV-2',
   },
   'PM-06': {
     id: 'PM-06',
     title: '未校准 Judge 放行线上静默回归',
     anchor: 'pm-06',
     category: '评测与回归门禁',
-    severity: 'P1',
+    severity: 'SEV-2',
+  },
+  'PM-07': {
+    id: 'PM-07',
+    title: '沙箱 IMDS SSRF 与环境变量明文凭据外泄',
+    anchor: 'pm-07',
+    category: '执行沙箱与基础设施安全',
+    severity: 'SEV-1',
+  },
+  'PM-08': {
+    id: 'PM-08',
+    title: '长会话 Compaction 抹除硬约束与孤立 tool_call_id 死锁',
+    anchor: 'pm-08',
+    category: '上下文压缩与流式协议',
+    severity: 'SEV-1',
   },
 };
 
@@ -280,9 +322,6 @@ export function getDomainSummaries(bundle: AllContentBundle): DomainSummary[] {
       .filter((k) => k.data.domain === domain.id)
       .sort((a, b) => a.data.order - b.data.order);
     const qItems = bundle.questions.filter((q) => q.data.domain === domain.id);
-    const p0Count =
-      kItems.filter((k) => k.data.priority === 'P0').length +
-      qItems.filter((q) => q.data.priority === 'P0').length;
     const firstEntry = kItems[0];
     const firstSlug = firstEntry ? firstEntry.id : domain.firstSlug;
     const href = firstEntry
@@ -294,7 +333,6 @@ export function getDomainSummaries(bundle: AllContentBundle): DomainSummary[] {
       firstSlug,
       href,
       totalCount: kItems.length,
-      p0Count,
       questionCount: qItems.length,
     };
   });
@@ -311,7 +349,6 @@ function toNavItem<K extends CollectionKey>(
     title: entry.data.title,
     shortTitle: entry.data.shortTitle ?? entry.data.title,
     href: entryHref(collection, entry.id),
-    priority: entry.data.priority,
     order: entry.data.order,
     estimatedMinutes: entry.data.estimatedMinutes,
   };
@@ -435,6 +472,25 @@ export function getPostmortemGalleryHref(
   return withBase(`/cases/#${anchor}`);
 }
 
+export function getPublishedPostmortems(
+  bundle: AllContentBundle
+): Array<PostmortemMeta & { href: string }> {
+  const gallery = bundle.cases.find((c) => c.data.caseType === 'postmortem-gallery');
+  const body = gallery?.body ?? '';
+  return (Object.keys(POSTMORTEMS) as PostmortemId[])
+    .filter((id) => {
+      const anchor = POSTMORTEMS[id].anchor;
+      if (!body) {
+        return Number(id.slice(-2)) <= 6;
+      }
+      return body.includes(`id="${anchor}"`) || body.includes(`id='${anchor}'`);
+    })
+    .map((id) => ({
+      ...POSTMORTEMS[id],
+      href: getPostmortemGalleryHref(bundle, id),
+    }));
+}
+
 export function resolveRelatedItems(
   refs: {
     relatedKnowledge?: string[];
@@ -458,9 +514,9 @@ export function resolveRelatedItems(
         title: found.data.title,
         summary: found.data.summary,
         href: entryHref('knowledge', found.id),
-        priority: found.data.priority,
         collection: 'knowledge',
         collectionLabel: DOMAIN_MAP[found.data.domain]?.shortLabel ?? '知识体系',
+        metaLabel: `${found.data.estimatedMinutes} min`,
       });
     }
   }
@@ -473,10 +529,11 @@ export function resolveRelatedItems(
         title: found.data.title,
         summary: found.data.summary,
         href: entryHref('questions', found.id),
-        priority: found.data.priority,
         collection: 'questions',
         collectionLabel:
           QUESTION_TYPE_MAP[found.data.questionType]?.shortLabel ?? '实战真题',
+        badgeText: extractQuestionCode(found.id, found.data.order),
+        metaLabel: formatLevels(found.data.targetLevels),
       });
     }
   }
@@ -489,10 +546,10 @@ export function resolveRelatedItems(
         title: found.data.title,
         summary: found.data.summary,
         href: entryHref('cases', found.id),
-        priority: found.data.priority,
         collection: 'cases',
         collectionLabel:
           found.data.caseType === 'postmortem-gallery' ? '故障复盘库' : '生产案例',
+        metaLabel: `${found.data.estimatedMinutes} min`,
       });
     }
   }
@@ -505,10 +562,10 @@ export function resolveRelatedItems(
         title: `${meta.id} · ${meta.title}`,
         summary: `典型线上故障解剖：${meta.category}`,
         href: getPostmortemGalleryHref(bundle, meta.id),
-        priority: meta.severity,
         collection: 'postmortem',
         collectionLabel: '故障复盘',
         badgeText: meta.id,
+        metaLabel: meta.severity,
       });
     }
   }

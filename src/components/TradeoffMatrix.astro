@@ -17,12 +17,12 @@ const { columns, rows, caption, snapshotNote } = Astro.props;
 
 <figure class="tradeoff-matrix my-6 surface-card overflow-hidden">
   {caption && (
-    <div class="border-b px-4 py-2.5 text-sm font-bold" style="border-color: var(--border-subtle); background-color: var(--bg-subtle); color: var(--text-primary)">
+    <div class="border-b px-4 py-2.5 text-sm font-bold" style="border-color: var(--border-subtle); background-color: var(--bg-surface); color: var(--text-primary)">
       {caption}
     </div>
   )}
 
-  <div class="overflow-x-auto">
+  <div class="table-scroll-wrap">
     <table class="tm-table !m-0 !border-0 !rounded-none w-full">
       <thead>
         <tr>

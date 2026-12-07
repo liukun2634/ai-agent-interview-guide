@@ -1,6 +1,5 @@
 ---
 import type { RelatedLinkCard } from '@lib/navigation';
-import PriorityBadge from './PriorityBadge.astro';
 
 interface Props {
   items: RelatedLinkCard[];
@@ -10,7 +9,7 @@ const { items } = Astro.props;
 ---
 
 {items.length > 0 && (
-  <section class="related-footer mt-12 pt-8 border-t" style="border-color: var(--border-subtle)" aria-label="延伸关联考点">
+  <section class="related-footer mt-10 pt-7 border-t" style="border-color: var(--border-subtle)" aria-label="延伸关联内容">
     <h2 class="text-base font-bold mb-4" style="color: var(--text-primary)">
       延伸关联 · 知识 / 真题 / 故障闭环
     </h2>
@@ -21,10 +20,31 @@ const { items } = Astro.props;
           class="rf-card surface-card block p-4 transition-colors"
         >
           <div class="flex items-center justify-between gap-2 mb-1.5">
-            <span class="text-[11px] font-semibold px-2 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
-              {item.collectionLabel}
-            </span>
-            <PriorityBadge level={item.priority} compact />
+            <div class="flex items-center gap-1.5">
+              {item.badgeText && (
+                <span class:list={[
+                  'meta-chip meta-chip--mono',
+                  item.collection === 'postmortem' ? 'meta-chip--sev1' : '',
+                ]}>
+                  {item.badgeText}
+                </span>
+              )}
+              <span class="text-[11px] font-semibold" style="color: var(--text-muted)">
+                {item.collectionLabel}
+              </span>
+            </div>
+            {item.metaLabel && (
+              <span class:list={[
+                'text-[11px] font-mono',
+                item.metaLabel === 'SEV-1'
+                  ? 'meta-chip meta-chip--sev1'
+                  : item.metaLabel === 'SEV-2'
+                    ? 'meta-chip meta-chip--sev2'
+                    : '',
+              ]} style={item.metaLabel !== 'SEV-1' && item.metaLabel !== 'SEV-2' ? 'color: var(--text-muted)' : undefined}>
+                {item.metaLabel}
+              </span>
+            )}
           </div>
           <div class="text-sm font-bold mb-1" style="color: var(--text-primary)">
             {item.title}

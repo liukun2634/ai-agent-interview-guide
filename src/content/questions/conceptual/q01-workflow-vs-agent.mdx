@@ -2,7 +2,6 @@
 title: "面试官问：什么时候不该用 Agent，而该用确定性 Workflow？"
 shortTitle: "何时不该用 Agent"
 summary: "以最小自主权原则划清确定性工作流与开放式 Agent 的控制权边界，通过量化误差复利、延迟尾部与合规反例讲透何时拒绝自主循环，并给出确定性状态机包裹微代理的混合范式。"
-priority: P0
 order: 1
 estimatedMinutes: 12
 tags:
@@ -84,7 +83,7 @@ $$
 P_{\text{e2e}} = p^n
 $$
 
-代入一组现实工程数字就能直观看到差距：即使单步准确率高达 $p = 0.95$，跑满 $n = 10$ 步时端到端成功率已经跌至 $0.95^{10} \approx 59.9\%$；若拉长到 $n = 20$ 步，则骤降至 $35.8\%$。而在确定性 Workflow 中，状态迁移边由代码硬编码保证 $p_{\text{edge}} = 1.0$，模型的概率不确定性被严格锁在少数孤立节点里，再配合结构化输出校验与确定性回退（详见 [结构化输出与控制边界](/knowledge/01-runtime/structured-output-and-control/)），可将整条链路的失效率压缩一个数量级。
+代入一组现实工程数字就能直观看到差距：即使单步准确率高达 $p = 0.95$，跑满 $n = 10$ 步时端到端成功率已经跌至 $0.95^{10} \approx 59.9\%$；若拉长到 $n = 20$ 步，则骤降至 $35.8\%$。需要强调边界条件：**$P_{\text{e2e}} = p^n$ 适用于「静默跳过或无确定性检验」的脆弱步骤**（例如漏调一条合规核验规则，没人报错就溜过去了）；若某步配备了可观测外部验证器且允许最多 $r$ 次独立纠错重试，单步成功率可拉升至 $1 - (1 - p)^r$——这也恰恰解释了为什么有编译器/单测兜底的 Coding Agent 能跑 15 步，而缺乏确定性验证器的开放客服 Agent 跑 6 步就会崩盘。而在确定性 Workflow 中，状态迁移边由代码硬编码保证 $p_{\text{edge}} = 1.0$，模型的概率不确定性被严格锁在少数孤立节点里，再配合结构化输出校验与确定性回退（详见 [结构化输出与控制边界](/knowledge/01-runtime/structured-output-and-control/)），可将整条链路的失效率压缩一个数量级。
 
 同理看**延迟与成本方差**：固定 3 步 DAG 的端到端耗时与 Token 消耗都在窄区间内可预测；而开放循环往往呈显著右偏分布——均值 4 步，但 P99 可能飙到 20 步以上，一旦工具返回模糊报错还会叠加重试风暴，瞬间打穿 P95 SLA 与租户 TPM 配额（详见 [延迟、成本与可靠性建模](/knowledge/07-observability-ops/latency-cost-reliability/)）。
 
@@ -100,7 +99,23 @@ $$
 
 1. **外层确定性状态机（Control Shell）**：代码硬编码鉴权边界、业务主干阶段、三重硬预算（步数、Token、墙钟时间）、写操作幂等键与人工审批闸门（详见 [Agent 运行时执行循环](/knowledge/01-runtime/agent-loop/)）。
 2. **局部语义节点（LLM Operators）**：对字段抽取、情绪识别、文档摘要这类单步语义任务，只调一次带 Schema 约束的 LLM，不给循环权限。
-3. **内层受限微代理（Bounded Micro-Agent）**：仅把确实无法提前枚举路径的局部环节（例如「根据动态报错信息反查 2–4 个只读诊断接口定位根因」）封装为最多 4–5 步、仅配只读工具的子循环，执行完毕吐出强类型 JSON 交回外层状态机继续流转。
+3. **内层受限微代理（Bounded Micro-Agent）**：仅把确实无法提前枚举路径的局部环节（例如「根据动态报错信息反查 2–4 个只读诊断接口定位根因」）封装为最多 4–5 步、仅配只读工具的子循环，执行完毕吐出强类型退出契约交回外层状态机继续流转：
+
+```ts
+// 受限微代理交回外层确定性状态机的强类型退出契约
+type MicroAgentExit =
+  | {
+      outcome: 'resolved';
+      nextState: 'POLICY_EVAL' | 'MANUAL_REVIEW';
+      evidenceIds: string[];          // 必须引用真实工具返回句柄，防凭空捏造
+      extractedFacts: { orderId: string; rootCauseCode: 'CARRIER_LOST' | 'DAMAGED' | 'DELAY' };
+    }
+  | {
+      outcome: 'escalate';
+      reason: 'MAX_STEPS_EXCEEDED' | 'CONFLICTING_EVIDENCE' | 'INSUFFICIENT_INFO';
+      collectedContextRef: string;    // 交接给人工坐席的结构化诊断快照
+    };
+```
 
 ### 4. 快速选型决策树
 

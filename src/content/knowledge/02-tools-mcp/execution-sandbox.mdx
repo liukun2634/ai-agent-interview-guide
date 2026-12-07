@@ -2,9 +2,12 @@
 title: '代码与浏览器执行沙箱隔离设计'
 shortTitle: '执行沙箱与隔离'
 summary: '剖析原生 Docker 容器为何挡不住不可信 LLM 生成代码，定量对比 Docker+seccomp、gVisor、Firecracker MicroVM 与 Wasm 的隔离与性能权衡，并给出零凭据代注入、出网白名单与浏览器沙箱设计。'
-priority: 'P1'
 order: 6
 estimatedMinutes: 13
+targetLevels:
+  - 'L5'
+  - 'L6'
+studyTrack: 'deep-30d'
 tags:
   - 执行沙箱
   - Firecracker
@@ -30,10 +33,10 @@ relatedCases:
   - 'postmortems'
 postmortems:
   - 'PM-03'
+  - 'PM-07'
 ---
 
 import Callout from '@components/Callout.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 import DecisionFlow from '@components/DecisionFlow.astro';
 
@@ -44,11 +47,11 @@ import DecisionFlow from '@components/DecisionFlow.astro';
 许多早期产品直接拿原生 `docker run` 当沙箱，结果在安全审计时四面漏风：
 
 1. **共享宿主机 Linux 内核（Shared Kernel Escape Surface）**：Docker 本质只是基于 `namespaces`（视图隔离）和 `cgroups`（资源配额）的进程封装，所有容器共享同一套宿主机内核暴露的 300 多个系统调用（包括历史上频繁爆出提权漏洞的 `io_uring`、eBPF、netfilter、overlayfs）。只要不可信代码利用任意一个内核 CVE 完成提权逃逸，就能接管整台宿主机并读取同节点上所有其他租户的内存与代码。
-2. **云元数据服务（IMDS）SSRF 与内网横向移动**：默认容器网络拥有直连出网能力，LLM 被诱导执行一行 `curl http://169.254.169.254/latest/meta-data/iam/security-credentials/`，就能直接扒走宿主机 EC2/GCE 节点的云 IAM 临时凭据，或顺着 VPC 路由扫描内网 Redis、Kubernetes API Server 与内部数据库。
+2. **云元数据服务（IMDS）SSRF 与内网横向移动**：默认容器网络拥有直连出网能力，LLM 被诱导执行一行 `curl http://169.254.169.254/latest/meta-data/iam/security-credentials/`（或阿里云的 `100.100.100.200`），就能直接扒走宿主机节点的云 IAM 临时凭据，或顺着 VPC 路由扫描内网 Redis、Kubernetes API Server 与内部数据库（参见 [PM-07 沙箱 IMDS SSRF 与明文凭据外泄](/cases/postmortems/#pm-07)）。
 3. **危险挂载与跨租户残留**：误挂 `/var/run/docker.sock`（等价于交出宿主机 Root）、复用宿主机共享 `/tmp` 目录，或为了省启动耗时让不同用户的任务复用同一个长寿容器，都会导致敏感代码残留与持久化后门污染下一位租户。
-4. **环境变量直塞明文密钥（The `process.env` Trap）**：这是线上最常见也最惨痛的低级错误——为了方便沙箱内代码调用 GitHub、数据库或 LLM，直接把 `GITHUB_TOKEN`、`OPENAI_API_KEY` 塞进容器环境变量。任何被诱导执行 `env`、`cat /proc/self/environ` 或打印异常栈的脚本，都能瞬间把明文凭据外泄（参见 [PM-03 致命三角数据外泄](/cases/postmortems/#pm-03)）。
+4. **环境变量直塞明文密钥（The `process.env` Trap）**：这是线上最常见也最惨痛的低级错误——为了方便沙箱内代码调用 GitHub、数据库或 LLM，直接把 `GITHUB_TOKEN`、`OPENAI_API_KEY` 塞进容器环境变量。任何被诱导执行 `env`、`cat /proc/self/environ` 或打印异常栈的脚本，都能瞬间把明文凭据外泄（参见 [PM-03](/cases/postmortems/#pm-03) 与 [PM-07](/cases/postmortems/#pm-07)）。
 
-<Callout type="must-know" title="容器是打包与资源边界，不是多租户不可信代码的安全边界" priority="P0">
+<Callout type="must-know" title="容器是打包与资源边界，不是多租户不可信代码的安全边界">
   面试时给出清晰的分层判据：**标准容器解决的是“依赖一致与资源限流”，无法提供硬内核隔离。** 一旦沙箱需要运行任意不可信 LLM 生成代码或多租户并发执行，必须升级到用户态内核拦截（gVisor）、硬件虚拟化微虚拟机（Firecracker）或能力隔离运行时（Wasm/Isolate），并配合零明文凭据代理。
 </Callout>
 
@@ -56,7 +59,7 @@ import DecisionFlow from '@components/DecisionFlow.astro';
 
 生产架构里没有免费的安全——更强的内核隔离几乎总是伴随着冷启动延迟、系统调用性能税或生态兼容性的权衡：
 
-1. **加固容器（Docker + 非 root + 只读 RootFS + `cap-drop=ALL` + seccomp-bpf）**：启动仅 50–200ms、近乎零性能损耗、完整 Linux 兼容性；但依然共享宿主机内核，**只适合单租户受控内网，或作为外层独立 VM 之内的二次加固**。
+1. **加固容器（Docker + 非 root + 只读 RootFS + `cap-drop=ALL` + seccomp-bpf）**：启动仅 50–200ms、近乎零性能损耗、完整 Linux 兼容性；但依然共享宿主机内核，**只适合单租户受控内网，或作为外层独立 VM 之内的二次加固**。最低限度的容器加固基线必须包含：`--cap-drop=ALL`、`--security-opt=no-new-privileges:true`、`--read-only`（只读根文件系统 + 受限大小 `tmpfs`）、`--pids-limit=128`、`--memory-swap` 与内存相等（即 `memory.swap.max=0`）、禁用特权与默认 seccomp-bpf 策略。
 2. **用户态内核（gVisor / `runsc`）**：用内存安全语言编写的用户态内核 Sentry 截获容器绝大部分 syscall 并自行实现，只向宿主机内核透传极窄的受限系统调用集合。冷启动约 100–300ms，单沙箱额外内存底噪约 15–30MB，直接作为 Kubernetes `RuntimeClass` 即可落地无需 KVM 裸金属。主要代价是**高频 syscall / 小文件 I/O 负载**（如大型代码库 `git status`、大量动态链接编译）存在可观的性能折损，极少数冷门内核接口不兼容。
 3. **微虚拟机（Firecracker MicroVM / Cloud Hypervisor / Kata）**：借助硬件虚拟化（KVM）为每个沙箱分配**完全独立的 Guest Linux 内核**，把宿主机攻击面压到极简的 Rust VMM 层。全冷启动约 300ms–1s，而配合内存快照恢复（Snapshot Restore / Warm Pool）可将唤醒延迟压至 **125ms 左右甚至更低**；单 VM 虚拟化底噪低至 5–15MB 内存（不含 Guest 自身内存），原生 Linux 与二进制兼容性几乎 100%。代价是对宿主机有 KVM / 裸金属基础设施门槛，且快照镜像与虚拟网络运维复杂度显著高于普通容器。
 4. **WebAssembly（WASI） / V8 Isolate**：依靠软件故障隔离与**显式能力安全（Capability-Based Security）**——默认零文件权限、零网络权限，只有宿主显式注入的句柄才可访问。冷启动可达 **低于 5ms**，内存开销按百 KB 至数 MB 计，单机可承载数千并发；唯一硬短板是**原生生态兼容性**——跑纯 JS/TS/Rust/轻量表达式极其丝滑，但无法直接跑原生 `bash`、`pytest`（含 C/C++ 扩展）、`gcc` 或完整浏览器。
@@ -120,18 +123,16 @@ import DecisionFlow from '@components/DecisionFlow.astro';
 
 即便上了 Firecracker MicroVM，如果沙箱本身网络裸奔或者环境变量里躺着生产 API Key，攻击者根本不需要做内核逃逸——直接通过合法网络把密钥和工作区源码打包发走就够了。完整沙箱必须把**计算隔离、网络边界、凭据边界与生命周期**打包设计：
 
-### 1. 零明文密钥架构：Proxy-Injected Credentials（外置凭据代注入）
+### 1. 零明文密钥架构：TLS-Terminating MITM Proxy vs vsock/UDS 反向代理
 
 黄金铁律：**沙箱内部（环境变量、磁盘文件、进程内存）永远不得出现任何真实长期凭据。**
 
-正确拓扑是让沙箱处于**无默认外网路由的隔离网络命名空间**中，所有出站流量唯一出口是宿主机侧的 **Egress Credential Proxy**（通过 Unix Domain Socket、vsock 或受控本地代理端口通信）：
+面试中常被追问一个底层细节：“普通 `HTTPS_PROXY` 走 `HTTP CONNECT` 隧道，TLS 载荷是端到端加密的，宿主机代理根本看不到 URL 路径和 `Authorization` 头，怎么替换凭据？” 生产落地只有两条严格正确的代理架构：
 
-1. 沙箱内仅注入一个无权限的短时效替身令牌（如 `GITHUB_TOKEN=sandbox_ephemeral_token_9f2a`），且把代理地址配置为 `HTTPS_PROXY`；
-2. 沙箱发起 `GET https://api.github.com/repos/acme/app/issues` 请求到达宿主机代理；
-3. 代理先校验目标域名与路径是否在当前任务的精确白名单内；再执行 DNS 解析并校验**解析后的实际 IP 绝对不属于私网段或云元数据网段**（封死 DNS Rebinding 绕过）；
-4. 全部放行后，代理在宿主机内存中把请求头里的替身令牌替换为真实短期受限 Token，再转发给上游；如果沙箱里的恶意代码试图请求 `https://evil.example.com`，代理直接 `403` 拒断，且绝不会注入任何真实密钥。
+- **模式 A：vsock / UDS 反向代理（最推荐，无 CA 证书痛点）**：沙箱内彻底关闭公网路由，将上游端点重写为受控本地反向代理（例如 `GITHUB_API_URL=http://127.0.0.1:18080/github` 经由 `vsock` / Unix Domain Socket 直连宿主机）；沙箱到宿主机通道位于隔离内核边界内，宿主机代理校验精确路径与替身令牌后，**由宿主机发起对外的真实 HTTPS/TLS 连接并注入短期真密钥**。无需在沙箱镜像里安装自定义根证书，也不怕 Python `certifi` / Go / Rust 工具忽略系统 CA。
+- **模式 B：TLS 终结中间人代理（TLS-Terminating MITM Proxy）**：若必须兼容无法改 Base URL 的第三方 CLI（只能设 `HTTPS_PROXY`），则需在沙箱镜像中预置代理的自签名根 CA，由宿主机代理在 `CONNECT` 后终结 TLS、解密并校验完整 URL 路径与方法、校验 DNS 解析 IP，再替换 `Authorization` 头并以独立 TLS 连接转发上游。
 
-下面这段 TypeScript 代码展示了宿主机 Egress Proxy 的核心防线（DNS 解析后二次 IP 校检 + 域名路径绑定代注入）：
+无论哪种模式，宿主机代理在发起上游连接前都必须做好**严密 SSRF 封堵**（覆盖 IPv4-mapped IPv6、CGNAT/阿里云 IMDS `100.64.0.0/10`、完整 `fe80::/10`、路径边界与 `%2e%2e` 穿越，且必须禁用自动跟随 `302` 重定向以防二次跳往内网 IP）：
 
 ```ts
 import { lookup } from 'node:dns/promises';
@@ -143,51 +144,91 @@ interface UpstreamBinding {
   injectHeader: () => Promise<{ name: string; value: string }>;
 }
 
-function isBlockedPrivateOrMetaIp(ip: string): boolean {
+function isBlockedPrivateOrMetaIp(rawIp: string): boolean {
+  let ip = rawIp.trim().toLowerCase();
+  // 1. 解包 IPv4-mapped IPv6（如 ::ffff:169.254.169.254 或十六进制形式 ::ffff:a9fe:a9fe）
+  if (ip.startsWith('::ffff:')) {
+    const tail = ip.slice('::ffff:'.length);
+    if (net.isIPv4(tail)) {
+      ip = tail;
+    } else {
+      const hexParts = tail.split(':');
+      if (hexParts.length === 2) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+          ip = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+        }
+      }
+    }
+  }
+
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
     return (
+      a === 0 ||                                 // 0.0.0.0/8 未指定
       a === 10 ||                                // 10.0.0.0/8 内网
+      (a === 100 && b >= 64 && b <= 127) ||      // 100.64.0.0/10 CGNAT & 阿里云 IMDS (100.100.100.200)
       a === 127 ||                               // 127.0.0.0/8 回环
-      (a === 169 && b === 254) ||                // 169.254.169.254 云 IMDS
+      (a === 169 && b === 254) ||                // 169.254.0.0/16 云 IMDS (AWS/GCP/Azure)
       (a === 172 && b >= 16 && b <= 31) ||       // 172.16.0.0/12 内网
       (a === 192 && b === 168) ||                // 192.168.0.0/16 内网
-      a === 0
+      a >= 224                                   // 224.0.0.0/4 组播与 240.0.0.0/4 保留段
     );
   }
-  // 阻断 IPv6 回环、链路本地（fe80::）与唯一本地地址（fc00::/7）
-  const low = ip.toLowerCase();
-  return low === '::1' || low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd');
+
+  // 2. 阻断 IPv6 未指定 (::)、回环 (::1)、完整链路本地 (fe80::/10)、ULA (fc00::/7) 与组播 (ff00::/8)
+  return (
+    ip === '::' ||
+    ip === '::1' ||
+    /^fe[89ab][0-9a-f]:/i.test(ip) ||
+    ip.startsWith('fc') ||
+    ip.startsWith('fd') ||
+    ip.startsWith('ff')
+  );
+}
+
+function isAllowedPath(pathname: string, prefixes: string[]): boolean {
+  return prefixes.some((rawPrefix) => {
+    const p = rawPrefix.endsWith('/') && rawPrefix.length > 1 ? rawPrefix.slice(0, -1) : rawPrefix;
+    return pathname === p || pathname.startsWith(`${p}/`);
+  });
 }
 
 export async function authorizeAndBuildUpstreamRequest(
   rawUrl: string,
   bindings: UpstreamBinding[]
-): Promise<{ resolvedIp: string; url: URL; authHeader: { name: string; value: string } }> {
+): Promise<{ resolvedIp: string; url: URL; authHeader: { name: string; value: string }; redirect: 'manual' }> {
+  // 拒绝原始 URL 中隐蔽的编码路径穿越（如 %2e%2e / %2f），防止与反向代理路径归一化语义分歧
+  if (/%2e%2e|%2f|%5c/i.test(rawUrl)) {
+    throw new Error('Encoded path traversal rejected');
+  }
+
   const url = new URL(rawUrl);
   if (url.protocol !== 'https:') throw new Error('Only HTTPS egress is permitted');
 
   const binding = bindings.find(
-    (b) => b.host === url.hostname && b.allowedPathPrefixes.some((p) => url.pathname.startsWith(p))
+    (b) => b.host === url.hostname && isAllowedPath(url.pathname, b.allowedPathPrefixes)
   );
   if (!binding) throw new Error(`Egress denied for host/path: ${url.hostname}${url.pathname}`);
 
-  // 关键防线：校验 DNS 解析后的实际目标 IP，防止攻击者域名解析指向 169.254.169.254
+  // 校验 DNS 解析后的全部 A / AAAA 记录，防 DNS Rebinding 指向私网或云元数据 IP
   const resolved = await lookup(url.hostname, { all: true });
+  if (resolved.length === 0) throw new Error(`DNS resolution failed: ${url.hostname}`);
   for (const rec of resolved) {
     if (isBlockedPrivateOrMetaIp(rec.address)) {
       throw new Error(`SSRF / DNS rebinding blocked: ${url.hostname} -> ${rec.address}`);
     }
   }
 
-  // 仅在宿主机代理内存中为白名单目标注入真实凭据，沙箱进程全程不可见
+  // 仅在宿主机内存中注入真实凭据，且下游请求必须强制 redirect: 'manual' 防 302 跳转内网
   const authHeader = await binding.injectHeader();
-  return { resolvedIp: resolved[0].address, url, authHeader };
+  return { resolvedIp: resolved[0].address, url, authHeader, redirect: 'manual' };
 }
 ```
 
-<Callout type="pitfall" title="出网白名单只校验域名不校验解析后 IP，会被 DNS Rebinding 轻松绕过" priority="P1">
-  如果代理放行了某个允许外部域名，但只在 DNS 查询前比对字符串，攻击者可以把自己的域名 A 记录配置为 `169.254.169.254` 或内网 K8s ClusterIP（甚至第一次返回公网 IP、TTL=0、第二次返回内网 IP）。生产代理必须**先自行解析 DNS、校验目标 IP 不在任何私网/回环/链路本地 CIDR 内，然后直接连接那个校验过的 IP 地址**，禁止底层 HTTP 客户端二次解析。
+<Callout type="pitfall" title="出网白名单只校验域名不校验解析后 IP 与 302 重定向，会被轻松绕过">
+  即便白名单只放行特定域名，攻击者仍可能利用三种方式绕过：第一，DNS Rebinding 将合法域名 A/AAAA 记录指向 `169.254.169.254` 或 `::ffff:169.254.169.254`；第二，利用允许域名上的开放跳转返回 `HTTP 302 Location: http://10.0.0.5/admin`；第三，用 `/repos/acme-evil` 绕过朴素的 `startsWith('/repos/acme')` 前缀校验。生产代理必须**先校验并直连已验证 IP、强制路径分隔符边界、并在上游请求中禁用自动重定向（`redirect: 'manual'`）**。
 </Callout>
 
 ### 2. 短暂文件系统与资源四重硬配额
@@ -196,23 +237,24 @@ export async function authorizeAndBuildUpstreamRequest(
 
 - **短暂化只读文件系统（Ephemeral RootFS）**：根文件系统以只读挂载，只开放受容量上限约束的临时可写层（如 512MB–2GB `overlayfs`/`tmpfs`）；任务或会话结束后**立即销毁或回滚到干净基础快照**，杜绝跨租户持久化污染。
 - **进程数硬上限（`pids.max`）**：例如限制单沙箱最多 64–128 个进程/线程，让一行 Fork Bomb 在几毫秒内撞墙失败，丝毫不影响宿主机调度器。
-- **CPU / 内存无 Swap 硬上限**：严格设定 `cpu.max` 与 `memory.max` 并**关闭 Swap**，宁可让异常脚本干脆触发 cgroup OOM Kill，也绝不让它通过疯狂换页拖垮整台物理机 IO。
+- **CPU / 内存无 Swap 硬上限**：严格设定 `cpu.max` 与 `memory.max` 并**关闭 Swap**（`memory.swap.max=0`），宁可让异常脚本干脆触发 cgroup OOM Kill，也绝不让它通过疯狂换页拖垮整台物理机 IO。
 - **进程组级墙钟超时（Wall-Clock Timeout）**：超时熔断时必须向整个 cgroup 或进程组发送 `SIGKILL`，防止父进程被杀后后台脱壳子进程继续悄悄占满算力。
+
+### 3. Warm Pool 预热池与快照恢复：在强隔离下把冷启动压进 150ms
+
+很多团队不敢上 Firecracker MicroVM，担心每次跑代码都要等 1 秒开机启动拖慢交互体验。大规模 Agent 平台的标准解法是**热快照池（Snapshot Warm Pool）**：
+1. 预先把装好常见工具链（Python、Node、Git）的干净 MicroVM 启动到空闲待命态，导出内存页文件与设备状态作为不可变基线快照；
+2. 调度器在集群里维护按需扩缩的预热池，请求抵达时通过 **Copy-on-Write（CoW）只读映射**恢复快照，并刷新独立随机种子（防止虚拟机克隆后 PRNG 熵碰撞导致 TLS 随机数重复）；
+3. 再以增量只读/写时复制方式挂载当前租户的工作区代码，用完即焚。实测可把强硬件隔离沙箱的分配延迟稳定压在 100–150ms 区间，兼顾安全性与交互流畅度。
 
 ## 浏览器执行沙箱（Computer-Use / Browser Agent）的特有防线
 
 相比纯代码沙箱，驱动无头浏览器执行操作的 Computer-Use / Browser Agent（详见[浏览器与桌面操控案例](/cases/computer-use-agent/)）面对着额外的攻击面：
 
 - **Chromium 自身庞大的 C++ 渲染与 JS 攻击面**：必须把浏览器本身放进独立 MicroVM 或 gVisor 容器里运行，不要在业务后端宿主机上直接拉起 Playwright / Puppeteer。
+- **CDP 调试端口隔离（`--remote-debugging-port`）**：Chrome DevTools Protocol 默认无鉴权即可执行任意 JS、读取全部 Cookie 与文件系统；**绝不能将 CDP 端口暴露在 `0.0.0.0` 或同节点共享网络中**，必须通过宿主机单向受控通道（如 `vsock` / 仅绑定回环 + 鉴权隧道）仅向可信控制面开放。
 - **会话凭据污染与接管风险**：严禁复用真实员工的日常浏览器 Profile 或长期 SSO Cookie。应当为每个任务动态创建全新临时 Profile，仅注入当前任务所需的短时效受限会话，且严格限制可导航域名白名单。
 - **下载目录与不可信视觉输入**：所有网页下载的文件落盘在禁用执行权限（`noexec`）的隔离目录中；任何网页 DOM 文本、弹窗内容、截图 OCR 结果都被视为高风险不可信输入，进入高危表单提交、转账、权限修改等最终点击动作前必须走外置[护栏与 HITL 审批](/knowledge/06-safety-security/guardrails-and-hitl/)。
-
-<PriorityBlock level="P2" label="Warm Pool 预热池与快照恢复：如何在强隔离下把冷启动压进 150ms">
-  很多团队不敢上 Firecracker MicroVM，担心每次跑代码都要等 1 秒开机启动拖慢交互体验。大规模 Agent 平台的标准解法是**热快照池（Snapshot Warm Pool）**：
-  1. 预先把装好常见工具链（Python、Node、Git）的干净 MicroVM 启动到空闲待命态，导出内存页文件与设备状态作为不可变基线快照；
-  2. 调度器在集群里维护按需扩缩的预热池，请求抵达时通过 **Copy-on-Write（CoW）只读映射**恢复快照，并刷新独立随机种子（防止虚拟机克隆后 PRNG 熵碰撞导致 TLS 随机数重复）；
-  3. 再以增量只读/写时复制方式挂载当前租户的工作区代码，用完即焚。实测可把强硬件隔离沙箱的分配延迟稳定压在 100–150ms 区间，兼顾安全性与交互流畅度。
-</PriorityBlock>
 
 ## 执行沙箱选型决策树
 
@@ -221,7 +263,7 @@ export async function authorizeAndBuildUpstreamRequest(
   nodes={[
     {
       condition: '多租户商业级 Coding Agent / 全功能 CodeAct，需完整 Linux、git、编译链与任意第三方依赖',
-      recommendation: 'Firecracker MicroVM（配合快照 Warm Pool）+ 外置 Egress 凭据代理',
+      recommendation: 'Firecracker MicroVM（配合快照 Warm Pool）+ 外置 vsock/UDS 凭据代理',
       badge: '多租户金标准',
       rationale: '提供硬件级独立 Guest 内核，既完全兼容原生 Linux 生态，又能通过快照恢复将启动延迟压至百毫秒级。',
       pitfall: '从快照克隆多台 VM 时务必重播内核随机数熵并重置网络 MAC/IP，避免加密与网络冲突。',
@@ -242,10 +284,10 @@ export async function authorizeAndBuildUpstreamRequest(
     },
     {
       condition: 'Browser / Computer-Use Agent 需要访问外部网页并操作带登录态的 SaaS 后台',
-      recommendation: 'MicroVM / gVisor 内运行一次性无头浏览器 + 任务级独立 Profile + URL 白名单 + 写操作 HITL',
+      recommendation: 'MicroVM / gVisor 内运行一次性无头浏览器 + CDP 隔离 + 任务级 Profile + 写操作 HITL',
       badge: '双层纵深隔离',
-      rationale: '同时兜底浏览器渲染进程漏洞、网页间接提示注入与高权限登录态横向滥用。',
-      pitfall: '绝对不要在沙箱里直接复用员工个人长期 Chrome Profile 或在未审核的情况下放行支付/发信点击。',
+      rationale: '同时兜底浏览器渲染进程漏洞、CDP 未授权接管、网页间接提示注入与高权限登录态横向滥用。',
+      pitfall: '绝对不要在沙箱里直接复用员工个人长期 Chrome Profile，也绝不把 CDP 端口绑定到 0.0.0.0。',
     },
   ]}
 />

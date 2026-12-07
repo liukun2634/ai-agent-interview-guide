@@ -49,7 +49,6 @@ const breadcrumbs = [
   description={entry.data.summary}
   collection="questions"
   entryId={entry.id}
-  priority={entry.data.priority}
   estimatedMinutes={entry.data.estimatedMinutes}
   tags={entry.data.tags}
   breadcrumbs={breadcrumbs}
@@ -61,6 +60,7 @@ const breadcrumbs = [
   showRecallToggle={true}
   metaPill={`${qtMeta?.shortLabel ?? entry.data.questionType} · ${domainMeta?.shortLabel ?? entry.data.domain}`}
   targetLevels={entry.data.targetLevels}
+  codeLanguages={entry.data.codeLanguages}
   interviewerSignal={entry.data.interviewerSignal}
 >
   <Content />

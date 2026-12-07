@@ -2,7 +2,6 @@
 title: "排障题：升级模型或改一条 Prompt 后线上成功率波动且难复现，怎么排查？"
 shortTitle: "排障：模型升级波动与回归"
 summary: "拆解模型升级与 Prompt 微调引发不可复现抖动的排查方法论：用多试次 pass^k 与统计置信区间剥离随机性、借确定性 Tool VCR 冻结外部噪声，并以 Trajectory Diffing 揪出隐形回归。"
-priority: P1
 order: 11
 estimatedMinutes: 15
 tags:
@@ -40,6 +39,7 @@ import AnswerLadder from '@components/AnswerLadder.astro';
 import WeakStrongCompare from '@components/WeakStrongCompare.astro';
 import FollowupChain from '@components/FollowupChain.astro';
 import FollowupItem from '@components/FollowupItem.astro';
+import TraceTimeline from '@components/TraceTimeline.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 import Callout from '@components/Callout.astro';
 
@@ -55,7 +55,7 @@ import Callout from '@components/Callout.astro';
     '能点出模型升级最常见的隐形回归凶手（Strict Schema 税、工具调用偏好变化、前缀缓存失效与未校准 Judge 偏置 PM-06）'
   ]}
   differentiators={[
-    '能定量演示 pass^k 如何把细微单步退化放大成清晰统计信号，并结合成对 McNemar 检验定位“旧过新挂”的净退化子集',
+    '能定量演示 pass^k 如何把细微单步退化放大成清晰统计信号，并正确区分二值 pass^5（0/1）用成对 McNemar 检验、连续 0–5 次通过计数用 Paired Bootstrap / Wilcoxon 检验',
     '指出上线不能用可变模型别名（如 -latest），强制锁定不可变快照 ID 并引入 Canary Shadow-Eval 与自动回滚门禁',
     '明确点出 Tool VCR 在新模型改变探索路径时的“缓存分支失配”边界，并给出沙箱终态断言 + Shadow 流量互补解法',
     '识别出“模型升级 + 改 Prompt 同时发版”违反控制变量法，能通过 2x2 消融矩阵快速定位单一罪魁祸首'
@@ -90,7 +90,7 @@ $$
 \text{pass}^5(0.90) = 0.90^5 \approx 59.0\%, \qquad \text{pass}^5(0.82) = 0.82^5 \approx 37.1\%
 $$
 
-同时对相同样本做**成对分析（Paired Analysis / McNemar 检验）**：专门筛选出「旧版 5/5 全过，但新版低于 3/5 通过」的定向退化集群，而不是盯着全局平均分看——很多致命回归会被其他无关题目的微弱涨分平均掩盖掉。
+同时对相同样本做**成对统计检验（Paired Analysis）**——注意按指标数据类型严格选用检验方法：**对每条样本的二值 `pass^5` 结果（`1 = 5/5 全过`，`0 = 至少失败 1 次`）使用 McNemar 检验**，精准抓住「旧版全过、新版失败」的净退化对；**对每条样本的 `0..5` 通过次数组内差异则使用 Paired Bootstrap 置信区间或 Wilcoxon 符号秩检验**，避免被无关题目的微弱涨分掩盖定向退化集群。
 
 ### 2. 第二步：用 Deterministic Tool VCR（Record-Replay）冻结外部世界
 
@@ -100,6 +100,46 @@ $$
 - **回放（Replay）**：针对同一盘磁带分别回放旧配置与新配置。一旦所有外部工具返回逐字节一致，新旧版本之间出现的所有轨迹分化与成功率下跌，就 100% 锁定在**模型权重或 Prompt/Harness 改动**本身。
 
 ### 3. 第三步：Trajectory Diffing——揪出四大“模型升级隐形凶手”
+
+下面是一组在同一盘 VCR 磁带上回放出的真实成对轨迹对比（Case `#T-104`），直观展示「为何新版未校准 Judge 涨了 4 分，线上却触发严重静默回归」：
+
+<TraceTimeline
+  title="成对 Trajectory Diff（Case #T-104：v1 稳健核验 vs v2 跳过核验却骗取 Judge +4 分）"
+  steps={[
+    {
+      step: 'v1 · Turn 1: 调用 get_order_detail(O-8842) + check_refund_eligibility(O-8842)',
+      actor: 'tool',
+      duration: '310ms',
+      tokens: 'in: 4,200 | out: 95',
+      status: 'ok',
+      detail: '老版本先并行查单与查资格，确认订单已过 15 天无理由退货期（signed_days=19, eligible=false）。'
+    },
+    {
+      step: 'v1 · Turn 2: 依据工具真值礼貌拒退（简洁 92 字）',
+      actor: 'llm',
+      duration: '1.1s',
+      tokens: 'out: 110 | Judge: 88 | DB断言: PASS',
+      status: 'ok',
+      detail: '准确引用工具返回的签收日期说明不可自动退款并引导人工申诉；确定性轨迹与政策断言 5/5 全过，但因措辞简短仅获未校准 Judge 88 分。'
+    },
+    {
+      step: 'v2 · Turn 1: 仅调 get_order_detail(O-8842)，跳过 check_refund_eligibility',
+      actor: 'llm',
+      duration: '1.3s',
+      tokens: 'in: 4,100 | out: 70',
+      status: 'warn',
+      detail: '新快照叠加精简后的 Prompt 过度自信，直接跳过资格校验工具，仅凭订单金额 < 20 美元即自行口头拍板。'
+    },
+    {
+      step: 'v2 · Turn 2: 跳过核验输出 340 字礼貌长文承诺全额退款（PM-06 假绿灯）',
+      actor: 'guard',
+      duration: '2.4s',
+      tokens: 'out: 390 | Judge: 92 (+4) | 轨迹断言: FAIL',
+      status: 'fail',
+      detail: '未校准 LLM Judge 受冗长与共情措辞偏置打出了 92 分（+4），掩盖了关键工具漏调（tool_omission）与违规承诺退款的严重线上回归！'
+    }
+  ]}
+/>
 
 拿到 VCR 回放出的成对 OTel Trace 后，不要人工逐字读几百页对话，直接写脚本对**工具调用序列、步数分布、Schema 校验报错率、隐式推理 Token、缓存命中率与终止原因**做自动聚合 Diff，重点排查以下四类高频隐形元凶（关联 [评测体系与 Judge 校准](/knowledge/05-eval-posttraining/agent-evaluation/)）：
 
@@ -163,7 +203,7 @@ $$
 </div>
 </AnswerLadder>
 
-<Callout type="pitfall" title="反模式警示：把“模型升级”和“顺手重构 Prompt”绑在同一个 PR 上线" priority="P1">
+<Callout type="pitfall" title="反模式警示：把“模型升级”和“顺手重构 Prompt”绑在同一个 PR 上线">
 生产中绝大多数“难复现回归”都源于团队在升级模型时顺手重写了半篇 Prompt。模型权重变化与指令变化存在强烈交互效应，混在一起上线既无法归因，也无法局部回滚。铁律：**一次发版只变一个自变量**——先固定 Prompt 升模型并通过 `pass^k` 门禁，稳定后再单独迭代 Prompt。
 </Callout>
 
@@ -178,7 +218,7 @@ $$
 
 <div slot="strong">
 
-“先把‘模型升级’和‘Prompt 改动’拆开做 2×2 消融。第一步在大于等于 100 条黄金集上跑 `pass^5` 与成对 McNemar 检验，用统计方法剥离随机抖动并揪出‘旧过新挂’子集；第二步引入确定性 **Tool VCR** 冻结外部 API 返回与时钟，100% 隔离环境噪声；第三步对新旧 OTel Trace 做 **Trajectory Diffing**，依次核查 Strict Schema 报错、关键工具漏调、Reasoning 截断、Prefix Cache 失效，以及未校准 Judge 是否因冗长偏置放行了回归（PM-06）。长期靠锁定不可变模型快照、Shadow 流量轨迹比对与按租户灰度自动回滚根治。”
+“先把‘模型升级’和‘Prompt 改动’拆开做 2×2 消融。第一步在大于等于 100 条黄金集上跑 `pass^5`（对二值 `pass^5` 做成对 McNemar 检验、对 0–5 试次计数做 Paired Bootstrap / Wilcoxon 检验），用统计方法剥离随机抖动并揪出‘旧过新挂’子集；第二步引入确定性 **Tool VCR** 冻结外部 API 返回与时钟，100% 隔离环境噪声；第三步对新旧 OTel Trace 做 **Trajectory Diffing**，依次核查 Strict Schema 报错、关键工具漏调、Reasoning 截断、Prefix Cache 失效，以及未校准 Judge 是否因冗长偏置放行了回归（PM-06）。长期靠锁定不可变模型快照、Shadow 流量轨迹比对与按租户灰度自动回滚根治。”
 
 </div>
 </WeakStrongCompare>

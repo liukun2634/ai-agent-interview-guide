@@ -24,7 +24,7 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
 ---
 
 <!doctype html>
-<html lang="zh-CN" data-theme="light" data-p0-only="false">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -37,7 +37,7 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
 
-    <!-- Prevent theme and P0-only flash before first paint -->
+    <!-- Prevent theme flash before first paint -->
     <script is:inline>
       (function () {
         try {
@@ -48,7 +48,6 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
             theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
           }
           document.documentElement.setAttribute('data-theme', theme);
-          document.documentElement.setAttribute('data-p0-only', prefs.p0Only ? 'true' : 'false');
         } catch (e) {}
       })();
     </script>
@@ -82,7 +81,7 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
           <a href={withBase('/knowledge/')}>知识体系</a>
           <a href={withBase('/questions/')}>实战真题</a>
           <a href={withBase('/cases/')}>生产案例</a>
-          <a href={withBase('/priority-index/')}>考点检索</a>
+          <a href={withBase('/explorer/')}>全站索引</a>
           <a
             href="https://github.com/liukun2634/ai-agent-interview-guide"
             target="_blank"
@@ -108,14 +107,24 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
             架构图预览
           </span>
 
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button type="button" class="lb-btn" data-zoom-step="-0.25" aria-label="缩小">−</button>
-            <button type="button" class="lb-btn" data-zoom-preset="0.75">0.75×</button>
-            <button type="button" class="lb-btn is-active" data-zoom-preset="1">1×</button>
-            <button type="button" class="lb-btn" data-zoom-preset="1.5">1.5×</button>
-            <button type="button" class="lb-btn" data-zoom-preset="2">2×</button>
-            <button type="button" class="lb-btn" data-zoom-step="0.25" aria-label="放大">+</button>
-            <span class="font-mono text-xs px-1.5" style="color: var(--text-muted)" data-lightbox-zoom-label>100%</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="lb-zoom-group" role="group" aria-label="缩放控制">
+              <button type="button" class="lb-btn" data-zoom-step="-0.25" aria-label="缩小">−</button>
+              <button type="button" class="lb-btn" data-zoom-preset="0.75">0.75×</button>
+              <button type="button" class="lb-btn is-active" data-zoom-preset="1">1×</button>
+              <button type="button" class="lb-btn" data-zoom-preset="1.5">1.5×</button>
+              <button type="button" class="lb-btn" data-zoom-preset="2">2×</button>
+              <button type="button" class="lb-btn" data-zoom-step="0.25" aria-label="放大">+</button>
+              <button
+                type="button"
+                class="lb-btn lb-btn--readout font-mono"
+                data-zoom-reset
+                title="重置缩放与位置 (快捷键 0)"
+                aria-label="重置缩放比例"
+              >
+                <span data-lightbox-zoom-label>100%</span>
+              </button>
+            </div>
             <button type="button" class="lb-btn lb-btn--close" data-lightbox-close aria-label="关闭大图预览">
               关闭 Esc
             </button>
@@ -128,7 +137,7 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
 
         <div class="flex items-center justify-between gap-3 border-t px-4 py-2 text-xs" style="border-color: var(--border-subtle); background-color: var(--bg-surface); color: var(--text-muted)">
           <span class="truncate" data-lightbox-caption></span>
-          <span class="shrink-0 hidden sm:inline">拖拽平移 · 滚轮或 +/- 缩放 · 0 重置</span>
+          <span class="shrink-0 hidden sm:inline">拖拽平移 · 双击切换缩放 · 滚轮或 +/- 缩放 · 0 重置</span>
         </div>
       </div>
     </dialog>
@@ -142,30 +151,63 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
 </html>
 
 <style>
+  .lb-zoom-group {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    gap: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-page);
+  }
+
   .lb-btn {
     font-size: 0.72rem;
     font-weight: 600;
-    padding: 0.24rem 0.52rem;
+    min-height: 28px;
+    padding: 0.2rem 0.5rem;
     border-radius: 6px;
-    border: 1px solid var(--border-strong);
-    background-color: var(--bg-surface);
+    border: 1px solid transparent;
+    background-color: transparent;
     color: var(--text-secondary);
     cursor: pointer;
     transition: all 0.12s ease;
   }
 
   .lb-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+    background-color: var(--bg-subtle);
+    color: var(--text-primary);
   }
 
   .lb-btn.is-active {
     background-color: var(--accent-soft);
-    border-color: var(--accent);
+    border-color: var(--accent-border);
     color: var(--accent);
   }
 
+  .lb-btn--readout {
+    min-width: 52px;
+    border-left: 1px solid var(--border-subtle);
+    border-radius: 0 5px 5px 0;
+    margin-left: 2px;
+    padding-left: 0.55rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lb-btn--readout:hover {
+    color: var(--accent);
+    background-color: var(--accent-soft);
+  }
+
   .lb-btn--close {
-    margin-left: 0.35rem;
+    border-color: var(--border-strong);
+    background-color: var(--bg-surface);
+  }
+
+  .lb-btn--close:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background-color: var(--bg-surface);
   }
 </style>

@@ -1,6 +1,5 @@
 ---
 import type { SidebarGroup } from '@lib/navigation';
-import PriorityBadge from './PriorityBadge.astro';
 
 interface Props {
   groups: SidebarGroup[];
@@ -21,7 +20,9 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
       <details class="sidebar-group" open={defaultOpen}>
         <summary class="sidebar-group-summary">
           <span class="truncate">{group.label}</span>
-          <span class="sidebar-chevron" aria-hidden="true">▾</span>
+          <svg class="sidebar-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
         </summary>
         <ul class="sidebar-list">
           {group.items.map((item) => {
@@ -29,7 +30,6 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
             return (
               <li
                 class="sidebar-nav-item"
-                data-priority={item.priority}
                 data-active={active ? 'true' : 'false'}
               >
                 <a
@@ -37,9 +37,8 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
                   class:list={['sidebar-link', active && 'is-active']}
                   aria-current={active ? 'page' : undefined}
                 >
-                  <span class="progress-dot" data-progress-dot={item.itemId}></span>
+                  <span class="progress-dot mt-[5px]" data-progress-dot={item.itemId}></span>
                   <span class="sidebar-link-label">{item.shortTitle}</span>
-                  <PriorityBadge level={item.priority} compact />
                 </a>
               </li>
             );
@@ -54,16 +53,7 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
   .sidebar-nav {
     display: flex;
     flex-direction: column;
-    gap: 0.4rem;
-  }
-
-  .sidebar-group {
-    border-bottom: 1px solid var(--border-subtle);
-    padding-bottom: 0.45rem;
-  }
-
-  .sidebar-group:last-child {
-    border-bottom: 0;
+    gap: 0.72rem;
   }
 
   .sidebar-group-summary {
@@ -71,8 +61,8 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    padding: 0.4rem 0.5rem;
-    font-size: 0.76rem;
+    padding: 0.34rem 0.5rem;
+    font-size: 0.74rem;
     font-weight: 700;
     letter-spacing: 0.02em;
     color: var(--text-muted);
@@ -80,6 +70,7 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
     list-style: none;
     border-radius: 6px;
     user-select: none;
+    transition: color 0.15s ease, background-color 0.15s ease;
   }
 
   .sidebar-group-summary::-webkit-details-marker {
@@ -92,8 +83,8 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
   }
 
   .sidebar-chevron {
-    font-size: 0.72rem;
-    transition: transform 0.15s ease;
+    flex-shrink: 0;
+    transition: transform 0.18s ease;
   }
 
   .sidebar-group:not([open]) .sidebar-chevron {
@@ -102,23 +93,27 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
 
   .sidebar-list {
     list-style: none;
-    margin: 0.15rem 0 0;
-    padding: 0;
+    margin: 0.2rem 0 0 0.55rem;
+    padding: 0.1rem 0 0.1rem 0;
+    border-left: 1px solid var(--border-subtle);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
   }
 
   .sidebar-link {
+    position: relative;
     display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    padding: 0.36rem 0.5rem;
-    border-radius: 7px;
-    font-size: 0.82rem;
-    line-height: 1.35;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.36rem 0.6rem 0.36rem 0.72rem;
+    margin-left: -1px;
+    border-left: 2px solid transparent;
+    border-radius: 0 7px 7px 0;
+    font-size: 0.825rem;
+    line-height: 1.4;
     color: var(--text-secondary);
-    transition: background-color 0.15s ease, color 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
   }
 
   .sidebar-link:hover {
@@ -127,6 +122,7 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
   }
 
   .sidebar-link.is-active {
+    border-left-color: var(--accent);
     background-color: var(--accent-soft);
     color: var(--accent);
     font-weight: 600;
@@ -135,8 +131,9 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
   .sidebar-link-label {
     flex: 1 1 auto;
     min-width: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 </style>

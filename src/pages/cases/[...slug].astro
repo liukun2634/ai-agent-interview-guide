@@ -46,7 +46,6 @@ const breadcrumbs = [
   description={entry.data.summary}
   collection="cases"
   entryId={entry.id}
-  priority={entry.data.priority}
   estimatedMinutes={entry.data.estimatedMinutes}
   tags={entry.data.tags}
   breadcrumbs={breadcrumbs}
@@ -55,6 +54,7 @@ const breadcrumbs = [
   relatedItems={relatedItems}
   prev={prev}
   next={next}
+  targetLevels={entry.data.targetLevels}
   metaPill={
     entry.data.caseType === 'postmortem-gallery'
       ? '线上故障复盘库'

@@ -2,7 +2,6 @@
 title: "手写题：实现可断点恢复、支持幂等工具重放的 Checkpointing 执行器"
 shortTitle: "手写幂等断点恢复执行器"
 summary: "直面分布式执行中「下游已成功但本地未落盘」的崩溃窗口，先以 5 个澄清问题对齐回放边界与审批状态机，再用 TypeScript 与 Python 实现防重复副作用、支持 HITL 挂起恢复的 Checkpointing 执行器。"
-priority: P1
 order: 8
 estimatedMinutes: 22
 tags:
@@ -86,14 +85,48 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 ### 第二步：TypeScript 无框架完整实现
 
-以下实现包含强类型状态机、SHA-256 确定性幂等键、CAS 乐观锁存储接口、Write-Ahead `INTENT` 落盘、可选 `reconcile` 对账钩子以及 `PAUSED_FOR_APPROVAL` 挂起/恢复完整闭环：
+以下实现包含强类型状态机、`DefiniteToolError` 与 `AmbiguousToolError` 错误分流（严防未知终态被误判失败引发重复退款）、SHA-256 确定性幂等键、CAS 乐观锁存储接口、`APPROVED -> INTENT` 两段式审批状态跃迁、可选 `reconcile` 对账钩子以及 `PAUSED_FOR_APPROVAL` 挂起/恢复完整闭环：
 
 ```ts
 import { createHash } from 'node:crypto';
 
-export type RunStatus = 'RUNNING' | 'PAUSED_FOR_APPROVAL' | 'COMPLETED' | 'FAILED';
+export type RunStatus =
+  | 'RUNNING'
+  | 'PAUSED_FOR_APPROVAL'
+  | 'NEEDS_RECONCILIATION'
+  | 'COMPLETED'
+  | 'TRUNCATED'
+  | 'FAILED';
 
-export type ToolStepStatus = 'AWAITING_APPROVAL' | 'INTENT' | 'COMPLETED' | 'REJECTED' | 'FAILED';
+export type ToolStepStatus =
+  | 'AWAITING_APPROVAL'
+  | 'APPROVED'
+  | 'INTENT'
+  | 'COMPLETED'
+  | 'REJECTED'
+  | 'FAILED';
+
+/** 确定性业务/参数拒绝（如 400/404/422）：安全提交 FAILED 并反馈给 LLM 修正参数 */
+export class DefiniteToolError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string
+  ) {
+    super(message);
+    this.name = 'DefiniteToolError';
+  }
+}
+
+/** 结果未知错误（如 HTTP 超时、连接重置、502/503）：下游可能已落库，严禁标为 FAILED 喂回 LLM */
+export class AmbiguousToolError extends Error {
+  constructor(
+    message: string,
+    public readonly code = 'AMBIGUOUS_OUTCOME'
+  ) {
+    super(message);
+    this.name = 'AmbiguousToolError';
+  }
+}
 
 export interface ToolCall {
   id: string;
@@ -196,7 +229,7 @@ export interface ToolContext {
 export interface DurableTool {
   name: string;
   requiresApproval?: boolean;
-  /** 可选对账钩子：崩溃后从 INTENT 恢复时，优先查询下游是否已生效 */
+  /** 可选对账钩子：崩溃或未知超时后从 INTENT 恢复时，优先查询下游是否已生效 */
   reconcile?: (ctx: ToolContext) => Promise<{ settled: boolean; output?: string }>;
   execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<string>;
 }
@@ -229,6 +262,7 @@ export class DurableCheckpointRunner {
     this.toolMap = new Map(tools.map((t) => [t.name, t]));
   }
 
+  /** 幂等启动：若两个调用方并发初始化同一 runId，后到者吸收首次 CAS 冲突并安全续跑 */
   async start(runId: string, initialMessages: Message[]): Promise<RunCheckpoint> {
     const existing = await this.store.load(runId);
     if (!existing) {
@@ -241,76 +275,93 @@ export class DurableCheckpointRunner {
         llmRecords: {},
         toolRecords: {},
       };
-      await this.store.saveWithCas(initial, 0);
+      try {
+        await this.store.saveWithCas(initial, 0);
+      } catch (err) {
+        if (!(err instanceof ConcurrencyConflictError)) throw err;
+      }
     }
     return this.runOrResume(runId);
   }
 
+  /**
+   * 幂等审批回调入口：严格校验 PAUSED_FOR_APPROVAL，仅在 CAS 原子认领成功后才继续执行，
+   * 彻底杜绝重复 Webhook 投递引发并发续跑。
+   */
   async resumeWithApproval(runId: string, decision: ApprovalDecision): Promise<RunCheckpoint> {
-    return this.runOrResume(runId, decision);
+    let cp = await this.store.load(runId);
+    if (!cp) throw new Error(`Run "${runId}" does not exist`);
+    if (cp.status !== 'PAUSED_FOR_APPROVAL') return cp;
+
+    const pending = cp.pendingApproval;
+    if (
+      !pending ||
+      decision.stepIndex !== pending.stepIndex ||
+      decision.toolCallId !== pending.toolCallId
+    ) {
+      return cp;
+    }
+
+    const tKey = `tool:${pending.stepIndex}:${pending.toolCallId}`;
+    if (!decision.approved) {
+      const rejectionOutput = JSON.stringify({
+        ok: false,
+        code: 'APPROVAL_REJECTED',
+        actor: decision.actor,
+        reason: decision.reason ?? 'Human reviewer rejected this action.',
+      });
+      cp.toolRecords[tKey] = {
+        kind: 'tool_exec',
+        stepIndex: pending.stepIndex,
+        toolCallId: pending.toolCallId,
+        toolName: pending.toolName,
+        idempotencyKey: pending.idempotencyKey,
+        status: 'REJECTED',
+        output: rejectionOutput,
+        approvedBy: decision.actor,
+      };
+      cp.messages.push({
+        role: 'tool',
+        toolCallId: pending.toolCallId,
+        name: pending.toolName,
+        content: rejectionOutput,
+      });
+    } else {
+      // 先提交 APPROVED（而非直接写 INTENT），保证 INTENT 严格语义仅表示「已落盘意图、可能已外发」
+      cp.toolRecords[tKey] = {
+        kind: 'tool_exec',
+        stepIndex: pending.stepIndex,
+        toolCallId: pending.toolCallId,
+        toolName: pending.toolName,
+        idempotencyKey: pending.idempotencyKey,
+        status: 'APPROVED',
+        approvedBy: decision.actor,
+      };
+    }
+
+    cp.pendingApproval = undefined;
+    cp.status = 'RUNNING';
+    // CAS 原子认领：重复 Webhook 并发竞争时必有一个抛 ConcurrencyConflictError 退出
+    await this.store.saveWithCas(cp, cp.version);
+    return this.runOrResume(runId);
   }
 
-  async runOrResume(runId: string, decision?: ApprovalDecision): Promise<RunCheckpoint> {
+  /** 对处于 NEEDS_RECONCILIATION 的任务显式触发对账续跑（沿用原 INTENT 与同一幂等键） */
+  async reconcileAndResume(runId: string): Promise<RunCheckpoint> {
+    const cp = await this.store.load(runId);
+    if (!cp) throw new Error(`Run "${runId}" does not exist`);
+    if (cp.status !== 'NEEDS_RECONCILIATION') return cp;
+    cp.status = 'RUNNING';
+    cp.error = undefined;
+    await this.store.saveWithCas(cp, cp.version);
+    return this.runOrResume(runId);
+  }
+
+  async runOrResume(runId: string): Promise<RunCheckpoint> {
     const loaded = await this.store.load(runId);
     if (!loaded) throw new Error(`Run "${runId}" does not exist`);
     let cp: RunCheckpoint = loaded;
-    if (cp.status === 'COMPLETED' || cp.status === 'FAILED') return cp;
-
-    // 处理挂起审批态：无匹配审批决策时幂等返回当前挂起态
-    if (cp.status === 'PAUSED_FOR_APPROVAL') {
-      const pending = cp.pendingApproval;
-      if (
-        !decision ||
-        !pending ||
-        decision.stepIndex !== pending.stepIndex ||
-        decision.toolCallId !== pending.toolCallId
-      ) {
-        return cp;
-      }
-
-      const tKey = `tool:${pending.stepIndex}:${pending.toolCallId}`;
-      if (!decision.approved) {
-        const rejectionOutput = JSON.stringify({
-          ok: false,
-          code: 'APPROVAL_REJECTED',
-          actor: decision.actor,
-          reason: decision.reason ?? 'Human reviewer rejected this action.',
-        });
-        cp.toolRecords[tKey] = {
-          kind: 'tool_exec',
-          stepIndex: pending.stepIndex,
-          toolCallId: pending.toolCallId,
-          toolName: pending.toolName,
-          idempotencyKey: pending.idempotencyKey,
-          status: 'REJECTED',
-          output: rejectionOutput,
-          approvedBy: decision.actor,
-        };
-        cp.messages.push({
-          role: 'tool',
-          toolCallId: pending.toolCallId,
-          name: pending.toolName,
-          content: rejectionOutput,
-        });
-        cp.pendingApproval = undefined;
-        cp.status = 'RUNNING';
-        cp = await this.store.saveWithCas(cp, cp.version);
-      } else {
-        // 审批通过：原子转为 INTENT 并记录审批人，紧接着进入正式幂等执行
-        cp.toolRecords[tKey] = {
-          kind: 'tool_exec',
-          stepIndex: pending.stepIndex,
-          toolCallId: pending.toolCallId,
-          toolName: pending.toolName,
-          idempotencyKey: pending.idempotencyKey,
-          status: 'INTENT',
-          approvedBy: decision.actor,
-        };
-        cp.pendingApproval = undefined;
-        cp.status = 'RUNNING';
-        cp = await this.store.saveWithCas(cp, cp.version);
-      }
-    }
+    if (cp.status !== 'RUNNING') return cp;
 
     while (cp.stepIndex < this.maxSteps) {
       const step = cp.stepIndex;
@@ -328,6 +379,17 @@ export class DurableCheckpointRunner {
           stopReason: resp.stopReason,
         };
         cp.llmRecords[llmKey] = llmRec;
+
+        // stopReason === 'max_tokens' 时禁止把半截回答伪装成 COMPLETED，也禁止派发半截 toolCalls
+        if (resp.stopReason === 'max_tokens') {
+          cp.messages.push({ role: 'assistant', content: resp.content });
+          cp.status = 'TRUNCATED';
+          cp.finalOutput = resp.content;
+          cp.error = 'LLM output truncated by max_tokens limit';
+          cp.stepIndex = step + 1;
+          return this.store.saveWithCas(cp, cp.version);
+        }
+
         cp.messages.push({
           role: 'assistant',
           content: resp.content,
@@ -343,11 +405,6 @@ export class DurableCheckpointRunner {
 
         // 必须在调用任何工具前把 LLM 决策落盘，保证崩溃后绝不重算非确定性模型
         cp = await this.store.saveWithCas(cp, cp.version);
-      } else if (llmRec.toolCalls.length === 0) {
-        cp.status = 'COMPLETED';
-        cp.finalOutput = llmRec.content;
-        cp.stepIndex = step + 1;
-        return this.store.saveWithCas(cp, cp.version);
       }
 
       // 阶段 B：逐个推进本步工具调用（已完成项直接跳过重放）
@@ -379,7 +436,7 @@ export class DurableCheckpointRunner {
           continue;
         }
 
-        // HITL 审批闸门：未获审批前落盘挂起并立刻释放 Worker
+        // HITL 审批闸门：未获审批（非 APPROVED / INTENT）前落盘挂起并立刻释放 Worker
         if (tool.requiresApproval && (!rec || rec.status === 'AWAITING_APPROVAL')) {
           cp.toolRecords[tKey] = {
             kind: 'tool_exec',
@@ -400,9 +457,10 @@ export class DurableCheckpointRunner {
           return this.store.saveWithCas(cp, cp.version);
         }
 
+        // 仅 status === 'INTENT' 代表曾落盘意图且可能已外发（崩溃/未知超时恢复路径）
         const isCrashRecoveryFromIntent = rec?.status === 'INTENT';
 
-        // Write-Ahead INTENT：外部调用前必须先落盘意图与幂等键
+        // Write-Ahead INTENT：外部调用前必须先将未开始或 APPROVED 的步骤原子跃迁至 INTENT
         if (!isCrashRecoveryFromIntent) {
           cp.toolRecords[tKey] = {
             kind: 'tool_exec',
@@ -422,22 +480,36 @@ export class DurableCheckpointRunner {
         let finalStatus: 'COMPLETED' | 'FAILED' = 'COMPLETED';
 
         try {
-          // 从崩溃后的 INTENT 恢复时，若下游提供对账接口先查终态避免重复提交
           if (isCrashRecoveryFromIntent && tool.reconcile) {
             const recon = await tool.reconcile(ctx);
-            output = recon.settled && recon.output !== undefined
-              ? recon.output
-              : await tool.execute(call.args, ctx);
+            // 严格区分 settled === true（即使回执体为空也绝不再调 execute！）与未落库
+            if (recon.settled) {
+              output = recon.output ?? JSON.stringify({ ok: true, reconciled: true, idempotencyKey });
+            } else {
+              output = await tool.execute(call.args, ctx);
+            }
           } else {
             output = await tool.execute(call.args, ctx);
           }
         } catch (err) {
-          finalStatus = 'FAILED';
-          output = JSON.stringify({
-            ok: false,
-            code: 'TOOL_EXECUTION_FAILED',
-            message: err instanceof Error ? err.message : String(err),
-          });
+          if (err instanceof DefiniteToolError) {
+            // 明确 4xx 业务/校验拒绝：下游确认未执行副作用，可安全标 FAILED 喂回 LLM 自愈
+            finalStatus = 'FAILED';
+            output = JSON.stringify({
+              ok: false,
+              definite: true,
+              code: err.code,
+              message: err.message,
+            });
+          } else {
+            // 未知终态（HTTP 超时 / 5xx / 网络抖动）：严禁标 FAILED 反馈 LLM！
+            // 保持 toolRecords[tKey].status = 'INTENT' 锁定同一幂等键，转入对账态等待异步/人工核实
+            cp.status = 'NEEDS_RECONCILIATION';
+            cp.error = `Ambiguous tool outcome for ${call.name} (idempotencyKey=${idempotencyKey}): ${
+              err instanceof Error ? err.message : String(err)
+            }`;
+            return this.store.saveWithCas(cp, cp.version);
+          }
         }
 
         // 原子提交工具结果与消息追加（同一 CAS 事务）
@@ -483,16 +555,31 @@ from typing import Any, Awaitable, Callable, Protocol
 class RunStatus(str, Enum):
     RUNNING = "RUNNING"
     PAUSED_FOR_APPROVAL = "PAUSED_FOR_APPROVAL"
+    NEEDS_RECONCILIATION = "NEEDS_RECONCILIATION"
     COMPLETED = "COMPLETED"
+    TRUNCATED = "TRUNCATED"
     FAILED = "FAILED"
 
 
 class ToolStepStatus(str, Enum):
     AWAITING_APPROVAL = "AWAITING_APPROVAL"
+    APPROVED = "APPROVED"
     INTENT = "INTENT"
     COMPLETED = "COMPLETED"
     REJECTED = "REJECTED"
     FAILED = "FAILED"
+
+
+class DefiniteToolError(RuntimeError):
+    """确定性业务/参数错误（如 4xx）：下游确认未生效，可安全提交 FAILED 并回传 LLM。"""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class AmbiguousToolError(RuntimeError):
+    """结果未知错误（超时/5xx/断连）：必须保留 INTENT 并转入 NEEDS_RECONCILIATION 对账。"""
 
 
 class ConcurrencyConflictError(RuntimeError):
@@ -624,77 +711,87 @@ class DurableCheckpointRunner:
         existing = await self._store.load(run_id)
         if existing is None:
             cp = RunCheckpoint(run_id=run_id, messages=list(initial_messages))
-            await self._store.save_with_cas(cp, expected_version=0)
+            try:
+                await self._store.save_with_cas(cp, expected_version=0)
+            except ConcurrencyConflictError:
+                pass
         return await self.run_or_resume(run_id)
 
     async def resume_with_approval(self, run_id: str, decision: ApprovalDecision) -> RunCheckpoint:
-        return await self.run_or_resume(run_id, decision=decision)
-
-    async def run_or_resume(
-        self,
-        run_id: str,
-        *,
-        decision: ApprovalDecision | None = None,
-    ) -> RunCheckpoint:
         cp = await self._store.load(run_id)
         if cp is None:
             raise KeyError(f'Run "{run_id}" does not exist')
-        if cp.status in (RunStatus.COMPLETED, RunStatus.FAILED):
+        if cp.status != RunStatus.PAUSED_FOR_APPROVAL:
             return cp
 
-        if cp.status == RunStatus.PAUSED_FOR_APPROVAL:
-            pending = cp.pending_approval
-            if (
-                decision is None
-                or pending is None
-                or decision.step_index != pending.step_index
-                or decision.tool_call_id != pending.tool_call_id
-            ):
-                return cp
+        pending = cp.pending_approval
+        if (
+            pending is None
+            or decision.step_index != pending.step_index
+            or decision.tool_call_id != pending.tool_call_id
+        ):
+            return cp
 
-            t_key = f"tool:{pending.step_index}:{pending.tool_call_id}"
-            if not decision.approved:
-                rej_out = json.dumps(
-                    {
-                        "ok": False,
-                        "code": "APPROVAL_REJECTED",
-                        "actor": decision.actor,
-                        "reason": decision.reason or "Human reviewer rejected this action.",
-                    },
-                    ensure_ascii=False,
-                )
-                cp.tool_records[t_key] = ToolExecRecord(
-                    step_index=pending.step_index,
-                    tool_call_id=pending.tool_call_id,
-                    tool_name=pending.tool_name,
-                    idempotency_key=pending.idempotency_key,
-                    status=ToolStepStatus.REJECTED,
-                    output=rej_out,
-                    approved_by=decision.actor,
-                )
-                cp.messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": pending.tool_call_id,
-                        "name": pending.tool_name,
-                        "content": rej_out,
-                    }
-                )
-                cp.pending_approval = None
-                cp.status = RunStatus.RUNNING
-                cp = await self._store.save_with_cas(cp, cp.version)
-            else:
-                cp.tool_records[t_key] = ToolExecRecord(
-                    step_index=pending.step_index,
-                    tool_call_id=pending.tool_call_id,
-                    tool_name=pending.tool_name,
-                    idempotency_key=pending.idempotency_key,
-                    status=ToolStepStatus.INTENT,
-                    approved_by=decision.actor,
-                )
-                cp.pending_approval = None
-                cp.status = RunStatus.RUNNING
-                cp = await self._store.save_with_cas(cp, cp.version)
+        t_key = f"tool:{pending.step_index}:{pending.tool_call_id}"
+        if not decision.approved:
+            rej_out = json.dumps(
+                {
+                    "ok": False,
+                    "code": "APPROVAL_REJECTED",
+                    "actor": decision.actor,
+                    "reason": decision.reason or "Human reviewer rejected this action.",
+                },
+                ensure_ascii=False,
+            )
+            cp.tool_records[t_key] = ToolExecRecord(
+                step_index=pending.step_index,
+                tool_call_id=pending.tool_call_id,
+                tool_name=pending.tool_name,
+                idempotency_key=pending.idempotency_key,
+                status=ToolStepStatus.REJECTED,
+                output=rej_out,
+                approved_by=decision.actor,
+            )
+            cp.messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": pending.tool_call_id,
+                    "name": pending.tool_name,
+                    "content": rej_out,
+                }
+            )
+        else:
+            cp.tool_records[t_key] = ToolExecRecord(
+                step_index=pending.step_index,
+                tool_call_id=pending.tool_call_id,
+                tool_name=pending.tool_name,
+                idempotency_key=pending.idempotency_key,
+                status=ToolStepStatus.APPROVED,
+                approved_by=decision.actor,
+            )
+
+        cp.pending_approval = None
+        cp.status = RunStatus.RUNNING
+        await self._store.save_with_cas(cp, cp.version)
+        return await self.run_or_resume(run_id)
+
+    async def reconcile_and_resume(self, run_id: str) -> RunCheckpoint:
+        cp = await self._store.load(run_id)
+        if cp is None:
+            raise KeyError(f'Run "{run_id}" does not exist')
+        if cp.status != RunStatus.NEEDS_RECONCILIATION:
+            return cp
+        cp.status = RunStatus.RUNNING
+        cp.error = None
+        await self._store.save_with_cas(cp, cp.version)
+        return await self.run_or_resume(run_id)
+
+    async def run_or_resume(self, run_id: str) -> RunCheckpoint:
+        cp = await self._store.load(run_id)
+        if cp is None:
+            raise KeyError(f'Run "{run_id}" does not exist')
+        if cp.status != RunStatus.RUNNING:
+            return cp
 
         while cp.step_index < self._max_steps:
             step = cp.step_index
@@ -706,6 +803,15 @@ class DurableCheckpointRunner:
                 content, tool_calls, stop_reason = await self._llm.generate(cp.messages)
                 llm_rec = LlmTurnRecord(step, content, tool_calls, stop_reason)
                 cp.llm_records[llm_key] = llm_rec
+
+                if stop_reason == "max_tokens":
+                    cp.messages.append({"role": "assistant", "content": content})
+                    cp.status = RunStatus.TRUNCATED
+                    cp.final_output = content
+                    cp.error = "LLM output truncated by max_tokens limit"
+                    cp.step_index = step + 1
+                    return await self._store.save_with_cas(cp, cp.version)
+
                 assistant_msg: dict[str, Any] = {"role": "assistant", "content": content}
                 if tool_calls:
                     assistant_msg["tool_calls"] = [
@@ -720,11 +826,6 @@ class DurableCheckpointRunner:
                     return await self._store.save_with_cas(cp, cp.version)
 
                 cp = await self._store.save_with_cas(cp, cp.version)
-            elif not llm_rec.tool_calls:
-                cp.status = RunStatus.COMPLETED
-                cp.final_output = llm_rec.content
-                cp.step_index = step + 1
-                return await self._store.save_with_cas(cp, cp.version)
 
             # 阶段 B：幂等推进本轮所有工具调用
             for call in llm_rec.tool_calls:
@@ -780,15 +881,29 @@ class DurableCheckpointRunner:
                 try:
                     if is_crash_recovery and tool.reconcile is not None:
                         settled, recon_out = await tool.reconcile(ctx)
-                        output = recon_out if (settled and recon_out is not None) else await tool.execute(call.args, ctx)
+                        if settled:
+                            output = (
+                                recon_out
+                                if recon_out is not None
+                                else json.dumps(
+                                    {"ok": True, "reconciled": True, "idempotency_key": idem_key}
+                                )
+                            )
+                        else:
+                            output = await tool.execute(call.args, ctx)
                     else:
                         output = await tool.execute(call.args, ctx)
-                except Exception as exc:
+                except DefiniteToolError as exc:
                     final_status = ToolStepStatus.FAILED
                     output = json.dumps(
-                        {"ok": False, "code": "TOOL_EXECUTION_FAILED", "message": str(exc)},
+                        {"ok": False, "definite": True, "code": exc.code, "message": str(exc)},
                         ensure_ascii=False,
                     )
+                except Exception as exc:
+                    # 任何超时/5xx/未知异常均保留 INTENT 并冻结在对账态，绝不误报 FAILED 诱发二次扣款
+                    cp.status = RunStatus.NEEDS_RECONCILIATION
+                    cp.error = f"Ambiguous tool outcome for {call.name} (idempotency_key={idem_key}): {exc}"
+                    return await self._store.save_with_cas(cp, cp.version)
 
                 assert rec is not None
                 rec.status = final_status
@@ -807,16 +922,17 @@ class DurableCheckpointRunner:
         return await self._store.save_with_cas(cp, cp.version)
 ```
 
-### 第四步：4 个关键崩溃点时序演练（面试白板核心加分环节）
+### 第四步：5 个关键崩溃与超时窗口时序演练（面试白板核心加分环节）
 
-写完代码后，主动在白板上走查四个最刁钻的崩溃瞬间，立刻坐实系统可靠性：
+写完代码后，主动在白板上走查五个最刁钻的分布式窗口，立刻坐实系统可靠性：
 
-| 崩溃瞬间 | 持久化状态快照 | 重启恢复动作 | 一致性结果 |
+| 崩溃 / 异常窗口 | 持久化状态快照 | 重启 / 对账恢复动作 | 一致性结果 |
 | :--- | :--- | :--- | :--- |
 | **点 1**：LLM 返回了结果，但写入 `llm:k` 前进程 OOM | `llm:k` 尚未存在 | 重新执行本步 LLM 推理并落盘 | 无外部副作用，零脏数据 |
-| **点 2**：写完 `INTENT`、下游支付网关已退款成功，但提交 `COMPLETED` 前进程崩了 | `llm:k` 已提交；`tool:k:c1` 为 `INTENT` 且锁定了 `idempotencyKey` | 跳过 LLM 重算；检测到 `INTENT` 恢复路径 -> 先走 `reconcile` 或携带**同一 `idempotencyKey`**重放 | 下游按幂等键返回原回执，**零重复扣款**且消息仅追加一次 |
-| **点 3**：高危工具进入 `PAUSED_FOR_APPROVAL`，期间集群滚动发版重启 | `status = PAUSED_FOR_APPROVAL`，`pendingApproval` 在库 | 审批回调到来时任意无状态容器拉起 `resumeWithApproval`，跳过前序已提交步骤从该工具精确续跑 | 零线程占用、支持跨天审批 |
+| **点 2**：写完 `INTENT`、下游支付网关已退款成功，但提交 `COMPLETED` 前进程崩了 | `llm:k` 已提交；`tool:k:c1` 为 `INTENT` 且锁定 `idempotencyKey` | 跳过 LLM 重算；命中 `INTENT` 恢复路径 -> 先走 `reconcile`（只要 `settled=true` 即便回执体为空也不再调 `execute`）或携带**同一 `idempotencyKey`**重放 | 下游按幂等键返回原回执，**零重复扣款**且消息仅追加一次 |
+| **点 3**：高危工具进入 `PAUSED_FOR_APPROVAL`，审批 Webhook 重复投递两次 | 首次回调 CAS 跃迁 `PAUSED_FOR_APPROVAL -> RUNNING` 并记录 `APPROVED` | 重复 Webhook 要么看到非挂起态幂等返回，要么被 `saveWithCas` 拦截退出；随后 Stage B 再将 `APPROVED -> INTENT` | 零重复放行，且 `INTENT` 严格保留「已可能外发」语义 |
 | **点 4**：旧 Worker 长 GC 假死恢复，试图覆盖新 Worker 已推进的检查点 | DB 中 `version` 已被新 Worker 递增 | 旧 Worker 调用 `saveWithCas(cp, oldVersion)` 抛出 `ConcurrencyConflictError` 立即退出 | 彻底杜绝脑裂双写 |
+| **点 5**：下游已提交退款成功，但回包路上 HTTP 超时 / 502 断连 | 捕获非 `DefiniteToolError`，**保留 `tool:k:c1 = INTENT`**，任务切为 `NEEDS_RECONCILIATION` | 绝不把超时写成 `FAILED` 喂回 LLM（防止 LLM 换新 `toolCallId` 发起第二次退款）；由异步对账器调用 `reconcileAndResume` 沿用**同一 `idempotencyKey`**反查终态 | 封堵「HTTP 超时诱发模型二次发起退款」的致命双扣漏洞 |
 
 </div>
 

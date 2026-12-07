@@ -2,7 +2,6 @@
 title: "系统设计：设计千人研发团队的异步仓库级 Coding Agent 平台"
 shortTitle: "系统设计：企业级 Coding Agent"
 summary: "面向千人研发团队与百万行 Monorepo 的异步 Coding Agent 平台系统设计：覆盖容量与预算估算、6 层架构、Firecracker 预热沙箱池、Git Worktree 写隔离、代码验证闭环与 PR 合并飞轮。"
-priority: P0
 order: 12
 estimatedMinutes: 20
 tags:
@@ -38,6 +37,8 @@ postmortems:
   - PM-02
   - PM-03
   - PM-04
+  - PM-07
+  - PM-08
 ---
 
 import RubricMatrix from '@components/RubricMatrix.astro';
@@ -130,20 +131,40 @@ $$
 
 1. **L1 触发与协作网关**：接入 GitHub/GitLab PR 评论（`@coding-agent fix`）、CI 失败 Webhook、Jira 工单与 Slack 指令；做身份鉴权（校验触发者对该仓库的真实读/写权限）与每用户/每团队并发配额限流，通过 SSE 向 Web 控制台与 PR 时间线流式推送阶段进度。
 2. **L2 Durable 异步编排层**：基于持久化工作流引擎（Temporal 风格 Event Log）管理 `QUEUED -> SANDBOX_LEASED -> EXPLORING -> EDITING_VERIFYING -> CLEAN_ROOM_PR -> WAITING_HUMAN_REVIEW` 状态机。每轮 LLM 回复与工具结果落盘检查点，Worker 宕机秒级续跑不丢进度，支持工程师在 PR 上留 Review 意见后从同一分支断点唤醒继续修改。
-3. **L3 上下文与代码探索层**：严控仅挂载核心只读与编辑原语（规避 [PM-04 Schema 膨胀](/cases/postmortems/#pm-04)）；按目录层级懒加载 `AGENTS.md` 团队代码规范与构建命令；对超过 4KB 的编译/测试日志在入窗前落盘为工作区文件句柄（[Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)），窗口仅保留失败用例名与关键堆栈头尾；采用 75% 压到 40% 的滞回批量压缩并锚定已确认根因、修改文件列表与未通过断言。
-4. **L4 预热沙箱与编辑验证面**：Warm Firecracker MicroVM 池 + Git Worktree + `str_replace` + 增量单测与 Lint 闭环。
-5. **L5 零明文密钥安全边界**：Air-Gapped 沙箱网络 + 私有包镜像代理 + 净室 Diff 静态扫描与防作弊检查 + 独立短凭证 Bot 代签推 PR。
+3. **L3 上下文与代码探索层**：严控仅挂载核心只读与编辑原语（规避 [PM-04 Schema 膨胀](/cases/postmortems/#pm-04)）；按目录层级懒加载 `AGENTS.md` 团队代码规范与构建命令；对超过 4KB 的编译/测试日志在入窗前落盘为工作区文件句柄（[Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)），窗口仅保留失败用例名与关键堆栈头尾；采用 75% 压到 40% 的滞回批量压缩并锚定已确认根因、修改文件列表与未通过断言，同时守住原子工具组边界防压缩后 400 死锁（[PM-08](/cases/postmortems/#pm-08)）。
+4. **L4 预热沙箱与编辑验证面**：跨任务 Warm Firecracker MicroVM 快照池 + 沙箱内多分支 Git Worktree + `str_replace` + 增量单测与 Lint 闭环。
+5. **L5 零明文密钥安全边界**：Air-Gapped 沙箱网络（封堵云元数据 IMDS 与 `process.env` 泄密，防 [PM-07](/cases/postmortems/#pm-07)）+ 私有包镜像代理 + 净室 Diff 静态扫描与防作弊检查 + 独立短凭证 Bot 代签推 PR。
 6. **L6 OTel 遥测与内部 PR 评测飞轮**：全链路追踪单任务步数、缓存命中率、单测首过率、合并率与人工改动率，持续反哺内部回归集与规范文档。
 
 ### 3. 三大核心子系统深度设计
 
-#### （1）Warm Firecracker MicroVM 预热池 + Git Worktree + 零明文密钥边界
+#### （1）跨任务 MicroVM CoW 快照池 vs 单沙箱内 Git Worktree + 零明文密钥边界
 
-直接上普通 Docker 容器跑第三方依赖构建（`npm install`、`pytest`、`go test`）存在宿主机内核共享与容器逃逸风险；而每次任务冷启动拉取 10GB Monorepo 叠加依赖编译动辄耗时 3–5 分钟。生产最优解是**三级加速 + 彻底隔离**：
+直接上普通 Docker 容器跑第三方依赖构建（`npm install`、`pytest`、`go test`）存在宿主机内核共享与容器逃逸风险；而每次任务冷启动拉取 10GB Monorepo 叠加依赖编译动辄耗时 3–5 分钟。生产必须清楚区分**跨任务强隔离**与**单工作区多分支隔离**两层机制：
 
-- **定时快照预热池（Snapshot Pool）**：构建流水线每 15 分钟基于主分支 `main` 生成一份包含最新 `.git` 对象库、预热依赖缓存（`node_modules` / Bazel Disk Cache / Cargo Cache）与 Tree-sitter 索引的 **Firecracker MicroVM 内存与磁盘基线快照**。新任务到达时通过 **Copy-on-Write（CoW）Overlay** 在 **1–2 秒内**克隆启动专属微虚机，随后仅增量 `git fetch` 最近 15 分钟提交即可开工。
-- **Git Worktree 写隔离**：同一基础镜像上的并发任务各自创建独立 **Git Worktree** 检出专属任务分支，共享只读底层对象存储，写入完全互不污染；任务销毁时整台 MicroVM 与临时 Overlay 彻底回收擦除。
-- **零明文密钥与净室发 PR（Clean-Room PR Publisher）**：沙箱内**严禁注入任何 GitHub PAT、SSH 私钥、云厂商 AK/SK 或生产数据库密码**，外网默认 Deny-All，仅允许经透明代理访问企业内部只读包镜像（Artifactory/Nexus）。沙箱任务结束后只导出一个纯粹的 **`git diff` 补丁与测试报告工件**；位于沙箱外的独立净室服务对 Diff 执行三重确定性审查——① 密钥/凭证扫描（防硬编码 Secret）；② 路径策略检查（禁止修改 `.github/workflows/`、`CODEOWNERS`、安全鉴权核心配置）；③ **防测试作弊检查（Anti-Reward-Hacking）**（禁止删除既有单元测试断言或追加 `eslint-disable` / `@ts-ignore` 骗过 CI）——全部通过后才由权限仅限「推送 `agent/*` 分支 + 创建草稿 PR」的短凭证 GitHub App 代签推送。
+- **跨任务隔离：Firecracker MicroVM 定时预热快照池（CoW Overlay）**：构建流水线每 15 分钟基于主分支 `main` 生成一份包含最新 `.git` 对象库、预热依赖缓存（`node_modules` / Bazel Disk Cache / Cargo Cache）与 Tree-sitter 索引的 **Firecracker MicroVM 内存与磁盘基线快照**。每个独立任务通过 **Copy-on-Write（CoW）Overlay** 在 **1–2 秒内**独占一台专属 MicroVM（内核、网络栈、磁盘写入完全物理隔离），随后仅增量 `git fetch` 最近 15 分钟提交即可开工；任务结束整台 MicroVM 销毁擦除。
+- **单工作区内并发分支隔离：Git Worktree**：绝不能把不同用户的任务塞进同一台机器仅靠 Git Worktree 隔离（那没有内核和进程隔离！）。Git Worktree 的正确位置是在**单台沙箱/单任务内部**——当同一任务需要 Best-of-N 多候选修复试探，或编排器在冻结契约后派生前后端子代理并行修改不同目录时，共享沙箱内同一份只读 `.git` 对象库挂出多个 Worktree 工作树，避免重复拷贝数 GB 仓库且写目录互不踩踏。
+- **零明文密钥与净室发 PR（Clean-Room PR Publisher）**：沙箱内**严禁注入任何 GitHub PAT、SSH 私钥、云厂商 AK/SK 或生产数据库密码**，宿主机网络策略封死 `169.254.169.254` / IPv6 IMDS（彻底杜绝 [PM-07 沙箱凭据外泄](/cases/postmortems/#pm-07)），外网默认 Deny-All，仅允许经透明代理访问企业内部只读包镜像（Artifactory/Nexus）。沙箱任务结束后只导出一个纯粹的 **`git diff` 补丁与测试报告工件**，由沙箱外净室服务执行确定性策略门禁后再由短凭证 GitHub App 代签开 PR：
+
+```yaml
+# Clean-Room PR Policy (沙箱外确定性门禁配置)
+clean_room_policy:
+  max_diff_lines: 400
+  deny_paths:
+    - ".github/workflows/**"
+    - "**/CODEOWNERS"
+    - "infra/iam/**"
+    - "services/auth/**"
+  anti_reward_hacking:
+    forbid_deleted_assertions: true          # 禁止删改既有单测断言骗过 CI
+    forbid_lint_suppressions: ["@ts-ignore", "eslint-disable", "# noqa"]
+  secret_scan:
+    block_high_entropy_tokens: true
+    block_external_urls_in_scripts: true
+  publisher:
+    github_app_scope: "contents:write(branch:agent/*), pull_requests:write"
+    token_ttl_seconds: 120
+```
 
 #### （2）代码探索、Edit ACI 与确定性验证闭环
 
@@ -201,7 +222,7 @@ $$
 </div>
 </AnswerLadder>
 
-<Callout type="must-know" title="L6 架构加分点：千人 Coding Agent 平台最大的隐藏瓶颈往往不是算力，而是人类 Code Review 带宽" priority="P0">
+<Callout type="must-know" title="L6 架构加分点：千人 Coding Agent 平台最大的隐藏瓶颈往往不是算力，而是人类 Code Review 带宽">
 当 1,000 名工程师都能一键派发异步编码任务时，如果不做 PR 质量门禁（单测未全过严禁自动开 PR，仅留草稿/失败报告）和每人未合并 PR 并发上限（WIP Limit，如每人最多 3 个待审 Agent PR），团队很快就会被低质量 PR 淹没，导致研发集体关闭机器人通知。
 </Callout>
 

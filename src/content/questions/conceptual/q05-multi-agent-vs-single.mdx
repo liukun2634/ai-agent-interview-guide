@@ -2,7 +2,6 @@
 title: "面试官问：单 Agent 和多 Agent 怎么选？怎么避免信息损耗与成本爆炸？"
 shortTitle: "单 Agent 与多 Agent 取舍"
 summary: "否定拟人化角色扮演式拆分，从上下文隔离、只读并行扇出、权限边界与模型异构四条工程动因界定单/多 Agent 选型，并落地结构化 Artifact 交接、写锁隔离与分级预算控制。"
-priority: P1
 order: 5
 estimatedMinutes: 13
 tags:
@@ -87,7 +86,24 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 #### 顽疾 A：信息损耗与「传话游戏」失真（Telephone Game）
 在串行多跳流水线中，如果 A 把工作靠自由散文总结交给 B、B 再转述给 C，精确订单号、边界否定词（「严禁修改公开 API」）与未验证假设会在两三跳内被磨平（[PM-05](/cases/postmortems/#pm-05)）。
-- **根治方案**：放弃自由对话式 Handoff，改用 **Shared Workspace Artifact + 强类型交接契约**（见 [文件化工作区与记忆系统](/knowledge/03-context-memory/files-and-memory-systems/)）——子代理把精确证据、源码行号、结构化 JSON 产物落盘到共享工作区，只向主 Agent 传递「Schema 校验通过的短摘要 + 不可变 Artifact 引用指针」；同时实施 **Invariant Pinning（硬不变量锚定）**，把用户原始硬约束与精确 ID 作为只读元数据字段直传每个子代理，禁止改写。
+- **根治方案**：放弃自由对话式 Handoff，改用 **Shared Workspace Artifact + 强类型交接契约**（见 [文件化工作区与记忆系统](/knowledge/03-context-memory/files-and-memory-systems/)）——子代理把精确证据、源码行号、结构化 JSON 产物落盘到共享工作区，只向主 Agent 传递「Schema 校验通过的短摘要 + 不可变 Artifact 引用指针」；同时实施 **Invariant Pinning（硬不变量锚定）**，把用户原始硬约束与精确 ID 作为只读元数据字段直传每个子代理，禁止改写：
+
+```json
+// ❌ 自由散文 Handoff（易丢失否定约束与精确 ID）
+"我查了支付模块，发现超时可能是库存锁引起的，建议顺手把公开接口的返回结构也优化一下。"
+
+// ✅ 结构化 HandoffArtifact（强类型 + 不可变硬约束透传 + 原文句柄）
+{
+  "handoff_version": "1.0",
+  "worker_id": "diag_subagent_02",
+  "pinned_invariants": ["DO_NOT_CHANGE_PUBLIC_API_SIGNATURE", "MAX_DB_MIGRATION_RISK=NONE"],
+  "verified_findings": [
+    { "fact": "checkout.ts:142 存在未释放分布式锁", "artifact_ref": "artifact://trace_8812#L130-L165" }
+  ],
+  "open_questions": ["需确认 inventory-svc 升级后的默认锁 TTL"],
+  "budget_used": { "steps": 3, "tokens": 6420 }
+}
+```
 
 #### 顽疾 B：并行写冲突与语义踩踏
 并行读很美好，但让 3 个 Subagent 同时往同一个代码仓库目录或同一张业务表里写更改，即便没撞上文本/行锁冲突，也极易制造破坏编译或业务逻辑的语义冲突。
@@ -135,9 +151,11 @@ import FollowupItem from '@components/FollowupItem.astro';
 - **`handoff_token_overhead_ratio`**：总消耗 Token 除以单代理等价基线，超过 `3.0x` 且无明显并发提速即触发拓扑瘦身评审。
 - **`write_conflict_rate`**：并行写分支合并冲突率或跨代理脏写事件数（生产红线应趋近于 0）。
 
-### 什么时候坚决「不该用多 Agent」？
+### 什么时候坚决「不该用多 Agent」？以及 Subagent 与 A2A 的边界
 
 当子任务之间**强状态耦合、每一步修改都依赖上一步的全部细节**（例如在同一个核心模块内边改代码边调复杂并发 Bug，或连续多轮围绕同一张订单做细微政策沟通），拆出多个 Agent 只会把一个脑子里的上下文硬撕成碎片再花钱互相转述，结果既更慢、更贵，质量反而比调好的单 Agent 更差。
+
+此外，面试中常被追问 **内部 Subagent 与 A2A（Agent-to-Agent 协议）的边界**：同一组织、同一信任域内的短命上下文隔离与并行检索，直接由主编排器以**进程内/轻量 RPC Subagent** 派生即可（共享 Artifact 存储、零额外协议序列化开销）；只有当需要**跨团队、跨公司、跨独立 OAuth 信任边界**协同异步长任务（对方不暴露内部 Prompt 与私有工具、仅通过标准化 Agent Card 声明能力与异步 Task 状态机交互）时，才应引入 A2A 协议，切忌在同一个团队内部用重型 A2A 替代本地函数级 Subagent。
 
 </div>
 </AnswerLadder>

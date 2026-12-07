@@ -2,7 +2,6 @@
 title: "系统设计：设计可读写工单与退款的高安全客服 Agent（含 HITL 与审计）"
 shortTitle: "系统设计：高安全客服与退款 Agent"
 summary: "面向日均数万单的企业客服与退款场景，设计确定性策略状态机与受限 LLM 混合架构：涵盖服务端 RBAC 租户隔离、分级 HITL 审批与 ETag 防漂移、幂等退款事务、PII 脱敏与 pass^k 门禁。"
-priority: P0
 order: 13
 estimatedMinutes: 20
 tags:
@@ -56,7 +55,7 @@ import Callout from '@components/Callout.astro';
 <RubricMatrix
   whiteboard60s={[
     '先划清自治红线：资金流转与合规资格绝不交给纯自主 Agent，采用“确定性业务策略状态机 + 受限 LLM 槽位/工具提取”混合架构',
-    '报出量级与 SLA：日均 5 万单、峰值约 120 并发、TTFT 低于 1.5 秒、端到端低于 6 秒、单单推理预算 0.02–0.04 美元',
+    '报出量级与 SLA：日均 5 万单、3 倍晚高峰到达率约 1.74 单/秒、按 180 秒均长算出峰值并发约 313 路、LLM 稳态峰值约 7 QPS（分钟级脉冲约 14 QPS）、TTFT < 1.5s、单单 0.02–0.04 美元',
     '画清安全与鉴权边界：Tool Policy Gateway 服务端强注入 tenant_id/user_id（Schema 彻底剔除主体字段），双向 DLP 脱敏 PII，锁死回复目标拆断致命三角',
     '拆解分级退款与防漂移 HITL：不超过 20 美元且过 Policy-as-Code 自动退；超过 20 美元挂起 Durable Checkpoint + 捕获订单 ETag，主管审批恢复时重验 ETag 与实时额度',
     '补齐账务幂等与人工无缝接管：写操作强制确定性 Idempotency-Key + Outbox 防重试双退（PM-01）；触发熔断或高危升级时带结构化诊断卡直转人工坐席',
@@ -111,7 +110,7 @@ import Callout from '@components/Callout.astro';
 
 ### 1. 容量、实时延迟与单单成本估算
 
-- **吞吐与并发**：日均 50,000 会话，按日内波峰系数 3 倍、平均会话时长 3 分钟估算，峰值活跃并发会话约 **100–150 路**，单轮模型调用峰值约 **25–40 QPS**。
+- **吞吐与并发（利特尔法则精确核算）**：日均 50,000 会话，按日内波峰系数 3 倍折算峰值到达率 $\lambda_{\text{peak}} = \frac{50{,}000 \times 3}{86{,}400} \approx 1.74\text{ sessions/s}$；单会话平均持续 $W = 180\text{ s}$（3 分钟），由 $L = \lambda W$ 得峰值活跃并发会话约 **313 路**。每会话平均 4 轮 LLM 调用，稳态峰值模型推理约 **7 QPS**（叠加 2 倍分钟级突发脉冲约 **14 QPS**）。
 - **延迟预算**：同步在线聊天要求 **TTFT 小于 1.5 秒**、单轮端到端 P95 小于 6 秒。通过“只读工具单轮并行扇出（订单 + 物流 + 退款历史并发查，耗时取 $\max T_{\text{tool}}$ 而非求和）+ 轻量模型入口路由 + SSE 流式进度卡片”实现。
 - **成本模型**：静态规则前缀与精简工具集 $S_0 \approx 5{,}500\text{ tokens}$，平均 $N = 4$ 轮、每轮增量 $\Delta \approx 1{,}200\text{ tokens}$，总输入 $4 \times 5{,}500 + 6 \times 1{,}200 = 29{,}200\text{ tokens}$。严守 Append-Only 前缀保住 **85% KV Cache 命中率**（避开 [PM-02](/cases/postmortems/#pm-02)），单工单推理成本可稳控在 **0.02–0.04 美元**（月推理预算约 3 万–6 万美元，远低于同等人工坐席成本）。
 
@@ -122,6 +121,24 @@ import Callout from '@components/Callout.astro';
 1. **`TRIAGE & IDENTITY_CHECK`（分诊与身份核验态）**：策略网关仅放行只读知识库与会话核验工具，物理阻断任何写工单或退款调用。
 2. **`ORDER_LOOKUP & POLICY_EVAL`（查单与政策确定性裁决态）**：系统并行拉取订单、物流签收时间、商品类目与用户 30 天退货记录，交由确定性 **Policy-as-Code 引擎**（见 [纵深防御护栏与 HITL](/knowledge/06-safety-security/guardrails-and-hitl/)）硬计算 `eligible`、`max_refundable_cents` 与所需风险等级 `tier`。
 3. **`TIER_EXECUTION`（分级执行态）**：根据政策引擎的确定性输出而非模型心情，自动分流至 Tier 2 自动退款、Tier 3 主管 HITL 审批，或确定性拒退（此时网关撤销退款动作能力并切 `tool_choice: "none"`，模型仅向用户礼貌解释代码返回的精确政策原因码，物理上无法触发退款接口）。
+
+Tool Policy Gateway 的服务端主体注入与确定性裁决契约示例：
+
+```ts
+interface PrincipalContext {
+  tenantId: string;   // 仅从验签会话 JWT 提取，绝不来自 LLM 参数
+  userId: string;
+  sessionState: 'TRIAGE' | 'POLICY_EVAL' | 'TIER_EXECUTION';
+}
+
+interface PolicyEvalResult {
+  action: 'allow_auto_refund' | 'require_hitl' | 'deny';
+  policyVersion: string;
+  reasonCode: string; // 如 "EXCEEDS_20_USD_CAP" | "ROLLING_24H_LIMIT" | "ORDER_OUT_OF_SCOPE"
+  preconditionEtag: string;
+  maxRefundableCents: number;
+}
+```
 
 ### 3. 服务端 RBAC 隔离、拆断致命三角与双向 PII 脱敏
 
@@ -194,7 +211,7 @@ import Callout from '@components/Callout.astro';
 </div>
 </AnswerLadder>
 
-<Callout type="pitfall" title="金融类 Agent 最高频设计漏洞：把“单笔 20 美元阈值”当成唯一风控条件" priority="P0">
+<Callout type="pitfall" title="金融类 Agent 最高频设计漏洞：把“单笔 20 美元阈值”当成唯一风控条件">
 如果只校验“单笔退款不超过 20 美元”，黑产羊毛党只需把一笔 200 美元订单连续发起 10 次 19.9 美元的部分退款（拆单攻击），就能瞬间绕过审批抽干资金。Policy-as-Code 必须同时校验<strong>同订单累计退款、同用户/设备/支付方式 24 小时与 30 天滚动累计额度和频次</strong>，以及全平台每小时自动退款总闸门。
 </Callout>
 
@@ -209,7 +226,7 @@ import Callout from '@components/Callout.astro';
 
 <div slot="strong">
 
-涉及真金白银的客服场景绝不用纯自主 Agent 读 Prompt 决定退不退款，而是采用 **确定性 Policy-as-Code 状态机 + 受限 LLM 混合架构**：按状态机动态控制工具可见性，Tool Gateway 彻底从 Schema 删掉 `user_id`/`tenant_id` 改由验签会话服务端注入防 BOLA；双向 DLP 在进模型前对 PII 做令牌化，外链图片与非本会话外发全面封死拆断致命三角。退款额度由代码同时校验单笔 20 美元上限与 24h/30d 滚动累计防拆单，超限走 Durable Checkpoint 挂起并捕获订单 `etag`，主管审批恢复前强检 ETag 与实时剩余可退额，支付全链路带确定性 `Idempotency-Key` + Outbox 杜绝双退。发布门禁强制沙箱 DB 终态断言 + `pass^5 >= 0.98`，全决策链落 WORM 审计库。
+涉及真金白银的客服场景绝不用纯自主 Agent 读 Prompt 决定退不退款，而是采用 **确定性 Policy-as-Code 状态机 + 受限 LLM 混合架构**：保持静态工具前缀不变，由 Tool Policy Gateway 按状态机硬门控可执行动作；Tool Gateway 彻底从 Schema 删掉 `user_id`/`tenant_id` 改由验签会话服务端注入防 BOLA；双向 DLP 在进模型前对 PII 做令牌化，外链图片与非本会话外发全面封死拆断致命三角。退款额度由代码同时校验单笔 20 美元上限与 24h/30d 滚动累计防拆单，超限走 Durable Checkpoint 挂起并捕获订单 `etag`，主管审批恢复前强检 ETag 与实时剩余可退额，支付全链路带确定性 `Idempotency-Key` + Outbox 杜绝双退。发布门禁强制沙箱 DB 终态断言 + `pass^5 >= 0.98`，全决策链落 WORM 审计库。
 
 </div>
 </WeakStrongCompare>
@@ -260,7 +277,7 @@ import Callout from '@components/Callout.astro';
 <FollowupItem
   round={4}
   shift="黑五大促 10 倍流量洪峰 + 上游旗舰模型 429 限流"
-  question="大促当天并发从 120 暴涨到 1,200，主力模型接口大面积报 429 限流、延迟飙到 20 秒。你们如何在不引发缓存崩溃和资金事故的前提下保住客服 SLA？"
+  question="大促当天并发从 310 暴涨到 3,100，主力模型接口大面积报 429 限流、延迟飙到 20 秒。你们如何在不引发缓存崩溃和资金事故的前提下保住客服 SLA？"
 >
 
 遵循 [延迟成本与高可用分级降级原则](/knowledge/07-observability-ops/latency-cost-reliability/)，启动四级优雅降级预案，严禁在会话中途盲目跨厂商强切：

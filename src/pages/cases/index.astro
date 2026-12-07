@@ -1,32 +1,27 @@
 ---
 import BaseLayout from '@layouts/BaseLayout.astro';
-import PriorityBadge from '@components/PriorityBadge.astro';
 import {
   DOMAIN_MAP,
-  POSTMORTEMS,
   getAllContent,
-  getPostmortemGalleryHref,
-  type PostmortemId,
+  getPublishedPostmortems,
 } from '@lib/navigation';
 import { entryHref } from '@lib/paths';
 
 const bundle = await getAllContent();
 const casebooks = bundle.cases.filter((c) => c.data.caseType === 'casebook');
 const galleries = bundle.cases.filter((c) => c.data.caseType === 'postmortem-gallery');
-const pmList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => ({
-  ...POSTMORTEMS[id],
-  href: getPostmortemGalleryHref(bundle, id),
-}));
+const pmList = getPublishedPostmortems(bundle);
+const pmRangeLabel = `PM-01 ~ PM-${String(pmList.length).padStart(2, '0')}`;
 ---
 
 <BaseLayout
   title="生产案例与故障复盘库"
-  description="端到端 AI Agent 生产级架构拆解案例与 PM-01 至 PM-06 典型线上事故根因复盘。"
+  description="端到端 AI Agent 生产级架构拆解案例与典型线上事故根因复盘。"
 >
   <div class="mx-auto max-w-[1160px] px-4 sm:px-6 py-8 sm:py-10 space-y-10">
     <header>
-      <div class="text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
-        Production Casebooks & Postmortem Gallery
+      <div class="font-mono text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
+        PRODUCTION CASEBOOKS &amp; POSTMORTEM GALLERY
       </div>
       <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight m-0 mb-2" style="color: var(--text-primary)">
         生产级架构案例与线上故障复盘
@@ -43,20 +38,19 @@ const pmList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => ({
       </h2>
 
       {casebooks.length > 0 ? (
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4" data-p0-dim-non-p0>
-          {casebooks.map((entry) => (
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {casebooks.map((entry, idx) => (
             <a
               href={entryHref('cases', entry.id)}
               class="surface-card p-5 block transition-colors hover:border-[var(--accent-border)]"
-              data-priority={entry.data.priority}
             >
               <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                 <div class="flex items-center gap-2">
                   <span class="progress-dot" data-progress-dot={`cases/${entry.id}`}></span>
-                  <PriorityBadge level={entry.data.priority} compact />
-                  <span class="text-xs px-2 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
-                    架构拆解
+                  <span class="index-num text-xs" style="color: var(--accent)">
+                    CASE 0{idx + 1}
                   </span>
+                  <span class="meta-chip">架构拆解</span>
                 </div>
                 <span class="font-mono text-xs" style="color: var(--text-muted)">
                   {entry.data.estimatedMinutes} min
@@ -91,7 +85,7 @@ const pmList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => ({
     <section>
       <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h2 class="text-lg font-bold m-0" style="color: var(--text-primary)">
-          典型线上事故复盘索引（PM-01 ~ PM-06）
+          典型线上事故复盘索引（{pmRangeLabel}）
         </h2>
         {galleries[0] && (
           <a
@@ -112,10 +106,12 @@ const pmList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => ({
             class="surface-card p-4 block transition-colors hover:border-[var(--fail-border)] scroll-mt-[84px]"
           >
             <div class="flex items-center justify-between gap-2 mb-2">
-              <span class="font-mono text-xs font-bold px-2 py-0.5 rounded" style="background-color: var(--fail-bg); color: var(--fail-fg)">
+              <span class="index-num text-xs" style="color: var(--fail-fg)">
                 {pm.id}
               </span>
-              <PriorityBadge level={pm.severity} compact />
+              <span class:list={['meta-chip', pm.severity === 'SEV-1' ? 'meta-chip--sev1' : 'meta-chip--sev2']}>
+                {pm.severity}
+              </span>
             </div>
             <h3 class="text-sm font-bold m-0 mb-1" style="color: var(--text-primary)">
               {pm.title}

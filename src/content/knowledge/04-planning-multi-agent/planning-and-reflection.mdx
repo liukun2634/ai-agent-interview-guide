@@ -2,9 +2,12 @@
 title: "规划分解、自我反思幻觉陷阱与外部验证器"
 shortTitle: "规划分解与外部验证"
 summary: "对比静态 DAG、ReAct 与动态 Plan-and-Execute 规划范式，剖析无外部反馈的自我反思为何反而降低准确率，并给出基于外部验证器的收敛闭环与防震荡设计。"
-priority: "P1"
 order: 10
-estimatedMinutes: 13
+estimatedMinutes: 14
+targetLevels:
+  - 'L5'
+  - 'L6'
+studyTrack: 'deep-30d'
 tags:
   - 规划分解
   - ReAct
@@ -13,8 +16,8 @@ tags:
   - 收敛控制
 domain: "04-planning-multi-agent"
 mentalHurdle: "让模型凭空“再想一遍”往往会把正确答案改错；真正带来质量跃升的不是玄学自我反思，而是把编译器、测试、Schema 与规则引擎等外部真值信号接进执行闭环。"
-hasCode: false
-hasMath: false
+hasCode: true
+hasMath: true
 relatedKnowledge:
   - 01-runtime/agent-loop
   - 01-runtime/structured-output-and-control
@@ -36,7 +39,6 @@ postmortems:
 import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 import DecisionFlow from '@components/DecisionFlow.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 
 ## 三种规划范式：静态 DAG、ReAct 与动态 Plan-and-Execute
 
@@ -109,13 +111,19 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 大量离线评测与线上 A/B 经验都反复证明了一个反直觉事实：**在没有任何新外部环境反馈（External Feedback）注入的情况下，无依据的自我反思不仅常常无法提升准确率，反而经常拉低整体通过率。** 背后的机制非常清晰：
 
 1. **顺从偏差导致“对改错”（Sycophancy / Correct-to-Wrong Flip）**
-   经过指令对齐训练的模型对用户质疑高度敏感。当你追问“请检查是否有误并修正”时，模型往往把这解读为“你已经认定我答错了”，于是主动放弃原本正确的答案，转向一个听起来合理却错误的替代方案。只要“把对改错的概率 × 原准确率”大于“把错改对的概率 × 原错误率”，整轮反思的净收益就是负的。
+   经过指令对齐训练的模型对用户质疑高度敏感。当你追问“请检查是否有误并修正”时，模型往往把这解读为“你已经认定我答错了”，于是主动放弃原本正确的答案，转向一个听起来合理却错误的替代方案。设初始准确率为 $a \in (0, 1)$，反思把错改对的概率为 $p_{w \to c}$，把对改错的概率为 $p_{c \to w}$，则一轮反思实现净收益（$\Delta = (1 - a) p_{w \to c} - a p_{c \to w} > 0$）的严格必要条件为：
+
+$$
+\frac{p_{w \to c}}{p_{c \to w}} > \frac{a}{1 - a}
+$$
+
+   代入典型线上准确率就能看清这个门槛有多残酷：当首轮准确率已经达到 $a = 0.80$ 时，$\frac{a}{1 - a} = 4$——模型的纠错效率必须超过“帮倒忙”概率的 **$4\times$ 以上** 才能打平；若 $a = 0.90$，这个门槛更飙升至 **$9\times$**！在缺乏外部真值信号时，纯文本自我反思几乎不可能跨过这条不等式。
 2. **同源盲区与高置信度自圆其说（Shared Blind Spots）**
    让同一个权重、在同一段推理惯性上下文里审视自己的思路，会精准复现完全相同的知识盲区与逻辑跳过；模型不仅找不出真正的问题，还会生成一段措辞极其笃定的自我背书（Rationalization），反而干扰下游人工审核。
 3. **无信息增量的纯算力空转**
    从信息论视角看，没有新观测进入系统时，反思节点只是在对同一先验分布做二次采样，白白增加 1.5–2 倍延迟与输出 Token 成本。
 
-<Callout type="pitfall" title="什么时候无外部工具的复核才可能有一点收益？" priority="P1">
+<Callout type="pitfall" title="什么时候无外部工具的复核才可能有一点收益？">
   无外部执行信号的纯文本复核几乎只在“**显式格式与清单漏项核对**”时偶有正收益——例如检查报告是否遗漏了用户明确要求的 5 个字段、是否违反了语气禁令，且必须切换至**干净、独立的评审上下文**（Isolated Evaluator Context）并配合二值检查清单，而非在原对话里笼统追问“你确定没错吗？”。凡是涉及事实真伪、数学推导、代码正确性或 API 语法的问题，都必须引入**外部验证器**。
 </Callout>
 
@@ -183,20 +191,87 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 1. **单调进展检测（Monotonic Progress Guard）**
    对每次验证失败计算结构化失败签名（如失败测试集合哈希 + 错误类型码 + 缺陷计数）。如果连续 2 轮出现**完全相同的错误签名**，或历史签名再次循环出现（`Sig_1 -> Sig_2 -> Sig_1`），立刻判定局部修补已陷入死胡同，强制停止盲目重试，转而触发**换策略重规划**（Replan）或上报人工接管。
 2. **负向尝试记录（Attempt Memory / Taboo List）**
-   将“已经尝试过且失败的假设 + 失败原因”以极简结构化条目附在工作区或当前轮尾部，明确禁止模型再次提出相同改动，彻底切断原地打转。
-3. **最优快照保留（Best-So-Far Rollback）**
-   每一次验证通过率上升时，运行时记录当前产物快照（如 Git Commit / 对象版本）与得分。一旦达到最大迭代上限（常见 `max_repair_rounds = 3`）仍未全绿，**回滚并交付历史得分最高的版本并附带剩余失败清单**，绝不盲目交付最后一轮可能已经改烂的产物。
-4. **验证耗时与成本硬熔断**
-   将验证器自身的执行耗时（如重型集成测试、昂贵 Judge 模型）统一计入全局时间与费用预算；低价值缺陷（Warning 级）不触发新一轮重生成，仅对阻断级（Blocker）失败放行重试。
+下面是一段可直接落地的 **单调进展守卫（`MonotonicProgressGuard`）+ `TabooList` + Best-So-Far 回滚** TypeScript 骨架：
 
-<Callout type="must-know" title="把失败信号分成“可自动修复”与“必须升级”两类" priority="P1">
+```ts
+export interface VerificationResult {
+  passedCount: number;
+  totalCount: number;
+  failedSignatures: string[]; // 规范化排序后的失败指纹，如 ["auth.spec.ts:ERR_401"]
+  artifactRef: string;        // 本轮产物快照指针（如 git commit SHA 或对象版本）
+}
+
+export interface TabooEntry {
+  round: number;
+  hypothesis: string;
+  failureSignature: string;
+}
+
+export class MonotonicProgressGuard {
+  private readonly seenSignatures = new Set<string>();
+  private readonly tabooList: TabooEntry[] = [];
+  private bestSoFar: VerificationResult | null = null;
+  private stagnantRounds = 0;
+
+  constructor(private readonly maxRounds = 3, private readonly maxStagnant = 2) {}
+
+  evaluateRound(
+    round: number,
+    hypothesis: string,
+    result: VerificationResult
+  ): { action: 'ACCEPT' | 'RETRY_REPAIR' | 'REPLAN_OR_ROLLBACK'; bestRef: string; tabooPrompt: string } {
+    const score = result.passedCount / Math.max(result.totalCount, 1);
+    const prevBestScore = this.bestSoFar
+      ? this.bestSoFar.passedCount / Math.max(this.bestSoFar.totalCount, 1)
+      : -1;
+
+    // 1. 维护 Best-So-Far 历史最优快照，防止最后一轮把代码改烂后直接交付
+    if (score > prevBestScore) {
+      this.bestSoFar = result;
+      this.stagnantRounds = 0;
+    } else {
+      this.stagnantRounds += 1;
+    }
+
+    if (result.failedSignatures.length === 0) {
+      return { action: 'ACCEPT', bestRef: result.artifactRef, tabooPrompt: '' };
+    }
+
+    // 2. 震荡环路检测：若当前失败集合签名与历史任意轮完全重合（含 A -> B -> A），立刻阻断盲目修复
+    const sigKey = [...result.failedSignatures].sort().join('|');
+    const isOscillating = this.seenSignatures.has(sigKey);
+    this.seenSignatures.add(sigKey);
+    this.tabooList.push({ round, hypothesis, failureSignature: sigKey });
+
+    const tabooPrompt = this.tabooList
+      .map((t) => `- Round ${t.round}: 已失败方案「${t.hypothesis}」-> 失败指纹 ${t.failureSignature}（禁止重复）`)
+      .join('\n');
+
+    if (isOscillating || this.stagnantRounds >= this.maxStagnant || round >= this.maxRounds) {
+      return {
+        action: 'REPLAN_OR_ROLLBACK',
+        bestRef: this.bestSoFar?.artifactRef ?? result.artifactRef,
+        tabooPrompt,
+      };
+    }
+
+    return { action: 'RETRY_REPAIR', bestRef: this.bestSoFar?.artifactRef ?? result.artifactRef, tabooPrompt };
+  }
+}
+```
+
+<Callout type="must-know" title="把失败信号分成“可自动修复”与“必须升级”两类">
   并非所有验证失败都该喂回模型继续修。语法错、单测失败、字段缺失属于**模型可控误差**，适合进入自动修复闭环；而权限不足（403）、上游依赖宕机（503）、需求本身存在业务矛盾或涉及不可逆生产变更，则属于**环境/需求阻塞**——继续让 Agent 重试只会制造重试风暴，应在第一轮就精准识别错误码并立即中断上报。
 </Callout>
 
-<PriorityBlock level="P2" label="扩展视角：顺序修复 vs 并行搜索（Best-of-N / Tree Search）">
-  在拥有**低延迟、高保真确定性验证器**的场景（如算法题、SQL 生成、高价值代码补丁合成）中，如果单次顺序修复容易卡在错误的初始架构假设上，可以采用**推理期并行扩展（Best-of-N Sampling）**：以适度采样多样性并行生成多个独立候选方案（典型为 3–5 路），分别跑确定性验证器，直接选出通过测试且代码最简洁的胜出解。
+## 扩展视角：顺序修复 vs 并行搜索（Best-of-N / Tree Search）
 
-  两者的架构取舍非常明确：
-  - **在线低延迟交互 Agent**：默认选“有界顺序修复（Max 2–3 轮）+ 确定性验证”，用最低 Token 成本换稳定体验。
-  - **异步离线高难任务（如后台自动修 Bug PR）**：当单次成本可接受且测试 Oracle 足够可靠时，并行尝试 3–5 条独立解路径（必要时结合轻量分支回溯）往往比在一条死胡同里连续修 10 轮更容易突破局部最优。
-</PriorityBlock>
+在拥有**低延迟、高保真确定性验证器**的场景（如算法题、SQL 生成、高价值代码补丁合成）中，如果单次顺序修复容易卡在错误的初始架构假设上，可以采用**推理期并行扩展（Best-of-N Sampling）**：并行生成 $N$ 路独立候选方案（典型 $N = 3\text{–}5$），分别跑确定性验证器，直接选出通过测试且代码最简洁的胜出解。
+
+落地 Best-of-N 时必须避开两个隐蔽工程坑：
+- **多样性坍塌（Temperature Collapse）**：如果把 $N$ 路全部设成 `temperature = 0` 且复用同一提示词，采样出来的 $N$ 个方案会几乎一模一样、集体撞在同一块墙上；必须配合适度采样温度（如 $T \in [0.6, 0.8]$）或差异化策略视角（如“最小局部补丁” vs “接口重构”），才真正换得到有效覆盖度。
+- **防 Judge Hacking（非确定性裁判过拟合）**：当无法用单元测试验收、只能靠 LLM Judge 从 Best-of-N 里挑冠军时，随着 $N$ 增大，选出来的方案往往不是最正确的，而是最会迎合裁判偏好的“话术套利解”（更长、更华丽、更笃定但夹带幻觉）。因此 **Best-of-N 强烈依赖确定性 Oracle**；缺乏确定性 Oracle 时，宁可限制 $N \le 2\text{–}3$ 并加硬事实核查。
+
+两者的架构取舍非常明确：
+- **在线低延迟交互 Agent**：默认选“有界顺序修复（Max 2–3 轮）+ 确定性验证”，用最低 Token 成本换稳定体验。
+- **异步离线高难任务（如后台自动修 Bug PR）**：当单次成本可接受且测试 Oracle 足够可靠时，并行尝试 3–5 条多样性解路径（必要时结合轻量分支回溯）往往比在一条死胡同里连续修 10 轮更容易突破局部最优。

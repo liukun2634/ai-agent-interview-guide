@@ -44,6 +44,28 @@ async function launchBrowser() {
   }
 }
 
+function parseRgb(str) {
+  const m = str.match(/rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function relativeLuminance([r, g, b]) {
+  const conv = (v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * conv(r) + 0.7152 * conv(g) + 0.0722 * conv(b);
+}
+
+function contrastRatio(rgbA, rgbB) {
+  const l1 = relativeLuminance(rgbA);
+  const l2 = relativeLuminance(rgbB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 export async function runSmokeTests({ origin, base, baseUrl }) {
   const browser = await launchBrowser();
 
@@ -58,39 +80,60 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     const idxRes = await page.request.get(`${baseUrl}data/search-index.json`);
     assert.equal(idxRes.status(), 200, 'search-index.json should return 200');
     const records = await idxRes.json();
-    assert.ok(Array.isArray(records), 'search-index.json should return an array');
+    assert.ok(Array.isArray(records) && records.length > 0, 'search-index.json should return a non-empty array');
     console.log(`[e2e] search-index.json loaded (${records.length} record(s))`);
 
-    // 2. Homepage desktop checks + 3-mode switcher
+    // 2. Homepage desktop checks + zero P0 clutter + all/execution/assurance switcher
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    assert.equal(
+      await page.locator('[data-p0-toggle]').count(),
+      0,
+      'Header should no longer render [data-p0-toggle]'
+    );
+    assert.equal(
+      await page.locator('.priority-badge').count(),
+      0,
+      'Homepage should render zero .priority-badge elements'
+    );
+
     const desktopSvg = page.locator('.lifecycle-map-svg');
     await desktopSvg.waitFor({ state: 'visible', timeout: 5000 });
 
-    await page.locator('[data-map-mode="p0"]').click();
+    await page.locator('[data-map-mode="execution"]').click();
     assert.equal(
       await page.locator('[data-homepage-map]').getAttribute('data-active-mode'),
-      'p0',
-      'Homepage map should switch to p0 mode'
+      'execution',
+      'Homepage map should switch to execution mode'
     );
     assert.equal(
-      await page.locator('html').getAttribute('data-p0-only'),
+      await desktopSvg.locator('[data-domain="05-eval-posttraining"]').getAttribute('data-dimmed'),
       'true',
-      'p0 map mode should sync global data-p0-only="true"'
+      'Execution mode should dim assurance-plane domains'
+    );
+    assert.equal(
+      await desktopSvg.locator('[data-domain="01-runtime"]').getAttribute('data-dimmed'),
+      'false',
+      'Execution mode should keep execution-plane domains active'
     );
 
-    await page.locator('[data-map-mode="deep"]').click();
+    await page.locator('[data-map-mode="assurance"]').click();
     assert.equal(
       await page.locator('[data-homepage-map]').getAttribute('data-active-mode'),
-      'deep'
+      'assurance'
     );
+    assert.equal(
+      await desktopSvg.locator('[data-domain="01-runtime"]').getAttribute('data-dimmed'),
+      'true'
+    );
+
     await page.locator('[data-map-mode="all"]').click();
     assert.equal(
-      await page.locator('html').getAttribute('data-p0-only'),
-      'false'
+      await page.locator('[data-homepage-map]').getAttribute('data-active-mode'),
+      'all'
     );
-    console.log('[e2e] Homepage desktop SVG & 3-mode switcher OK');
+    console.log('[e2e] Homepage desktop SVG & all/execution/assurance switcher OK');
 
-    // 3. Dark mode toggle + persistence across reload
+    // 3. Dark mode toggle, persistence & dark-mode CTA button WCAG contrast check
     await page.locator('[data-theme-toggle]').click();
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
     await page.reload({ waitUntil: 'networkidle' });
@@ -99,9 +142,32 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
       'dark',
       'Dark theme should persist across reload'
     );
+
+    const darkBtnColors = await page.evaluate(() => {
+      const heroCta = document.querySelector('.hero-cta-primary');
+      const mapCta = document.querySelector('.map-preview-cta');
+      const read = (el) => {
+        if (!el) return null;
+        const st = getComputedStyle(el);
+        return { bg: st.backgroundColor, fg: st.color };
+      };
+      return { hero: read(heroCta), map: read(mapCta) };
+    });
+    for (const [label, pair] of Object.entries(darkBtnColors)) {
+      assert.ok(pair, `${label} CTA should exist in DOM`);
+      const bg = parseRgb(pair.bg);
+      const fg = parseRgb(pair.fg);
+      assert.ok(bg && fg, `${label} CTA colors should parse as RGB`);
+      const ratio = contrastRatio(bg, fg);
+      assert.ok(
+        ratio >= 4.5,
+        `Dark-mode ${label} CTA contrast ratio must be >= 4.5 (got ${ratio.toFixed(2)}, bg=${pair.bg}, fg=${pair.fg})`
+      );
+    }
+
     await page.locator('[data-theme-toggle]').click();
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
-    console.log('[e2e] Dark mode toggle & persistence OK');
+    console.log('[e2e] Dark mode toggle, persistence & button contrast >= 4.5 OK');
 
     // 4. Cmd/Ctrl+K SearchModal open, query, Esc close (assert hidden, not child count 0)
     await page.keyboard.press('Control+k');
@@ -113,29 +179,75 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     await searchDialog.waitFor({ state: 'hidden', timeout: 5000 });
     console.log('[e2e] Ctrl+K SearchModal open/search/Esc-close OK');
 
-    // 5. Priority Explorer check
-    await page.goto(`${baseUrl}priority-index/`, { waitUntil: 'networkidle' });
+    // 5. /explorer/ directory filtering (tabs + level filter + mastered persistence) + /priority-index/ alias
+    await page.goto(`${baseUrl}explorer/`, { waitUntil: 'networkidle' });
     await page.locator('[data-priority-explorer]').waitFor({ state: 'visible' });
-    console.log('[e2e] Priority Explorer OK');
+    await page.locator('.exp-row').first().waitFor({ state: 'visible', timeout: 5000 });
+    const totalRows = await page.locator('.exp-row').count();
+    assert.ok(totalRows >= 20, `Explorer should load all entries (got ${totalRows})`);
 
-    // 6. Pick a knowledge page for Lightbox + ScrollSpy TOC + Global P0 test
-    const knowledgeRec = records.find((r) => r.collection === 'knowledge');
+    await page.locator('[data-exp-tab="questions"]').click();
+    const qRows = await page.locator('.exp-row').count();
+    assert.ok(qRows > 0 && qRows < totalRows, 'Questions tab should filter list');
+
+    await page.locator('[data-exp-level]').selectOption('L6');
+    const l6Rows = await page.locator('.exp-row').count();
+    assert.ok(l6Rows > 0 && l6Rows <= qRows, 'L6 level filter should narrow question rows');
+
+    // Mark first filtered item mastered and confirm persistence across reload
+    const firstMasterBtn = page.locator('.exp-row [data-exp-action="mastered"]').first();
+    const targetId = await firstMasterBtn.getAttribute('data-target-id');
+    await firstMasterBtn.click();
+    assert.equal(
+      await page.locator(`.exp-row [data-exp-action="mastered"][data-target-id="${targetId}"]`).getAttribute('aria-pressed'),
+      'true'
+    );
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.locator('.exp-row').first().waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(
+      await page.locator(`.exp-row [data-exp-action="mastered"][data-target-id="${targetId}"]`).getAttribute('aria-pressed'),
+      'true',
+      'Mastered status toggled in /explorer/ should persist across reload'
+    );
+    // Clean up toggled state
+    await page.locator(`.exp-row [data-exp-action="mastered"][data-target-id="${targetId}"]`).click();
+
+    // Verify /priority-index/ alias remains live
+    const aliasRes = await page.goto(`${baseUrl}priority-index/`, { waitUntil: 'networkidle' });
+    assert.equal(aliasRes?.status(), 200, '/priority-index/ alias should return 200');
+    console.log('[e2e] /explorer/ tabs, level filter, mastered persistence & /priority-index/ alias OK');
+
+    // 6. Pick a knowledge page for CodeBlock bar + Deep-Dive fold + Lightbox zoom/reset + ScrollSpy TOC
+    const knowledgeRec =
+      records.find((r) => r.id === 'knowledge/01-runtime/agent-loop') ??
+      records.find((r) => r.collection === 'knowledge');
     if (knowledgeRec) {
       await page.goto(`${origin}${knowledgeRec.href}`, { waitUntil: 'networkidle' });
+      assert.equal(
+        await page.locator('.priority-badge').count(),
+        0,
+        'Knowledge page should render zero .priority-badge elements'
+      );
 
-      // Global P0 toggle & PriorityBlock behavior
-      await page.locator('[data-p0-toggle]').click();
-      assert.equal(await page.locator('html').getAttribute('data-p0-only'), 'true');
-      const pBlock = page.locator('[data-priority-block]').first();
-      if ((await pBlock.count()) > 0) {
-        await pBlock.locator('.priority-block-collapsed-bar').waitFor({ state: 'visible' });
-        await pBlock.locator('[data-priority-block-toggle]').click();
-        assert.equal(await pBlock.getAttribute('data-expanded'), 'true');
+      // Code-block non-scrolling header bar + language pill + copy button
+      const codeBlock = page.locator('.code-block').first();
+      if ((await codeBlock.count()) > 0) {
+        await codeBlock.locator('.code-block-bar').waitFor({ state: 'visible' });
+        await codeBlock.locator('.code-lang-pill').waitFor({ state: 'visible' });
+        await codeBlock.locator('.code-copy-btn').waitFor({ state: 'visible' });
+        console.log('[e2e] Code block header bar, lang pill & copy button OK');
       }
-      await page.locator('[data-p0-toggle]').click();
-      assert.equal(await page.locator('html').getAttribute('data-p0-only'), 'false');
 
-      // DiagramFrame Lightbox (search across knowledge/cases if needed)
+      // Deep-Dive collapsible fold (<details class="deep-dive-fold">)
+      const deepFold = page.locator('details.deep-dive-fold').first();
+      if ((await deepFold.count()) > 0) {
+        await deepFold.locator('summary').click();
+        assert.equal(await deepFold.evaluate((el) => el.open), true, 'Deep-dive fold should open on click');
+        await deepFold.locator('summary').click();
+        assert.equal(await deepFold.evaluate((el) => el.open), false, 'Deep-dive fold should close on second click');
+      }
+
+      // DiagramFrame Lightbox open + zoom 1.5x + reset button -> 100% + Esc close
       let hasDiagram = (await page.locator('[data-diagram-frame]').count()) > 0;
       if (!hasDiagram) {
         for (const cand of records.filter((r) => r.collection === 'knowledge' || r.collection === 'cases').slice(0, 6)) {
@@ -155,9 +267,15 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
           (await lb.locator('[data-lightbox-zoom-label]').textContent())?.trim(),
           '150%'
         );
+        await lb.locator('[data-zoom-reset]').click();
+        assert.equal(
+          (await lb.locator('[data-lightbox-zoom-label]').textContent())?.trim(),
+          '100%',
+          'Lightbox zoom reset button should restore 100%'
+        );
         await page.keyboard.press('Escape');
         await lb.waitFor({ state: 'hidden', timeout: 5000 });
-        console.log('[e2e] DiagramFrame Lightbox open/zoom/Esc-close OK');
+        console.log('[e2e] DiagramFrame Lightbox open/zoom/reset/Esc-close OK');
       }
 
       // ScrollSpy TOC checks: top clear -> bottom last active -> back to top clear
@@ -236,7 +354,7 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
       console.log('[e2e] Q&A Recall Mode + Mastered persistence OK');
     }
 
-    // 8. Mobile 390x844 Homepage Stepper & zero horizontal overflow
+    // 8. Mobile 390x844 Homepage Stepper & zero horizontal overflow across key routes
     const mobileContext = await browser.newContext({
       viewport: { width: 390, height: 844 },
     });
@@ -250,21 +368,44 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
       false,
       'Desktop SVG should be hidden on 390px mobile'
     );
-    const overflow = await mobilePage.evaluate(
+    const homeOverflow = await mobilePage.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth
     );
     assert.ok(
-      overflow <= 1,
-      `Mobile homepage should have zero horizontal overflow (got ${overflow}px)`
+      homeOverflow <= 1,
+      `Mobile homepage should have zero horizontal overflow (got ${homeOverflow}px)`
     );
 
-    await mobilePage.locator('[data-map-mode="p0"]').click();
+    await mobilePage.locator('[data-map-mode="execution"]').click();
     assert.equal(
       await mobilePage.locator('[data-homepage-map]').getAttribute('data-active-mode'),
-      'p0'
+      'execution'
     );
+
+    // Check mobile zero overflow on /explorer/ and a doc page
+    await mobilePage.goto(`${baseUrl}explorer/`, { waitUntil: 'networkidle' });
+    await mobilePage.locator('.exp-row').first().waitFor({ state: 'visible', timeout: 5000 });
+    const expOverflow = await mobilePage.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    assert.ok(
+      expOverflow <= 1,
+      `Mobile /explorer/ should have zero horizontal overflow (got ${expOverflow}px)`
+    );
+
+    if (knowledgeRec) {
+      await mobilePage.goto(`${origin}${knowledgeRec.href}`, { waitUntil: 'networkidle' });
+      const docOverflow = await mobilePage.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      assert.ok(
+        docOverflow <= 1,
+        `Mobile doc page should have zero horizontal overflow (got ${docOverflow}px)`
+      );
+    }
+
     await mobileContext.close();
-    console.log('[e2e] Mobile 390x844 Stepper & zero overflow OK');
+    console.log('[e2e] Mobile 390x844 Stepper & zero overflow across homepage/explorer/doc OK');
 
     const allErrors = [...tracker.getErrors(), ...mobileTracker.getErrors()];
     assert.equal(

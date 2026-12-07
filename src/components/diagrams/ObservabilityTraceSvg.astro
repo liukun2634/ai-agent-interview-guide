@@ -25,6 +25,7 @@
 
   <!-- Canvas -->
   <rect
+    class="diag-canvas-bg"
     x="1"
     y="1"
     width="918"
@@ -35,9 +36,9 @@
     stroke-width="1"
   />
 
-  <!-- Title Bar -->
-  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
-    OpenTelemetry GenAI Trace 瀑布树（Waterfall Span View）
+  <!-- Blueprint Header -->
+  <text x="26" y="30" font-size="11.5" font-weight="700" letter-spacing="0.06em" class="diag-mono" fill="var(--accent)">
+    BLUEPRINT 09 · OTEL GENAI TRACE WATERFALL
   </text>
   <rect x="614" y="14" width="280" height="24" rx="12" fill="var(--diag-obs-fill)" stroke="var(--diag-obs-stroke)" stroke-opacity="0.45" />
   <text x="754" y="30" text-anchor="middle" font-size="11" font-weight="600" class="diag-mono" fill="var(--diag-obs-stroke)">
@@ -56,6 +57,14 @@
     stroke="var(--border-subtle)"
     stroke-width="1.2"
   />
+
+  <!-- Subtle Zebra Striping on Alternating Rows (Rows 1, 3, 5, 7) -->
+  <g fill="var(--bg-subtle)" fill-opacity="0.45">
+    <rect x="25" y="127" width="870" height="40" />
+    <rect x="25" y="207" width="870" height="40" />
+    <rect x="25" y="287" width="870" height="40" />
+    <rect x="25" y="367" width="870" height="56" rx="0" />
+  </g>
 
   <!-- Table Header Strip -->
   <rect x="25" y="57" width="870" height="30" rx="9" fill="var(--diag-canvas)" />
@@ -204,22 +213,25 @@
     quality=0.96 · tool_ok=true · grounded=1.0
   </text>
 
-  <!-- Bottom Legend -->
+  <!-- Bottom Legend (includes TTFT marker) -->
   <g transform="translate(26, 444)">
     <rect x="0" y="2" width="10" height="10" rx="2.5" fill="var(--diag-control-stroke)" />
-    <text x="16" y="11" font-size="11" fill="var(--text-muted)">Session / Cached 前缀</text>
+    <text x="15" y="11" font-size="10.5" fill="var(--text-muted)">Session / Cached</text>
 
-    <rect x="148" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
-    <text x="164" y="11" font-size="11" fill="var(--text-muted)">LLM Uncached / Decode</text>
+    <rect x="118" y="2" width="10" height="10" rx="2.5" fill="var(--diag-data-stroke)" />
+    <text x="133" y="11" font-size="10.5" fill="var(--text-muted)">LLM Decode</text>
 
-    <rect x="308" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
-    <text x="324" y="11" font-size="11" fill="var(--text-muted)">工具执行</text>
+    <line x1="212" y1="1" x2="212" y2="13" stroke="var(--diag-control-stroke)" stroke-width="2" />
+    <text x="220" y="11" font-size="10.5" class="diag-mono" fill="var(--text-muted)">TTFT</text>
 
-    <rect x="386" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
-    <text x="402" y="11" font-size="11" fill="var(--text-muted)">失败与重试</text>
+    <rect x="262" y="2" width="10" height="10" rx="2.5" fill="var(--diag-exec-stroke)" />
+    <text x="277" y="11" font-size="10.5" fill="var(--text-muted)">工具执行</text>
+
+    <rect x="336" y="2" width="10" height="10" rx="2.5" fill="var(--diag-threat-stroke)" />
+    <text x="351" y="11" font-size="10.5" fill="var(--text-muted)">失败与重试</text>
 
     <rect
-      x="474"
+      x="422"
       y="2"
       width="10"
       height="10"
@@ -229,18 +241,9 @@
       stroke-dasharray="3 2"
       stroke-width="1.2"
     />
-    <text x="490" y="11" font-size="11" fill="var(--text-muted)">护栏校验</text>
+    <text x="437" y="11" font-size="10.5" fill="var(--text-muted)">护栏校验</text>
 
-    <rect x="552" y="2" width="10" height="10" rx="2.5" fill="var(--diag-obs-stroke)" />
-    <text x="568" y="11" font-size="11" fill="var(--text-muted)">异步评测打标</text>
+    <rect x="498" y="2" width="10" height="10" rx="2.5" fill="var(--diag-obs-stroke)" />
+    <text x="513" y="11" font-size="10.5" fill="var(--text-muted)">异步评测打标</text>
   </g>
 </svg>
-
-<style>
-  .otel-trace-svg {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-  .diag-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-</style>

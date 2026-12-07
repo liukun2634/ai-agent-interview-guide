@@ -2,15 +2,17 @@
 import BaseLayout from './BaseLayout.astro';
 import SidebarNav from '@components/SidebarNav.astro';
 import ScrollSpyToc, { type TocHeading } from '@components/ScrollSpyToc.astro';
-import PriorityBadge from '@components/PriorityBadge.astro';
 import RecallAndProgressBar from '@components/RecallAndProgressBar.astro';
 import RelatedFooter from '@components/RelatedFooter.astro';
-import type {
-  CollectionKey,
-  NavItem,
-  Priority,
-  RelatedLinkCard,
-  SidebarGroup,
+import {
+  formatCodeLanguages,
+  formatLevels,
+  type CodeLanguage,
+  type CollectionKey,
+  type NavItem,
+  type Priority,
+  type RelatedLinkCard,
+  type SidebarGroup,
 } from '@lib/navigation';
 import { withBase } from '@lib/paths';
 
@@ -24,7 +26,7 @@ interface Props {
   description: string;
   collection: CollectionKey;
   entryId: string;
-  priority: Priority;
+  priority?: Priority;
   estimatedMinutes: number;
   tags: string[];
   breadcrumbs: BreadcrumbItem[];
@@ -36,6 +38,7 @@ interface Props {
   showRecallToggle?: boolean;
   metaPill?: string;
   targetLevels?: string[];
+  codeLanguages?: CodeLanguage[];
   mentalHurdle?: string;
   interviewerSignal?: string;
 }
@@ -45,7 +48,6 @@ const {
   description,
   collection,
   entryId,
-  priority,
   estimatedMinutes,
   tags = [],
   breadcrumbs,
@@ -57,12 +59,16 @@ const {
   showRecallToggle = false,
   metaPill,
   targetLevels = [],
+  codeLanguages = [],
   mentalHurdle,
   interviewerSignal,
 } = Astro.props;
 
 const itemId = `${collection}/${entryId}`;
 const currentHref = withBase(`/${collection}/${entryId}/`);
+const parentBreadcrumbs = breadcrumbs.length > 1 ? breadcrumbs.slice(0, -1) : breadcrumbs;
+const levelText = formatLevels(targetLevels);
+const codeText = formatCodeLanguages(codeLanguages);
 ---
 
 <BaseLayout title={title} description={description} hasSidebar={true}>
@@ -79,73 +85,63 @@ const currentHref = withBase(`/${collection}/${entryId}/`);
     <!-- Center Editorial Column -->
     <div class="doc-main-col">
       <div class="doc-article-shell">
-        <!-- Breadcrumbs -->
-        <nav class="doc-header mb-4 flex flex-wrap items-center gap-1.5 text-xs" style="color: var(--text-muted)" aria-label="面包屑导航">
-          {breadcrumbs.map((crumb, idx) => (
-            <>
-              {idx > 0 && <span aria-hidden="true">/</span>}
-              {crumb.href ? (
-                <a href={crumb.href} class="hover:underline" style="color: var(--text-muted)">
-                  {crumb.label}
-                </a>
-              ) : (
-                <span style="color: var(--text-secondary)">{crumb.label}</span>
-              )}
-            </>
-          ))}
-        </nav>
+        <!-- Parent-only Breadcrumb Trail -->
+        {parentBreadcrumbs.length > 0 && (
+          <nav class="doc-header mb-3 flex flex-wrap items-center gap-1.5 text-xs" style="color: var(--text-muted)" aria-label="面包屑导航">
+            {parentBreadcrumbs.map((crumb, idx) => (
+              <>
+                {idx > 0 && <span aria-hidden="true">/</span>}
+                {crumb.href ? (
+                  <a href={crumb.href} class="hover:underline" style="color: var(--text-muted)">
+                    {crumb.label}
+                  </a>
+                ) : (
+                  <span style="color: var(--text-secondary)">{crumb.label}</span>
+                )}
+              </>
+            ))}
+          </nav>
+        )}
 
         <!-- Document Header -->
-        <header class="doc-header pb-6 mb-2 border-b" style="border-color: var(--border-subtle)">
-          <div class="flex flex-wrap items-center gap-2 mb-3">
-            <PriorityBadge level={priority} />
+        <header class="doc-header pb-4">
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs mb-2.5" style="color: var(--text-muted)">
             {metaPill && (
-              <span class="text-xs font-medium px-2 py-0.5 rounded-md border" style="background-color: var(--bg-subtle); border-color: var(--border-subtle); color: var(--text-secondary)">
-                {metaPill}
-              </span>
+              <span class="font-semibold" style="color: var(--accent)">{metaPill}</span>
             )}
-            {targetLevels.length > 0 && (
-              <span class="text-xs font-mono font-semibold px-2 py-0.5 rounded-md" style="background-color: var(--accent-soft); color: var(--accent)">
-                {targetLevels.join(' / ')}
-              </span>
+            {metaPill && levelText && <span aria-hidden="true">·</span>}
+            {levelText && (
+              <span class="font-mono font-semibold" style="color: var(--text-secondary)">{levelText}</span>
             )}
-            <span class="text-xs font-mono" style="color: var(--text-muted)">
-              约 {estimatedMinutes} 分钟
-            </span>
+            {(metaPill || levelText) && <span aria-hidden="true">·</span>}
+            <span class="font-mono">约 {estimatedMinutes} 分钟</span>
+            {codeText && (
+              <span class="meta-chip meta-chip--code">{codeText}</span>
+            )}
           </div>
 
-          <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight m-0 mb-3" style="color: var(--text-primary)">
+          <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight m-0 mb-2.5" style="color: var(--text-primary)">
             {title}
           </h1>
 
-          <p class="text-sm sm:text-base leading-relaxed m-0" style="color: var(--text-secondary)">
+          <p class="text-sm sm:text-[15.5px] leading-relaxed m-0" style="color: var(--text-secondary)">
             {description}
           </p>
 
           {(mentalHurdle || interviewerSignal) && (
-            <div class="mt-4 rounded-xl border px-4 py-3 text-xs sm:text-sm leading-relaxed" style="background-color: var(--bg-elevated); border-color: var(--border-subtle)">
+            <div class="doc-focus-note mt-4">
               {mentalHurdle && (
                 <div>
-                  <strong style="color: var(--accent)">核心理解难点：</strong>
+                  <span class="doc-focus-label">核心理解难点</span>
                   <span style="color: var(--text-secondary)">{mentalHurdle}</span>
                 </div>
               )}
               {interviewerSignal && (
                 <div>
-                  <strong style="color: var(--accent)">面试官核心考察：</strong>
+                  <span class="doc-focus-label">面试官核心考察</span>
                   <span style="color: var(--text-secondary)">{interviewerSignal}</span>
                 </div>
               )}
-            </div>
-          )}
-
-          {tags.length > 0 && (
-            <div class="mt-3.5 flex flex-wrap gap-1.5">
-              {tags.map((tag) => (
-                <span class="text-[11px] px-2 py-0.5 rounded-md border" style="border-color: var(--border-subtle); color: var(--text-muted)">
-                  #{tag}
-                </span>
-              ))}
             </div>
           )}
         </header>
@@ -171,8 +167,19 @@ const currentHref = withBase(`/${collection}/${entryId}/`);
           <slot />
         </article>
 
-        <!-- Related Links & Prev/Next -->
+        <!-- Tags, Related Links & Prev/Next -->
         <div class="doc-footer-wrap">
+          {tags.length > 0 && (
+            <div class="mt-10 pt-5 border-t flex flex-wrap items-center gap-1.5" style="border-color: var(--border-subtle)" aria-label="文章主题标签">
+              <span class="text-[11px] font-semibold mr-1" style="color: var(--text-muted)">关键词</span>
+              {tags.map((tag) => (
+                <span class="text-[11px] px-2 py-0.5 rounded border" style="border-color: var(--border-subtle); background-color: var(--bg-subtle); color: var(--text-muted)">
+                  #{tag}
+                </span>
+              ))}
+            </div>
+          )}
+
           <RelatedFooter items={relatedItems} />
 
           {(prev || next) && (
@@ -218,6 +225,22 @@ const currentHref = withBase(`/${collection}/${entryId}/`);
 </BaseLayout>
 
 <style>
+  .doc-focus-note {
+    border-left: 2.5px solid var(--accent);
+    padding: 0.25rem 0 0.25rem 0.9rem;
+    font-size: 0.855rem;
+    line-height: 1.6;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  .doc-focus-label {
+    font-weight: 700;
+    color: var(--accent);
+    margin-right: 0.45rem;
+  }
+
   .pn-card {
     text-decoration: none;
     transition: border-color 0.15s ease;

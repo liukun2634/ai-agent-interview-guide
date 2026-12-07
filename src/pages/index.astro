@@ -1,15 +1,15 @@
 ---
 import BaseLayout from '@layouts/BaseLayout.astro';
 import HomepageVisualMap from '@components/HomepageVisualMap.astro';
-import PriorityBadge from '@components/PriorityBadge.astro';
 import {
   DOMAIN_MAP,
-  POSTMORTEMS,
   QUESTION_TYPE_MAP,
+  extractQuestionCode,
+  formatCodeLanguages,
+  formatLevels,
   getAllContent,
   getDomainSummaries,
-  getPostmortemGalleryHref,
-  type PostmortemId,
+  getPublishedPostmortems,
 } from '@lib/navigation';
 import { entryHref, withBase } from '@lib/paths';
 
@@ -19,11 +19,7 @@ const domainSummaries = getDomainSummaries(bundle);
 const totalKnowledge = bundle.knowledge.length;
 const totalQuestions = bundle.questions.length;
 const totalCases = bundle.cases.filter((c) => c.data.caseType === 'casebook').length;
-const totalP0 =
-  bundle.knowledge.filter((e) => e.data.priority === 'P0').length +
-  bundle.questions.filter((e) => e.data.priority === 'P0').length +
-  bundle.cases.filter((e) => e.data.priority === 'P0').length +
-  bundle.guides.filter((e) => e.data.priority === 'P0').length;
+const postmortemList = getPublishedPostmortems(bundle);
 
 // Resolve curated prep track destinations dynamically
 const roadmapGuide =
@@ -42,101 +38,162 @@ const cheatHref = cheatGuide
   ? entryHref('guides', cheatGuide.id)
   : withBase('/guides/');
 
-const featuredQuestions = [
-  ...bundle.questions.filter((q) => q.data.priority === 'P0'),
-  ...bundle.questions.filter((q) => q.data.priority !== 'P0'),
-].slice(0, 6);
+const featuredQuestions = bundle.questions.slice(0, 6);
 
-const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => ({
-  ...POSTMORTEMS[id],
-  href: getPostmortemGalleryHref(bundle, id),
-}));
+const directoryTracks = [
+  {
+    num: '01',
+    title: '知识体系精讲',
+    desc: '8 大工程域 · 运行时、MCP、上下文、评测与安全',
+    meta: `${totalKnowledge} 篇`,
+    href: withBase('/knowledge/'),
+  },
+  {
+    num: '02',
+    title: '高频实战真题',
+    desc: '概念、手撕、排障与系统设计 · 含自测遮罩与追问链',
+    meta: `${totalQuestions} 题`,
+    href: withBase('/questions/'),
+  },
+  {
+    num: '03',
+    title: '生产案例与故障复盘',
+    desc: '端到端系统拆解 · 线上故障症状、根因与止血指标',
+    meta: `${totalCases} 案例 · ${postmortemList.length} 故障`,
+    href: withBase('/cases/'),
+  },
+  {
+    num: '04',
+    title: '备考路线与考前速查',
+    desc: '7 天突击、30 天进阶路径与 15 分钟高频公式速查',
+    meta: `${bundle.guides.length} 册`,
+    href: withBase('/guides/'),
+  },
+];
 ---
 
 <BaseLayout
   title="AI Agent 工程面试指南 · 从运行时循环到生产系统设计"
-  description="面向 AI 应用工程师与 Agent 架构师的开源工程面试知识库：8 大核心知识域、14 道高频实战真题、生产级案例与故障复盘库。"
+  description="面向 AI 应用工程师与 Agent 架构师的开源工程面试知识库：8 大核心知识域、实战真题、生产级案例与故障复盘库。"
   isHome={true}
 >
-  <div class="mx-auto max-w-[1260px] px-4 sm:px-6 py-8 sm:py-12 space-y-12">
-    <!-- Compact Editorial Hero -->
-    <section class="hero-card surface-card relative overflow-hidden p-6 sm:p-10">
-      <div class="max-w-3xl">
-        <div class="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold mb-4" style="background-color: var(--accent-soft); border-color: var(--accent-border); color: var(--accent)">
-          <span>开源工程面试知识库</span>
-          <span aria-hidden="true">·</span>
-          <span>L4 / L5 / L6 全栈覆盖</span>
+  <!-- Open 12-Column Editorial Hero Band -->
+  <section class="hero-band">
+    <div class="mx-auto max-w-[1260px] px-4 sm:px-6 py-10 sm:py-14">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+        <!-- Left 7 Cols: Editorial Pitch + 3-Level CTAs + Neutral 4-Col Stat Ledger -->
+        <div class="lg:col-span-7">
+          <div class="font-mono text-[11px] sm:text-xs font-semibold uppercase tracking-[0.08em] mb-3" style="color: var(--accent)">
+            AI AGENT ENGINEERING HANDBOOK · L4 / L5 / L6
+          </div>
+
+          <h1 class="text-3xl sm:text-4xl lg:text-[2.6rem] font-extrabold tracking-tight leading-[1.16] m-0 mb-4" style="color: var(--text-primary); text-wrap: balance">
+            用生产工程视角，系统拿下 AI Agent 面试
+          </h1>
+
+          <p class="text-sm sm:text-base leading-relaxed m-0 mb-6 max-w-2xl" style="color: var(--text-secondary)">
+            不堆概念名词，直面面试官真正用来区分背诵与实战的硬核问题：从执行循环、MCP 协议、KV Cache 与上下文压缩，到多 Agent 编排、轨迹级 Eval、安全护栏与 45 分钟系统设计白板。
+          </p>
+
+          <div class="flex flex-wrap items-center gap-3">
+            <a
+              href={sprintHref}
+              class="hero-cta-primary inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold"
+            >
+              <span>开始 7 天冲刺路线</span>
+              <span aria-hidden="true">→</span>
+            </a>
+
+            <a
+              href={withBase('/explorer/')}
+              class="hero-cta-secondary inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-semibold"
+            >
+              <span>全站内容索引</span>
+            </a>
+
+            <a
+              href={withBase('/questions/')}
+              class="hero-cta-link inline-flex items-center gap-1 px-2.5 py-2 text-sm font-semibold"
+            >
+              <span>浏览实战真题 →</span>
+            </a>
+          </div>
+
+          <!-- 4-Column Neutral Stat Ledger -->
+          <dl class="mt-8 pt-6 border-t grid grid-cols-2 sm:grid-cols-4 gap-5 m-0" style="border-color: var(--border-subtle)">
+            <div>
+              <dt class="text-[11px] font-medium mb-1" style="color: var(--text-muted)">工程知识域</dt>
+              <dd class="m-0 font-mono text-2xl font-extrabold tabular-nums" style="color: var(--text-primary)">08</dd>
+              <div class="text-[11px] mt-0.5" style="color: var(--text-muted)">
+                {totalKnowledge > 0 ? `${totalKnowledge} 篇深度精讲` : '完整体系'}
+              </div>
+            </div>
+            <div>
+              <dt class="text-[11px] font-medium mb-1" style="color: var(--text-muted)">实战真题库</dt>
+              <dd class="m-0 font-mono text-2xl font-extrabold tabular-nums" style="color: var(--text-primary)">
+                {totalQuestions > 0 ? `${totalQuestions}` : '14+'}
+              </dd>
+              <div class="text-[11px] mt-0.5" style="color: var(--text-muted)">
+                30s→3min 阶梯答法
+              </div>
+            </div>
+            <div>
+              <dt class="text-[11px] font-medium mb-1" style="color: var(--text-muted)">案例与故障复盘</dt>
+              <dd class="m-0 font-mono text-2xl font-extrabold tabular-nums" style="color: var(--text-primary)">
+                {totalCases} / {postmortemList.length}
+              </dd>
+              <div class="text-[11px] mt-0.5" style="color: var(--text-muted)">
+                生产拆解与事故解剖
+              </div>
+            </div>
+            <div>
+              <dt class="text-[11px] font-medium mb-1" style="color: var(--text-muted)">原创架构图</dt>
+              <dd class="m-0 font-mono text-2xl font-extrabold tabular-nums" style="color: var(--text-primary)">13</dd>
+              <div class="text-[11px] mt-0.5" style="color: var(--text-muted)">
+                可缩放 SVG 工程蓝图
+              </div>
+            </div>
+          </dl>
         </div>
 
-        <h1 class="text-3xl sm:text-4xl lg:text-[2.65rem] font-extrabold tracking-tight leading-[1.18] m-0 mb-4" style="color: var(--text-primary)">
-          用生产工程视角，系统拿下 AI Agent 面试
-        </h1>
-
-        <p class="text-sm sm:text-base leading-relaxed m-0 mb-6 max-w-2xl" style="color: var(--text-secondary)">
-          不堆概念名词，直面面试官真正用来区分背诵与实战的硬核问题：从执行循环、MCP 协议、KV Cache 与上下文压缩，到多 Agent 编排、轨迹级 Eval、安全护栏与 45 分钟系统设计白板。
-        </p>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <a
-            href={sprintHref}
-            class="hero-cta-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
-          >
-            <span>7 天 P0 突击路线</span>
-            <span aria-hidden="true">→</span>
-          </a>
-
-          <a
-            href={withBase('/priority-index/')}
-            class="hero-cta-secondary inline-flex items-center gap-2 rounded-xl border px-5 py-2.5 text-sm font-semibold"
-          >
-            <span>进入考点检索台</span>
-          </a>
-
-          <a
-            href={withBase('/questions/')}
-            class="inline-flex items-center gap-1 px-3 py-2 text-sm font-medium"
-            style="color: var(--accent)"
-          >
-            浏览实战真题 →
-          </a>
-        </div>
+        <!-- Right 5 Cols: Crisp 4-Track Handbook Directory Card -->
+        <aside class="lg:col-span-5 surface-card overflow-hidden" aria-label="手册快速目录">
+          <div class="flex items-center justify-between px-4 py-3 border-b" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+            <span class="font-mono text-[11px] font-bold uppercase tracking-wider" style="color: var(--text-muted)">
+              HANDBOOK DIRECTORY
+            </span>
+            <a href={withBase('/explorer/')} class="text-xs font-semibold" style="color: var(--accent)">
+              多维检索 →
+            </a>
+          </div>
+          <div class="home-ledger-list">
+            {directoryTracks.map((item) => (
+              <a href={item.href} class="dir-row flex items-start gap-3.5 px-4 py-3.5">
+                <span class="index-num text-xs pt-0.5 shrink-0" style="color: var(--accent)">
+                  {item.num}
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center justify-between gap-2 mb-0.5">
+                    <span class="text-sm font-bold" style="color: var(--text-primary)">
+                      {item.title}
+                    </span>
+                    <span class="font-mono text-[11px] shrink-0" style="color: var(--text-muted)">
+                      {item.meta}
+                    </span>
+                  </div>
+                  <p class="text-xs leading-relaxed m-0" style="color: var(--text-muted)">
+                    {item.desc}
+                  </p>
+                </div>
+              </a>
+            ))}
+          </div>
+        </aside>
       </div>
+    </div>
+  </section>
 
-      <!-- Quick Stats Strip -->
-      <div class="mt-8 pt-6 border-t grid grid-cols-2 sm:grid-cols-4 gap-4" style="border-color: var(--border-subtle)">
-        <div>
-          <div class="font-mono text-2xl font-extrabold" style="color: var(--text-primary)">8</div>
-          <div class="text-xs mt-0.5" style="color: var(--text-muted)">
-            核心知识域（{totalKnowledge > 0 ? `${totalKnowledge} 篇精讲` : '完整体系'}）
-          </div>
-        </div>
-        <div>
-          <div class="font-mono text-2xl font-extrabold" style="color: var(--text-primary)">
-            {totalQuestions > 0 ? totalQuestions : 14}
-          </div>
-          <div class="text-xs mt-0.5" style="color: var(--text-muted)">
-            实战真题 · 30s→3min 阶梯答法
-          </div>
-        </div>
-        <div>
-          <div class="font-mono text-2xl font-extrabold" style="color: var(--p0-fg)">
-            {totalP0 > 0 ? totalP0 : 'P0'}
-          </div>
-          <div class="text-xs mt-0.5" style="color: var(--text-muted)">
-            P0 核心必考 · 支持一键过滤
-          </div>
-        </div>
-        <div>
-          <div class="font-mono text-2xl font-extrabold" style="color: var(--text-primary)">
-            {totalCases > 0 ? `${totalCases} / 6` : 'PM 01-06'}
-          </div>
-          <div class="text-xs mt-0.5" style="color: var(--text-muted)">
-            生产案例拆解与典型故障解剖
-          </div>
-        </div>
-      </div>
-    </section>
-
+  <div class="mx-auto max-w-[1260px] px-4 sm:px-6 py-9 sm:py-12 space-y-12">
     <!-- Interactive 8-Domain Lifecycle Visual Map -->
     <HomepageVisualMap domains={domainSummaries} />
 
@@ -148,7 +205,7 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
             三条备考路线
           </h2>
           <p class="text-xs sm:text-sm m-0 mt-1" style="color: var(--text-muted)">
-            根据距离面试的剩余时间选择节奏，随时通过右上角「仅看 P0」收敛阅读范围
+            根据距离面试的剩余周期选择学习路径，先搭执行闭环骨架，再补系统权衡与追问深度
           </p>
         </div>
         <a href={withBase('/guides/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
@@ -157,43 +214,40 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <a href={sprintHref} class="track-card surface-card p-5 block">
-          <div class="flex items-center justify-between gap-2 mb-3">
-            <PriorityBadge level="P0" compact />
-            <span class="font-mono text-xs" style="color: var(--text-muted)">7 DAYS</span>
+        <a href={sprintHref} class="track-card p-5 block">
+          <div class="font-mono text-[11px] font-bold tracking-wider mb-2.5" style="color: var(--accent)">
+            TRACK 01 · 7 DAYS
           </div>
           <h3 class="text-base font-bold m-0 mb-2" style="color: var(--text-primary)">
-            7 天 P0 突击冲刺
+            7 天核心突击冲刺
           </h3>
-          <p class="text-xs sm:text-sm leading-relaxed m-0 mb-3" style="color: var(--text-secondary)">
-            聚焦运行时循环、工具与 MCP、上下文与 KV Cache、评测与安全 5 大高权重模块，配合 P0 真题自测遮罩快速建立口述框架。
+          <p class="text-xs sm:text-sm leading-relaxed m-0 mb-4" style="color: var(--text-secondary)">
+            聚焦运行时循环、工具与 MCP、上下文与 KV Cache、评测与安全五大高权重模块，配合真题自测遮罩快速建立口述框架。
           </p>
           <span class="text-xs font-semibold" style="color: var(--accent)">开始 7 天路线 →</span>
         </a>
 
-        <a href={deepHref} class="track-card surface-card p-5 block">
-          <div class="flex items-center justify-between gap-2 mb-3">
-            <PriorityBadge level="P1" compact />
-            <span class="font-mono text-xs" style="color: var(--text-muted)">30 DAYS</span>
+        <a href={deepHref} class="track-card p-5 block">
+          <div class="font-mono text-[11px] font-bold tracking-wider mb-2.5" style="color: var(--accent)">
+            TRACK 02 · 30 DAYS
           </div>
           <h3 class="text-base font-bold m-0 mb-2" style="color: var(--text-primary)">
             30 天 L5 / L6 系统进阶
           </h3>
-          <p class="text-xs sm:text-sm leading-relaxed m-0 mb-3" style="color: var(--text-secondary)">
+          <p class="text-xs sm:text-sm leading-relaxed m-0 mb-4" style="color: var(--text-secondary)">
             贯通多 Agent 编排权衡、轨迹级评测飞轮、OTel 成本观测与端到端生产案例，强化架构取舍与连环追问应对能力。
           </p>
           <span class="text-xs font-semibold" style="color: var(--accent)">进入 30 天深潜 →</span>
         </a>
 
-        <a href={cheatHref} class="track-card surface-card p-5 block">
-          <div class="flex items-center justify-between gap-2 mb-3">
-            <PriorityBadge level="P0" compact />
-            <span class="font-mono text-xs" style="color: var(--text-muted)">15 MIN</span>
+        <a href={cheatHref} class="track-card p-5 block">
+          <div class="font-mono text-[11px] font-bold tracking-wider mb-2.5" style="color: var(--accent)">
+            TRACK 03 · 15 MIN
           </div>
           <h3 class="text-base font-bold m-0 mb-2" style="color: var(--text-primary)">
             考前 15 分钟高频速查
           </h3>
-          <p class="text-xs sm:text-sm leading-relaxed m-0 mb-3" style="color: var(--text-secondary)">
+          <p class="text-xs sm:text-sm leading-relaxed m-0 mb-4" style="color: var(--text-secondary)">
             浓缩核心公式、KV Cache 命中铁律、MCP 安全边界、故障止血口诀与 60 秒白板起手清单，面试前快速唤醒记忆。
           </p>
           <span class="text-xs font-semibold" style="color: var(--accent)">打开考前速查 →</span>
@@ -201,11 +255,11 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
       </div>
     </section>
 
-    <!-- Featured Questions & Postmortem Preview -->
-    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <!-- Featured Questions -->
+    <!-- Symmetrical Twin Ledger Panels: Featured Questions & Postmortem Gallery -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <!-- Featured Questions Ledger -->
       <div class="lg:col-span-7">
-        <div class="flex items-end justify-between gap-3 mb-4">
+        <div class="flex items-end justify-between gap-3 mb-3.5">
           <div>
             <h2 class="text-xl font-bold tracking-tight m-0" style="color: var(--text-primary)">
               高频实战真题精选
@@ -215,57 +269,65 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
             </p>
           </div>
           <a href={withBase('/questions/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
-            全部真题 →
+            全部 {totalQuestions} 题 →
           </a>
         </div>
 
         {featuredQuestions.length > 0 ? (
-          <div class="space-y-3" data-p0-dim-non-p0>
-            {featuredQuestions.map((q) => (
-              <a
-                href={entryHref('questions', q.id)}
-                class="home-list-card surface-card block p-4"
-                data-priority={q.data.priority}
-              >
-                <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <div class="flex items-center gap-2">
-                    <PriorityBadge level={q.data.priority} compact />
-                    <span class="text-[11px] font-medium px-2 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
-                      {QUESTION_TYPE_MAP[q.data.questionType]?.shortLabel ?? q.data.questionType}
-                    </span>
-                    <span class="text-[11px]" style="color: var(--text-muted)">
-                      {DOMAIN_MAP[q.data.domain]?.shortLabel ?? q.data.domain}
-                    </span>
-                  </div>
-                  <span class="font-mono text-[11px]" style="color: var(--text-muted)">
-                    {q.data.targetLevels.join('/')} · {q.data.estimatedMinutes}m
+          <div class="surface-card overflow-hidden home-ledger-list">
+            {featuredQuestions.map((q) => {
+              const qCode = extractQuestionCode(q.id, q.data.order);
+              const lvl = formatLevels(q.data.targetLevels);
+              const langs = formatCodeLanguages(q.data.codeLanguages);
+              return (
+                <a
+                  href={entryHref('questions', q.id)}
+                  class="ledger-row flex items-start gap-3.5 px-4 py-3.5"
+                >
+                  <span class="index-num text-xs pt-0.5 w-8 shrink-0" style="color: var(--accent)">
+                    {qCode}
                   </span>
-                </div>
-                <div class="text-sm sm:text-[15px] font-bold mb-1" style="color: var(--text-primary)">
-                  {q.data.title}
-                </div>
-                <p class="text-xs leading-relaxed m-0 line-clamp-2" style="color: var(--text-secondary)">
-                  {q.data.summary}
-                </p>
-              </a>
-            ))}
+                  <div class="min-w-0 flex-1">
+                    <div class="text-sm font-bold leading-snug mb-1" style="color: var(--text-primary)">
+                      {q.data.title}
+                    </div>
+                    <p class="text-xs leading-relaxed m-0 line-clamp-1 mb-1.5" style="color: var(--text-secondary)">
+                      {q.data.summary}
+                    </p>
+                    <div class="flex flex-wrap items-center gap-2 text-[11px]" style="color: var(--text-muted)">
+                      <span class="meta-chip">
+                        {QUESTION_TYPE_MAP[q.data.questionType]?.shortLabel ?? q.data.questionType}
+                      </span>
+                      <span>{DOMAIN_MAP[q.data.domain]?.shortLabel ?? q.data.domain}</span>
+                      {lvl && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span class="font-mono font-semibold" style="color: var(--text-secondary)">{lvl}</span>
+                        </>
+                      )}
+                      {langs && <span class="meta-chip meta-chip--code">{langs}</span>}
+                    </div>
+                  </div>
+                </a>
+              );
+            })}
           </div>
         ) : (
           <div class="surface-subtle p-6 text-sm" style="color: var(--text-muted)">
-            真题集合正在装配中，稍后将展示 14 道高频实战真题。
+            真题集合正在装配中。
           </div>
         )}
       </div>
 
-      <!-- Postmortem Gallery Preview -->
+      <!-- Postmortem Gallery Ledger -->
       <div class="lg:col-span-5">
-        <div class="flex items-end justify-between gap-3 mb-4">
+        <div class="flex items-end justify-between gap-3 mb-3.5">
           <div>
             <h2 class="text-xl font-bold tracking-tight m-0" style="color: var(--text-primary)">
               线上故障复盘库
             </h2>
             <p class="text-xs sm:text-sm m-0 mt-1" style="color: var(--text-muted)">
-              PM-01 ~ PM-06 典型生产事故症状、根因与止血指标
+              PM-01 ~ PM-{String(postmortemList.length).padStart(2, '0')} 典型生产事故症状、根因与止血指标
             </p>
           </div>
           <a href={withBase('/cases/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
@@ -273,30 +335,32 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
           </a>
         </div>
 
-        <div class="surface-card divide-y overflow-hidden" style="border-color: var(--border-subtle)">
+        <div class="surface-card overflow-hidden home-ledger-list">
           {postmortemList.map((pm) => (
-            <a href={pm.href} class="pm-preview-row flex items-center justify-between gap-3 px-4 py-3">
+            <a href={pm.href} class="ledger-row flex items-center justify-between gap-3 px-4 py-3.5">
               <div class="min-w-0">
-                <div class="flex items-center gap-2 mb-0.5">
-                  <span class="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded" style="background-color: var(--fail-bg); color: var(--fail-fg)">
+                <div class="flex items-center gap-2.5 mb-0.5">
+                  <span class="index-num text-xs shrink-0" style="color: var(--fail-fg)">
                     {pm.id}
                   </span>
                   <span class="text-sm font-semibold truncate" style="color: var(--text-primary)">
                     {pm.title}
                   </span>
                 </div>
-                <div class="text-xs" style="color: var(--text-muted)">
+                <div class="text-xs pl-[3.1rem]" style="color: var(--text-muted)">
                   {pm.category}
                 </div>
               </div>
-              <PriorityBadge level={pm.severity} compact />
+              <span class="text-xs font-semibold shrink-0" style="color: var(--text-muted)" aria-hidden="true">
+                →
+              </span>
             </a>
           ))}
         </div>
       </div>
     </section>
 
-    <!-- 8-Domain Cards Grid -->
+    <!-- 8-Domain Cards Grid (4x2) -->
     <section aria-labelledby="domains-grid-heading">
       <div class="flex items-end justify-between gap-3 mb-4">
         <div>
@@ -304,7 +368,7 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
             8 大核心知识域总览
           </h2>
           <p class="text-xs sm:text-sm m-0 mt-1" style="color: var(--text-muted)">
-            按模块系统补齐底层心智模型、协议规范与生产架构边界
+            按工程域系统补齐底层心智模型、协议规范与生产架构边界
           </p>
         </div>
         <a href={withBase('/knowledge/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
@@ -312,19 +376,20 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
         </a>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5" data-p0-dim-non-p0>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {domainSummaries.map((d) => (
           <a
             href={d.href}
             class="domain-grid-card surface-card p-4 flex flex-col justify-between"
-            data-priority={d.priority}
           >
             <div>
-              <div class="flex items-center justify-between gap-2 mb-2.5">
-                <span class="font-mono text-xs font-bold px-2 py-0.5 rounded" style="background-color: var(--accent-soft); color: var(--accent)">
+              <div class="flex items-baseline justify-between gap-2 mb-2">
+                <span class="index-num text-xs" style="color: var(--accent)">
                   {d.num}
                 </span>
-                <PriorityBadge level={d.priority} compact />
+                <span class="font-mono text-[11px]" style="color: var(--text-muted)">
+                  {d.totalCount} 篇 · {d.questionCount} 题
+                </span>
               </div>
               <h3 class="text-[15px] font-bold m-0 mb-1.5" style="color: var(--text-primary)">
                 {d.label}
@@ -334,8 +399,8 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
               </p>
             </div>
             <div class="pt-2.5 border-t flex items-center justify-between text-[11px]" style="border-color: var(--border-subtle); color: var(--text-muted)">
-              <span>{d.totalCount} 知识 · {d.questionCount} 真题</span>
-              <span class="font-semibold" style="color: var(--accent)">进入 →</span>
+              <span>{d.shortLabel}</span>
+              <span class="font-semibold" style="color: var(--accent)">阅读 →</span>
             </div>
           </a>
         ))}
@@ -350,17 +415,17 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
 
 <style>
   .hero-cta-primary {
-    background-color: var(--accent);
-    color: #ffffff;
+    background-color: var(--accent-solid-bg);
+    color: var(--accent-solid-fg);
     text-decoration: none;
     transition: background-color 0.15s ease;
   }
   .hero-cta-primary:hover {
-    background-color: var(--accent-hover);
-    color: #ffffff;
+    background-color: var(--accent-solid-hover);
+    color: var(--accent-solid-fg);
   }
   .hero-cta-secondary {
-    background-color: var(--bg-page);
+    background-color: var(--bg-surface);
     border-color: var(--border-strong);
     color: var(--text-primary);
     text-decoration: none;
@@ -370,23 +435,48 @@ const postmortemList = (Object.keys(POSTMORTEMS) as PostmortemId[]).map((id) => 
     border-color: var(--accent);
     color: var(--accent);
   }
-  .track-card,
-  .home-list-card,
+  .hero-cta-link {
+    color: var(--accent);
+    text-decoration: none;
+  }
+  .hero-cta-link:hover {
+    color: var(--accent-hover);
+  }
+
+  .home-ledger-list > :global(* + *) {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .dir-row,
+  .ledger-row {
+    text-decoration: none;
+    transition: background-color 0.12s ease;
+  }
+  .dir-row:hover,
+  .ledger-row:hover {
+    background-color: var(--bg-elevated);
+  }
+
+  .track-card {
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    text-decoration: none;
+    transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  }
+  .track-card:hover {
+    background-color: var(--bg-surface);
+    border-color: var(--accent-border);
+    box-shadow: var(--shadow-sm);
+    transform: translateY(-1px);
+  }
+
   .domain-grid-card {
     text-decoration: none;
     transition: border-color 0.15s ease, transform 0.15s ease;
   }
-  .track-card:hover,
-  .home-list-card:hover,
   .domain-grid-card:hover {
     border-color: var(--accent-border);
     transform: translateY(-1px);
-  }
-  .pm-preview-row {
-    text-decoration: none;
-    transition: background-color 0.12s ease;
-  }
-  .pm-preview-row:hover {
-    background-color: var(--bg-subtle);
   }
 </style>

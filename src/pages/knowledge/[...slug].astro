@@ -46,7 +46,6 @@ const breadcrumbs = [
   description={entry.data.summary}
   collection="knowledge"
   entryId={entry.id}
-  priority={entry.data.priority}
   estimatedMinutes={entry.data.estimatedMinutes}
   tags={entry.data.tags}
   breadcrumbs={breadcrumbs}
@@ -56,6 +55,7 @@ const breadcrumbs = [
   prev={prev}
   next={next}
   metaPill={domainMeta ? `${domainMeta.num} · ${domainMeta.shortLabel}` : entry.data.domain}
+  targetLevels={entry.data.targetLevels}
   mentalHurdle={entry.data.mentalHurdle}
 >
   <Content />

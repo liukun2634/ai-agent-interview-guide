@@ -59,10 +59,22 @@
     >
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-exec-stroke)" />
     </marker>
+    <marker
+      id="tool-disc-arrow-control"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--diag-control-stroke)" />
+    </marker>
   </defs>
 
   <!-- Canvas -->
   <rect
+    class="diag-canvas-bg"
     x="1"
     y="1"
     width="918"
@@ -73,18 +85,18 @@
     stroke-width="1"
   />
 
-  <!-- Title Bar -->
-  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
-    工具发现与编排三路演进对比
+  <!-- Blueprint Header -->
+  <text x="26" y="30" font-size="11.5" font-weight="700" letter-spacing="0.06em" class="diag-mono" fill="var(--accent)">
+    BLUEPRINT 04 · TOOL DISCOVERY &amp; CODEACT
   </text>
-  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+  <text x="894" y="30" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
     Static Schema Dump vs Dynamic Search + SKILL.md vs CodeAct Sandbox
   </text>
   <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
 
-  <!-- Evolution Arrows between Column Headers -->
-  <line x1="302" y1="86" x2="318" y2="86" stroke="var(--diag-edge)" stroke-width="2" marker-end="url(#tool-disc-arrow-edge)" />
-  <line x1="600" y1="86" x2="616" y2="86" stroke="var(--diag-edge)" stroke-width="2" marker-end="url(#tool-disc-arrow-edge)" />
+  <!-- Bold Evolution Arrows between Column Headers -->
+  <line x1="301" y1="86" x2="319" y2="86" stroke="var(--diag-control-stroke)" stroke-width="2.5" marker-end="url(#tool-disc-arrow-control)" />
+  <line x1="599" y1="86" x2="617" y2="86" stroke="var(--diag-control-stroke)" stroke-width="2.5" marker-end="url(#tool-disc-arrow-control)" />
 
   <!-- ==================== COLUMN 1: STATIC 50+ SCHEMA INJECTION ==================== -->
   <rect
@@ -163,7 +175,7 @@
     stroke-width="1.5"
   />
   <rect x="336" y="70" width="248" height="32" rx="7" fill="var(--diag-data-fill)" />
-  <text x="460" y="91" text-anchor="middle" font-size="13" font-weight="700" fill="var(--diag-data-stroke)">
+  <text x="460" y="90" text-anchor="middle" font-size="12.2" font-weight="700" fill="var(--diag-data-stroke)">
     ② 动态搜索 + SKILL.md 渐进披露
   </text>
   <text x="460" y="118" text-anchor="middle" font-size="11" fill="var(--text-muted)">
@@ -297,12 +309,3 @@
     工程选型指南：工具 &lt; 15 个可静态直出 · 工具 20–200 个选动态发现 + SKILL.md · 批量数据过滤/多步编排优先 CodeAct 沙箱
   </text>
 </svg>
-
-<style>
-  .tool-disc-svg {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-  .diag-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-</style>

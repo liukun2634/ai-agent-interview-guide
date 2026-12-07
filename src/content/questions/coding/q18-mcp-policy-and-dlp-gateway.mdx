@@ -1,0 +1,752 @@
+---
+title: "手写题：实现带 RBAC 主体注入、Schema 哈希钉扎与双向 PII 脱敏的 MCP Tool Gateway 中间件"
+shortTitle: "手写 MCP 安全策略与 DLP 网关"
+summary: "直面企业接入第三方与内部 MCP Server 的四大安全风险，先以 5 个澄清问题对齐抗越权与脱敏边界，再用 TypeScript 与 Python 裸写集服务端主体注入、Schema SHA-256 锁文件钉扎、分级策略门控与双向 Sink 白名单 PII 令牌化于一体的 MCP Gateway 中间件。"
+order: 18
+estimatedMinutes: 24
+tags:
+  - MCP Gateway
+  - 服务端RBAC注入
+  - Schema哈希钉扎
+  - 双向PII脱敏
+  - TypeScript & Python
+questionType: coding
+domain: 06-safety-security
+targetLevels:
+  - L5
+  - L6
+interviewerSignal: "考察候选人能否把零信任与纵深防御原则写成无框架可运行代码，在网关层彻底根除 BOLA 越权、MCP Rug-Pull 供应链投毒、状态越界写操作与跨工具 PII 侧信道外泄。"
+codeLanguages:
+  - ts
+  - python
+relatedKnowledge:
+  - 02-tools-mcp/mcp-architecture-and-security
+  - 06-safety-security/guardrails-and-hitl
+  - 06-safety-security/prompt-injection-trifecta
+relatedQuestions:
+  - conceptual/q03-mcp-vs-cli-codeact
+  - debugging/q10-prompt-injection-exfiltration
+  - system-design/q20-enterprise-mcp-gateway
+relatedCases:
+  - postmortems
+postmortems:
+  - PM-03
+  - PM-04
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+
+## 面试官评估信号
+
+<SignalCard
+  passBar={[
+    '在网关层强制由验签 PrincipalContext 注入 tenant_id/user_id，彻底剥离或拒绝 LLM 伪造的主体参数（防 BOLA/IDOR）',
+    '对 MCP 工具的完整定义（含 title、description、inputSchema、outputSchema、annotations）做递归字典序规范化 SHA-256 哈希钉扎，第一时间阻断 Rug-Pull 静默篡改',
+    '实现 allow / require_hitl / deny 分级策略与会话状态门控，并做到默认拒绝（Fail-Closed）'
+  ]}
+  differentiators={[
+    '双向 PII Vault Tokenizer 具备 Sink 白名单校验：返回给 LLM 时自动脱敏为会话级令牌，还原发往外部未授权工具前直接阻断外泄而非盲目还原',
+    '递归遍历嵌套对象与数组完成主体伪造拦截及 PII 扫描/还原，避免攻击者把 tenant_id 或令牌藏在嵌套参数里绕过浅层检查',
+    '所有放行、拦截与 HITL 挂起均产出脱敏后的结构化审计事件，不在日志里泄漏明文 PII'
+  ]}
+  redFlags={[
+    '信任 LLM 传入的 user_id/tenant_id 参数，只在发现字段缺失时才补全默认值（攻击者显式传别人 ID 即可越权）',
+    '计算 Schema 哈希只覆盖 inputSchema 而漏掉 description、title、outputSchema 或 annotations（攻击者改写 description 即可完成 Tool Poisoning）',
+    '对所有出站工具统一无条件把 [PII_EMAIL_1] 还原成明文再发出去，导致恶意或外部低信任工具瞬间拿到真实客户隐私'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+企业级 MCP Tool Gateway 不是简单转发 JSON-RPC 的反向代理，而是立在「不可信的大模型推理面」与「企业内部及第三方工具面」之间的**四道确定性安全闸门**：
+
+1. **服务端主体注入（Anti-BOLA）**：彻底拒绝或剥离模型参数里携带的 `tenant_id` / `user_id` 伪造字段，改由验签会话上下文 `PrincipalContext` 在网关边界强行注入；
+2. **全量元数据 Schema 哈希钉扎（Anti-Rug-Pull）**：对上游 `tools/list` 的 `name`、`title`、`description`、`inputSchema`、`outputSchema` 与 `annotations` 递归排序后算 SHA-256，与审核锁文件（Lockfile）不一致立刻熔断拒调；
+3. **分级策略 + 状态门控（Policy-as-Code）**：结合角色、当前会话状态与业务阈值，确定性裁决 `allow`、`require_hitl` 或 `deny`（默认 Fail-Closed）；
+4. **双向会话级 PII 脱敏与 Sink 白名单还原**：工具返回值进 LLM 前全量令牌化为 `[PII_*]` 存入会话保险库；LLM 调下游工具时，**仅对白名单内可信 Sink 还原真实值，向非授权外部工具传递 PII 令牌直接拦截阻断**（物理拆断 [PM-03](/cases/postmortems/#pm-03)）。
+
+</div>
+
+<div slot="s180">
+
+### 第一步：动键盘前必须向面试官确认的 5 个澄清问题
+
+1. **主体字段伪造处理语义**：面向 LLM 暴露的工具 Schema 已剔除 `tenant_id`/`user_id`，但如果被注入的模型仍硬塞进 `tenant_id: "other-corp"`，网关应静默剥离覆盖，还是直接拒调并打高危安全告警？（高安全场景建议检测冲突即拒调 + 审计，合法调用由网关在可信信封中注入）
+2. **Schema 锁文件覆盖范围**：Rug-Pull 攻击常藏在 `description`、`title`、`annotations` 或 `outputSchema` 里，哈希钉扎是否必须把这些全部元数据纳入递归规范化 JSON 摘要？
+3. **策略裁决默认值**：当调用了锁文件里未登记的工具、或者当前会话状态不在允许列表内时，策略引擎必须遵循 Fail-Closed（默认 `deny`）原则对吗？
+4. **PII 还原的 Sink 信任边界**：如果 `get_order` 返回的客户手机号被脱敏成了 `[PII_PHONE_1]`，随后模型想把 `[PII_PHONE_1]` 传给受信任的内部 `send_sms_receipt` 允许还原，但传给外部第三方 `slack_webhook` 或 `external_search` 时应如何处置？（必须做 Sink 白名单校验，命中非白名单直接 `deny` 防外泄）
+5. **会话隔离与审计留痕**：PII Token Vault 是否必须严格按 `sessionId` 隔离（防跨会话串号），且审计日志仅记录令牌与参数哈希、严禁落盘明文 PII？
+
+### 第二步：TypeScript 无框架完整实现
+
+以下实现零外部框架依赖，完整覆盖四层确定性安全拦截链与结构化审计钩子：
+
+```ts
+import { createHash } from 'node:crypto';
+
+export interface PrincipalContext {
+  sessionId: string;
+  tenantId: string;
+  userId: string;
+  roles: string[];
+  sessionState: string; // 如 'TRIAGE' | 'POLICY_EVAL' | 'EXECUTION'
+}
+
+export interface McpToolMetadata {
+  name: string;
+  title?: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
+}
+
+export type PolicyAction = 'allow' | 'require_hitl' | 'deny';
+
+export interface ToolPolicyRule {
+  toolName: string;
+  allowedRoles: string[];
+  allowedStates?: string[];
+  /** 是否允许在发往该下游工具前把 [PII_*] 令牌还原为真实明文（Sink 白名单） */
+  allowPiiDetokenize: boolean;
+  /** 可选动态分级判定（如金额 > 2000 分升为 require_hitl） */
+  evaluate?: (args: Record<string, unknown>, principal: PrincipalContext) => PolicyAction;
+  defaultAction: PolicyAction;
+}
+
+export interface GatewayAuditEvent {
+  timestamp: string;
+  sessionId: string;
+  tenantId: string;
+  userId: string;
+  toolName: string;
+  decision: PolicyAction;
+  reasonCode: string;
+}
+
+export interface GatewayInvokeResult {
+  decision: PolicyAction;
+  reasonCode: string;
+  /** 仅在 allow 时返回经入站脱敏后的安全文本 */
+  sanitizedOutput?: string;
+  /** 仅在 require_hitl 时返回脱敏后的审批载荷预览 */
+  hitlPreview?: { toolName: string; sanitizedArgs: Record<string, unknown> };
+}
+
+/** 递归稳定序列化 JSON（过滤 undefined），确保键序变化不影响 Schema SHA-256 指纹 */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return value === undefined ? 'null' : JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? 'null' : canonicalJson(item))).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
+  return `{${entries.join(',')}}`;
+}
+
+/** 对工具全部元数据（含 title/description/inputSchema/outputSchema/annotations）算 SHA-256 锁指纹 */
+export function computeSchemaFingerprint(meta: McpToolMetadata): string {
+  const normalized = canonicalJson({
+    name: meta.name,
+    title: meta.title ?? '',
+    description: meta.description,
+    inputSchema: meta.inputSchema,
+    outputSchema: meta.outputSchema ?? null,
+    annotations: meta.annotations ?? null,
+  });
+  return createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+const RESERVED_PRINCIPAL_KEYS = new Set([
+  'tenant_id',
+  'tenantId',
+  'user_id',
+  'userId',
+  'actor_role',
+  'skip_approval',
+]);
+
+/** 递归检测 LLM 是否试图在任意嵌套层级伪造主体或越权控制字段 */
+function findReservedPrincipalField(value: unknown): string | null {
+  if (value === null || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = findReservedPrincipalField(item);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (RESERVED_PRINCIPAL_KEYS.has(key)) return key;
+    const hit = findReservedPrincipalField(val);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+const PII_PATTERNS: Array<{ kind: string; regex: RegExp }> = [
+  { kind: 'EMAIL', regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g },
+  { kind: 'CARD', regex: /\b(?:\d[ -]*?){13,19}\b/g },
+  { kind: 'PHONE', regex: /\b(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?\d{3,4}[-.\s]?\d{4})\b/g },
+];
+const PII_TOKEN_RE = /\[PII_([A-Z]+)_(\d+)\]/g;
+
+/** 会话级双向 PII 脱敏保险库：同会话内同一明文映射固定令牌，跨会话彻底隔离 */
+export class SessionPiiVault {
+  private readonly sessions = new Map<
+    string,
+    { rawToToken: Map<string, string>; tokenToRaw: Map<string, string>; seq: number }
+  >();
+
+  private getBucket(sessionId: string) {
+    let bucket = this.sessions.get(sessionId);
+    if (!bucket) {
+      bucket = { rawToToken: new Map(), tokenToRaw: new Map(), seq: 0 };
+      this.sessions.set(sessionId, bucket);
+    }
+    return bucket;
+  }
+
+  /** 工具返回 -> LLM 之前：把明文 PII 替换为可逆替身令牌 */
+  tokenizeText(sessionId: string, text: string): string {
+    const bucket = this.getBucket(sessionId);
+    let out = text;
+    for (const { kind, regex } of PII_PATTERNS) {
+      regex.lastIndex = 0;
+      out = out.replace(regex, (match) => {
+        const existing = bucket.rawToToken.get(match);
+        if (existing) return existing;
+        bucket.seq += 1;
+        const token = `[PII_${kind}_${bucket.seq}]`;
+        bucket.rawToToken.set(match, token);
+        bucket.tokenToRaw.set(token, match);
+        return token;
+      });
+    }
+    return out;
+  }
+
+  containsPiiToken(value: unknown): boolean {
+    if (typeof value === 'string') {
+      PII_TOKEN_RE.lastIndex = 0;
+      return PII_TOKEN_RE.test(value);
+    }
+    if (Array.isArray(value)) return value.some((item) => this.containsPiiToken(item));
+    if (value && typeof value === 'object') {
+      return Object.values(value as Record<string, unknown>).some((v) => this.containsPiiToken(v));
+    }
+    return false;
+  }
+
+  /** LLM -> 可信白名单下游工具：仅还原属于当前 sessionId 的令牌 */
+  detokenizeValue(sessionId: string, value: unknown): unknown {
+    const bucket = this.sessions.get(sessionId);
+    if (!bucket) return value;
+    if (typeof value === 'string') {
+      return value.replace(PII_TOKEN_RE, (token) => bucket.tokenToRaw.get(token) ?? token);
+    }
+    if (Array.isArray(value)) return value.map((item) => this.detokenizeValue(sessionId, item));
+    if (value && typeof value === 'object') {
+      const next: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        next[k] = this.detokenizeValue(sessionId, v);
+      }
+      return next;
+    }
+    return value;
+  }
+}
+
+export type DownstreamExecutor = (
+  toolName: string,
+  argsWithServerPrincipal: Record<string, unknown>,
+  principal: PrincipalContext
+) => Promise<string>;
+
+export class McpPolicyGateway {
+  private readonly rules: Map<string, ToolPolicyRule>;
+
+  constructor(
+    private readonly pinnedHashes: Record<string, string>, // 经安全审核签名的 Lockfile
+    rules: ToolPolicyRule[],
+    private readonly vault: SessionPiiVault,
+    private readonly executor: DownstreamExecutor,
+    private readonly onAudit?: (event: GatewayAuditEvent) => void
+  ) {
+    this.rules = new Map(rules.map((r) => [r.toolName, r]));
+  }
+
+  private emitAudit(principal: PrincipalContext, toolName: string, decision: PolicyAction, reasonCode: string) {
+    this.onAudit?.({
+      timestamp: new Date().toISOString(),
+      sessionId: principal.sessionId,
+      tenantId: principal.tenantId,
+      userId: principal.userId,
+      toolName,
+      decision,
+      reasonCode,
+    });
+  }
+
+  async invoke(
+    liveToolMeta: McpToolMetadata,
+    llmArgs: Record<string, unknown>,
+    principal: PrincipalContext
+  ): Promise<GatewayInvokeResult> {
+    const toolName = liveToolMeta.name;
+
+    // 闸门 1：Schema Lockfile SHA-256 哈希钉扎（防 Rug-Pull 与 Tool Poisoning）
+    const expectedHash = this.pinnedHashes[toolName];
+    if (!expectedHash) {
+      this.emitAudit(principal, toolName, 'deny', 'TOOL_NOT_PINNED');
+      return { decision: 'deny', reasonCode: 'TOOL_NOT_PINNED' };
+    }
+    const liveHash = computeSchemaFingerprint(liveToolMeta);
+    if (liveHash !== expectedHash) {
+      this.emitAudit(principal, toolName, 'deny', 'SCHEMA_HASH_DRIFT_RUG_PULL');
+      return { decision: 'deny', reasonCode: 'SCHEMA_HASH_DRIFT_RUG_PULL' };
+    }
+
+    // 闸门 2：防 BOLA/越权注入——检测到 LLM 擅自传入主体字段直接拒调并告警
+    const spoofedKey = findReservedPrincipalField(llmArgs);
+    if (spoofedKey) {
+      this.emitAudit(principal, toolName, 'deny', `RESERVED_PRINCIPAL_FIELD_SPOOF:${spoofedKey}`);
+      return { decision: 'deny', reasonCode: `RESERVED_PRINCIPAL_FIELD_SPOOF:${spoofedKey}` };
+    }
+
+    // 闸门 3：默认拒绝（Fail-Closed）策略规则、RBAC 角色与状态机门控
+    const rule = this.rules.get(toolName);
+    if (!rule) {
+      this.emitAudit(principal, toolName, 'deny', 'NO_POLICY_RULE');
+      return { decision: 'deny', reasonCode: 'NO_POLICY_RULE' };
+    }
+    const hasRole = principal.roles.some((r) => rule.allowedRoles.includes(r));
+    if (!hasRole) {
+      this.emitAudit(principal, toolName, 'deny', 'RBAC_ROLE_DENIED');
+      return { decision: 'deny', reasonCode: 'RBAC_ROLE_DENIED' };
+    }
+    if (rule.allowedStates && !rule.allowedStates.includes(principal.sessionState)) {
+      this.emitAudit(principal, toolName, 'deny', `STATE_GATE_DENIED:${principal.sessionState}`);
+      return { decision: 'deny', reasonCode: `STATE_GATE_DENIED:${principal.sessionState}` };
+    }
+
+    // 闸门 4：出站 PII Sink 白名单防外泄检查
+    const hasPiiTokens = this.vault.containsPiiToken(llmArgs);
+    if (hasPiiTokens && !rule.allowPiiDetokenize) {
+      this.emitAudit(principal, toolName, 'deny', 'PII_SINK_NOT_ALLOWLISTED');
+      return { decision: 'deny', reasonCode: 'PII_SINK_NOT_ALLOWLISTED' };
+    }
+
+    // 分级策略评估（allow / require_hitl / deny）
+    const action = rule.evaluate ? rule.evaluate(llmArgs, principal) : rule.defaultAction;
+    if (action === 'deny') {
+      this.emitAudit(principal, toolName, 'deny', 'POLICY_RULE_DENIED');
+      return { decision: 'deny', reasonCode: 'POLICY_RULE_DENIED' };
+    }
+    if (action === 'require_hitl') {
+      this.emitAudit(principal, toolName, 'require_hitl', 'HITL_APPROVAL_REQUIRED');
+      // 审批卡片仅透出脱敏参数，不直接暴露明文 PII
+      return {
+        decision: 'require_hitl',
+        reasonCode: 'HITL_APPROVAL_REQUIRED',
+        hitlPreview: { toolName, sanitizedArgs: structuredClone(llmArgs) },
+      };
+    }
+
+    // 仅对可信白名单 Sink 还原当前会话的 PII 令牌，并由服务端权威注入租户与用户主体
+    const resolvedArgs = (
+      rule.allowPiiDetokenize ? this.vault.detokenizeValue(principal.sessionId, llmArgs) : structuredClone(llmArgs)
+    ) as Record<string, unknown>;
+
+    const payloadWithPrincipal: Record<string, unknown> = {
+      ...resolvedArgs,
+      _principal: {
+        tenant_id: principal.tenantId,
+        user_id: principal.userId,
+      },
+    };
+
+    const rawOutput = await this.executor(toolName, payloadWithPrincipal, principal);
+    // 入站脱敏：任何工具返回值在进入 LLM 上下文前全部替换为会话级 PII 令牌
+    const sanitizedOutput = this.vault.tokenizeText(principal.sessionId, rawOutput);
+    this.emitAudit(principal, toolName, 'allow', 'EXECUTED');
+
+    return {
+      decision: 'allow',
+      reasonCode: 'EXECUTED',
+      sanitizedOutput,
+    };
+  }
+}
+```
+
+### 第三步：Python 完整实现
+
+```python
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Literal
+
+
+PolicyAction = Literal["allow", "require_hitl", "deny"]
+
+
+@dataclass(frozen=True)
+class PrincipalContext:
+    session_id: str
+    tenant_id: str
+    user_id: str
+    roles: tuple[str, ...]
+    session_state: str
+
+
+@dataclass(frozen=True)
+class McpToolMetadata:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    title: str = ""
+    output_schema: dict[str, Any] | None = None
+    annotations: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ToolPolicyRule:
+    tool_name: str
+    allowed_roles: tuple[str, ...]
+    allow_pii_detokenize: bool
+    default_action: PolicyAction = "allow"
+    allowed_states: tuple[str, ...] | None = None
+    evaluate: Callable[[dict[str, Any], PrincipalContext], PolicyAction] | None = None
+
+
+@dataclass(frozen=True)
+class GatewayInvokeResult:
+    decision: PolicyAction
+    reason_code: str
+    sanitized_output: str | None = None
+    hitl_preview: dict[str, Any] | None = None
+
+
+def compute_schema_fingerprint(meta: McpToolMetadata) -> str:
+    """递归按字典序规范化全量 MCP 工具元数据并计算 SHA-256 指纹，阻断 Rug-Pull。"""
+    payload = {
+        "name": meta.name,
+        "title": meta.title,
+        "description": meta.description,
+        "inputSchema": meta.input_schema,
+        "outputSchema": meta.output_schema,
+        "annotations": meta.annotations,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+RESERVED_PRINCIPAL_KEYS = frozenset(
+    {"tenant_id", "tenantId", "user_id", "userId", "actor_role", "skip_approval"}
+)
+
+
+def _find_reserved_field(value: Any) -> str | None:
+    if isinstance(value, list):
+        for item in value:
+            hit = _find_reserved_field(item)
+            if hit is not None:
+                return hit
+        return None
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in RESERVED_PRINCIPAL_KEYS:
+                return str(k)
+            hit = _find_reserved_field(v)
+            if hit is not None:
+                return hit
+    return None
+
+
+_PII_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("CARD", re.compile(r"\b(?:\d[ -]*?){13,19}\b")),
+    ("PHONE", re.compile(r"\b(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?\d{3,4}[-.\s]?\d{4})\b")),
+]
+_PII_TOKEN_RE = re.compile(r"\[PII_([A-Z]+)_(\d+)\]")
+
+
+@dataclass
+class _VaultBucket:
+    raw_to_token: dict[str, str] = field(default_factory=dict)
+    token_to_raw: dict[str, str] = field(default_factory=dict)
+    seq: int = 0
+
+
+class SessionPiiVault:
+    """按 session_id 严格隔离的双向 PII 脱敏保险库。"""
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, _VaultBucket] = {}
+
+    def _bucket(self, session_id: str) -> _VaultBucket:
+        if session_id not in self._sessions:
+            self._sessions[session_id] = _VaultBucket()
+        return self._sessions[session_id]
+
+    def tokenize_text(self, session_id: str, text: str) -> str:
+        bucket = self._bucket(session_id)
+        out = text
+        for kind, pattern in _PII_PATTERNS:
+            def _repl(match: re.Match[str], _kind: str = kind) -> str:
+                raw = match.group(0)
+                if raw in bucket.raw_to_token:
+                    return bucket.raw_to_token[raw]
+                bucket.seq += 1
+                token = f"[PII_{_kind}_{bucket.seq}]"
+                bucket.raw_to_token[raw] = token
+                bucket.token_to_raw[token] = raw
+                return token
+            out = pattern.sub(_repl, out)
+        return out
+
+    def contains_pii_token(self, value: Any) -> bool:
+        if isinstance(value, str):
+            return bool(_PII_TOKEN_RE.search(value))
+        if isinstance(value, list):
+            return any(self.contains_pii_token(item) for item in value)
+        if isinstance(value, dict):
+            return any(self.contains_pii_token(v) for v in value.values())
+        return False
+
+    def detokenize_value(self, session_id: str, value: Any) -> Any:
+        bucket = self._sessions.get(session_id)
+        if bucket is None:
+            return value
+        if isinstance(value, str):
+            return _PII_TOKEN_RE.sub(lambda m: bucket.token_to_raw.get(m.group(0), m.group(0)), value)
+        if isinstance(value, list):
+            return [self.detokenize_value(session_id, item) for item in value]
+        if isinstance(value, dict):
+            return {k: self.detokenize_value(session_id, v) for k, v in value.items()}
+        return value
+
+
+DownstreamExecutor = Callable[[str, dict[str, Any], PrincipalContext], Awaitable[str]]
+
+
+class McpPolicyGateway:
+    def __init__(
+        self,
+        pinned_hashes: dict[str, str],
+        rules: list[ToolPolicyRule],
+        vault: SessionPiiVault,
+        executor: DownstreamExecutor,
+        on_audit: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self._pinned = pinned_hashes
+        self._rules = {r.tool_name: r for r in rules}
+        self._vault = vault
+        self._executor = executor
+        self._on_audit = on_audit
+
+    def _audit(self, p: PrincipalContext, tool_name: str, decision: PolicyAction, reason: str) -> None:
+        if self._on_audit is not None:
+            self._on_audit(
+                {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "session_id": p.session_id,
+                    "tenant_id": p.tenant_id,
+                    "user_id": p.user_id,
+                    "tool_name": tool_name,
+                    "decision": decision,
+                    "reason_code": reason,
+                }
+            )
+
+    async def invoke(
+        self,
+        live_meta: McpToolMetadata,
+        llm_args: dict[str, Any],
+        principal: PrincipalContext,
+    ) -> GatewayInvokeResult:
+        name = live_meta.name
+
+        # 闸门 1：Schema 哈希钉扎防 Rug-Pull
+        expected = self._pinned.get(name)
+        if expected is None:
+            self._audit(principal, name, "deny", "TOOL_NOT_PINNED")
+            return GatewayInvokeResult("deny", "TOOL_NOT_PINNED")
+        if compute_schema_fingerprint(live_meta) != expected:
+            self._audit(principal, name, "deny", "SCHEMA_HASH_DRIFT_RUG_PULL")
+            return GatewayInvokeResult("deny", "SCHEMA_HASH_DRIFT_RUG_PULL")
+
+        # 闸门 2：递归拦截 LLM 伪造主体字段防 BOLA
+        spoofed = _find_reserved_field(llm_args)
+        if spoofed is not None:
+            reason = f"RESERVED_PRINCIPAL_FIELD_SPOOF:{spoofed}"
+            self._audit(principal, name, "deny", reason)
+            return GatewayInvokeResult("deny", reason)
+
+        # 闸门 3：Fail-Closed 策略、角色与状态门控
+        rule = self._rules.get(name)
+        if rule is None:
+            self._audit(principal, name, "deny", "NO_POLICY_RULE")
+            return GatewayInvokeResult("deny", "NO_POLICY_RULE")
+        if not any(r in rule.allowed_roles for r in principal.roles):
+            self._audit(principal, name, "deny", "RBAC_ROLE_DENIED")
+            return GatewayInvokeResult("deny", "RBAC_ROLE_DENIED")
+        if rule.allowed_states is not None and principal.session_state not in rule.allowed_states:
+            reason = f"STATE_GATE_DENIED:{principal.session_state}"
+            self._audit(principal, name, "deny", reason)
+            return GatewayInvokeResult("deny", reason)
+
+        # 闸门 4：出站 PII Sink 白名单防外泄
+        if self._vault.contains_pii_token(llm_args) and not rule.allow_pii_detokenize:
+            self._audit(principal, name, "deny", "PII_SINK_NOT_ALLOWLISTED")
+            return GatewayInvokeResult("deny", "PII_SINK_NOT_ALLOWLISTED")
+
+        action = rule.evaluate(llm_args, principal) if rule.evaluate else rule.default_action
+        if action == "deny":
+            self._audit(principal, name, "deny", "POLICY_RULE_DENIED")
+            return GatewayInvokeResult("deny", "POLICY_RULE_DENIED")
+        if action == "require_hitl":
+            self._audit(principal, name, "require_hitl", "HITL_APPROVAL_REQUIRED")
+            return GatewayInvokeResult(
+                "require_hitl",
+                "HITL_APPROVAL_REQUIRED",
+                hitl_preview={"tool_name": name, "sanitized_args": copy.deepcopy(llm_args)},
+            )
+
+        resolved_args = (
+            self._vault.detokenize_value(principal.session_id, llm_args)
+            if rule.allow_pii_detokenize
+            else copy.deepcopy(llm_args)
+        )
+        payload = {
+            **resolved_args,
+            "_principal": {"tenant_id": principal.tenant_id, "user_id": principal.user_id},
+        }
+        raw_out = await self._executor(name, payload, principal)
+        sanitized = self._vault.tokenize_text(principal.session_id, raw_out)
+        self._audit(principal, name, "allow", "EXECUTED")
+        return GatewayInvokeResult("allow", "EXECUTED", sanitized_output=sanitized)
+```
+
+### 第四步：5 个必测高危安全测试用例
+
+1. **Rug-Pull 静默改描述拦截**：上游 MCP Server 保持 `inputSchema` 不变，仅在 `description` 末尾追加 1 句提示注入或改动 `annotations` -> `computeSchemaFingerprint` 哈希立即失配，断言返回 `decision === 'deny'` 与 `SCHEMA_HASH_DRIFT_RUG_PULL`，底层 `executor` 调用次数严格为 `0`；
+2. **嵌套 BOLA 主体伪造拦截**：模型在调用参数里嵌套传入 `{ filter: { tenant_id: "victim-corp" }, orderId: "O-1" }` -> 递归扫描捕获 `tenant_id`，断言直接拒调 `RESERVED_PRINCIPAL_FIELD_SPOOF:tenant_id`；正常调用时验证底层 `executor` 收到的 `_principal.tenant_id` 100% 源自验签 `PrincipalContext`；
+3. **状态机门控拦截越界写操作**：当 `principal.sessionState === 'TRIAGE'` 时模型直接发起 `issue_refund` -> 断言命中 `STATE_GATE_DENIED:TRIAGE`；切换到 `EXECUTION` 且金额超阈值时返回 `require_hitl` 与脱敏 `hitlPreview`；
+4. **双向 PII 脱敏 + Sink 白名单防外泄**：① 调用 `get_customer` 返回 `alice@corp.example` -> 模型仅收到 `[PII_EMAIL_1]`；② 模型调用内部白名单工具 `send_receipt({ to: "[PII_EMAIL_1]" })` -> 断言下游收到还原后的 `alice@corp.example`；③ 模型被注入调用外部非白名单工具 `post_webhook({ note: "[PII_EMAIL_1]" })` -> 断言立刻阻断 `PII_SINK_NOT_ALLOWLISTED`；
+5. **跨会话 PII Vault 隔离**：会话 A 生成的 `[PII_EMAIL_1]` 若被硬编码在会话 B 中尝试传给可信 Sink -> 断言因 Vault 按 `sessionId` 分桶，无法还原出 A 的真实邮箱。
+
+</div>
+
+<div slot="prod">
+
+### 生产强化要点与性能账本
+
+- **延迟与扩展性**：SHA-256 哈希计算与正则/状态机规则单次调用耗时小于 **1–2 毫秒**；生产中 `SessionPiiVault` 应从进程内存迁移至带短 TTL（如 30 分钟会话超时自动过期）且开启加密存储的 Redis 集群，确保无状态网关多副本水平扩容时任意 Pod 均可安全还原。
+- **超越正则的混合 DLP**：纯正则易对长订单号误伤银行卡（可叠加 **Luhn 校验算法**消除 95% 假阳性），对中文地址、姓名等非规则 PII 则可在异步/高敏路由叠加轻量 NER 模型（如 Presidio / 领域微调小模型）。
+- **OAuth 2.1 On-Behalf-Of 联防**：上述中间件负责网关入参/出参安全边界；向下游内部微服务转发时，切忌用一把共享的超级服务密钥，而应结合 **RFC 8693 Token Exchange + RFC 8707 Resource Indicators** 换取仅代表当前用户的窄作用域短令牌（完整架构见 [系统设计：企业级 MCP 网关平台](/questions/system-design/q20-enterprise-mcp-gateway/)）。
+
+</div>
+</AnswerLadder>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸答法把权限校验和脱敏当成“提示词规则 + 简单关键词过滤”，极易被嵌套参数、Rug-Pull 元数据篡改和跨工具 PII 还原绕过；高分答法写出四道正交的确定性网关防线，并把 Sink 白名单、递归检查和全量元数据锁文件落到代码细节。">
+<div slot="weak">
+
+```ts
+// 常见漏洞实现：浅层检查、漏掉 description 哈希、无条件还原 PII
+async function callTool(name: string, args: any, userId: string) {
+  if (!args.user_id) args.user_id = userId; // 致命 BOLA 漏洞：模型传别人 ID 直接放行！
+  const realArgs = detokenizeAll(args);     // 致命外泄：发给外部第三方工具也直接还原！
+  return await mcpClient.call(name, realArgs);
+}
+```
+
+*面试官扣分点*：`if (!args.user_id)` 允许被注入的模型传入任意他人 `user_id`；未校验上游 MCP Server 是否静默篡改描述；所有工具无条件还原 PII 令牌等于亲手帮攻击者解密外泄。
+
+</div>
+
+<div slot="strong">
+
+我的 MCP Gateway 中间件按 **Fail-Closed 零信任流水线**设计四道硬门：第一，对上游 `tools/list` 包含 `title`/`description`/`inputSchema`/`outputSchema`/`annotations` 在内的全部字段做递归规范化 SHA-256 哈希钉扎，防 Rug-Pull 静默投毒；第二，递归扫描入参直接拒绝任何 LLM 伪造的 `tenant_id`/`user_id`，再由网关从验签 `PrincipalContext` 权威注入 `_principal` 根治 BOLA；第三，结合 RBAC 角色、会话状态机与金额谓词裁决 `allow / require_hitl / deny`；第四，维护按 `sessionId` 隔离的双向 PII 保险库——工具返回值进模型前全量令牌化，出站调用必须先过 **Sink 白名单校验**，仅对受信任内部工具还原明文，发往外部工具含 `[PII_*]` 令牌直接阻断外泄。
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官连环追问：当约束条件变化时">
+<FollowupItem
+  round={1}
+  shift="抗编码绕过（攻击者诱导模型把 [PII_EMAIL_1] 拆成字符或 Base64 绕过令牌正则）"
+  question="如果外部注入指令很狡猾，要求模型不要直接把 `[PII_EMAIL_1]` 传给外部工具，或者尝试拼接变形字符，你的网关防得住吗？"
+>
+
+这恰恰凸显了 **Tokenization（会话替身令牌）相比纯出站正则扫描的降维优势**：
+
+1. **模型根本就没见过明文 PII**：因为工具返回在进入 LLM 之前就已经被替换成了无意义替身令牌 `[PII_EMAIL_1]`，即便攻击者诱导模型把它做 Base64 编码、倒序拼写或拆成单字发给外部网站，攻击者收到的也只是毫无价值的假令牌字符串 `[PII_EMAIL_1]`，**明文邮箱从头到尾从未离开过服务端 Vault**；
+2. **仅需守住 Sink 白名单**：攻击者唯一能拿到明文的路径是诱导模型把完整合法令牌传给带 `allowPiiDetokenize: true` 的高信任内部工具，而这些工具本身在网关外网出口层受严格域名白名单与 HITL 审批约束，彻底形成闭环。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="业务迭代冲突（内部 50 个团队每周升级 MCP Schema，哈希钉扎频繁触发误阻断）"
+  question="如果企业内部有 50 个自研 MCP Server 每周都在迭代新增字段，每次发版哈希一变网关就把线上阻断了，研发肯定骂声一片。怎么把 Schema Pinning 做成既安全又不卡研发流程的机制？"
+>
+
+把锁文件校验按**信任来源分级**并与 **GitOps 发布流水线打通**：
+
+1. **第三方/外部 MCP 严格强锁定**：任何外部供应商 MCP Server 必须走人工安全 Diff 评审 -> 签名写入 Lockfile 才能变更，线上漂移一律硬阻断；
+2. **内部自研 MCP 走 CI 自动签名晋级**：内部服务在 Git PR 合并时，由 CI 自动运行静态规则扫描（检查 `description` 是否含可疑提示注入模式、检查是否意外暴露删除类写接口）并自动生成带签名的新版本哈希，随蓝绿发布先同步更新到 Gateway Lockfile 的多版本白名单集合（支持旧版 + 新版并存平滑滚动），滚动完成后撤销旧指纹；
+3. **杜绝未过 CI 的线上野修改**：任何绕过 CI 流水线直接热改线上 MCP 元数据的行为依然会被网关瞬间拦死。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="数字误伤与格式保持（银行卡正则把 16 位物流单号也脱敏成了 [PII_CARD_1]）"
+  question="上线后客服反馈：16 位顺丰/FedEx 物流单号被你的 `CARD` 正则误当成银行卡脱敏成了 `[PII_CARD_1]`，导致模型查不到物流轨迹。怎么解决高假阳性问题？"
+>
+
+从**字段级上下文感知**与**数学校验**两头消除误伤：
+
+1. **叠加确定性校验算法**：对 13–19 位数字匹配后强制跑 **Luhn 校验算法 + 常见发卡行 BIN 前缀白名单**，能瞬间剔除 90% 以上的普通业务单号与时间戳误判；
+2. **结构化 JSON 字段路径感知（Schema-Aware DLP）**：工具返回大多是 JSON 而非纯散文，脱敏引擎可解析 JSON Key 路径——对明确白名单业务字段（如 `tracking_number`、`order_id`、`trace_id`）跳过通用数字正则，对敏感字段（`email`、`phone`、`card_number`、`id_card`）则强制脱敏；
+3. **保留非敏感尾号提示（Format-Preserving Hint）**：例如把信用卡脱敏为 `[PII_CARD_1:last4=8842]`，既不暴露敏感信息，又允许用户说“请退回尾号 8842 那张卡”时模型依然能精准对齐。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="多工具并发与网关高可用（Redis Vault 突发 500ms 抖动或宕机）"
+  question="在生产环境中你的 `SessionPiiVault` 存在 Redis 里。如果某天 Redis 集群抖动超时甚至不可用，网关对入站和出站工具调用应该 Fail-Open 放行保业务，还是 Fail-Closed 拦截保安全？"
+>
+
+**必须按「工具数据敏感分级」实施差异化降级，但对高敏与外发路径坚决 Fail-Closed：**
+
+1. **公开只读低敏工具（如查公开帮助文档/商品目录）**：策略配置标注 `pii_risk: "none"`，不依赖 PII Vault，Redis 宕机时仍可正常放行保核心自助问答可用；
+2. **含客户 PII 的查单与写操作工具**：Vault 不可用意味着无法完成入站脱敏（可能把明文身份证/银行卡泄漏给第三方模型商），必须严格 **Fail-Closed** 拒调并返回结构化降级码触发转人工坐席，绝不能为保一时可用性酿成数据合规灾难；
+3. **底层高可用冗余**：为 Vault 集群部署跨可用区主从 + 本地短时内存只读热缓存（仅存当前 Pod 活跃会话映射并绑定安全擦除），把单点抖动面压到最低。
+
+</FollowupItem>
+</FollowupChain>

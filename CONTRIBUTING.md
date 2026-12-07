@@ -4,15 +4,15 @@
 
 ## 内容组织结构
 
-本项目基于 Astro + MDX 构建，内容按以下四个集合组织：
+本项目基于 Astro + MDX 构建，全站共 44 篇工程文档，按以下四个集合组织：
 
-- `src/content/guides/` — 备考路线与速查手册（如 7 天 P0 突击、30 天系统进阶、考前速查）
-- `src/content/knowledge/` — 8 大核心知识域（`01-runtime` 至 `08-system-design`）
-- `src/content/questions/` — 14 道高频实战真题，按题型分为 `conceptual`、`coding`、`debugging`、`system-design`
-- `src/content/cases/` — 生产级架构拆解案例与故障复盘库（`PM-01` ~ `PM-06`）
+- `src/content/guides/` — 备考路线与速查手册（2 篇：7 天/30 天备考路线与考前工程速查表）
+- `src/content/knowledge/` — 8 大核心知识域（18 篇，覆盖 `01-runtime` 至 `08-system-design`）
+- `src/content/questions/` — 20 道高频实战真题，按题型分为 `conceptual`（7）、`coding`（5，双语 TS+Python）、`debugging`（4）、`system-design`（4，含 L4–L6 白板评分矩阵）
+- `src/content/cases/` — 生产级架构拆解案例与故障复盘库（4 篇，含 Coding / Deep Research / Computer-Use 案例与 `PM-01` ~ `PM-08` 故障陈列馆）
 - `src/components/diagrams/` — 原创静态 SVG 架构图组件
 
-每篇内容通过 frontmatter 声明优先级（`P0` / `P1` / `P2`）、所属域、标签以及关联知识/真题/案例索引，确保整站交叉引用和优先级筛选一致。
+每篇内容通过 frontmatter 声明所属域（`domain`）、目标职级（`targetLevels`: `L4` / `L5` / `L6`）、标签以及关联知识/真题/案例/事故索引（`relatedKnowledge`、`relatedQuestions`、`relatedCases`、`postmortems`），自动汇总到全站目录检索台（`/explorer/`）并由构建脚本校验交叉引用一致性。
 
 ## 本地开发与校验
 
@@ -23,13 +23,13 @@ npm install
 npm run dev
 ```
 
-提交 PR 前，请运行完整校验，确保类型检查、内容引用校验、数学公式编译、静态构建与链接检查全部通过：
+提交 PR 前，请运行完整校验，确保类型检查（`astro check`）、内容引用与组件规范校验（`check-content.mjs`）、数学公式编译校验（`check-math.mjs`）、静态构建与 Pagefind 索引构建，以及全站链接与锚点校验（`check-links.mjs`）全部通过：
 
 ```bash
 npm run verify
 ```
 
-如需运行端到端冒烟测试：
+如需运行 Playwright 端到端冒烟测试：
 
 ```bash
 npm run test:e2e

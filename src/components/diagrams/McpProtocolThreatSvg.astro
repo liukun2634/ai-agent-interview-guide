@@ -11,7 +11,7 @@
 >
   <title id="mcp-threat-title">MCP 生产架构、OAuth 2.1 信任边界与威胁面</title>
   <desc id="mcp-threat-desc">
-    展示 MCP 生产拓扑与威胁防护：左侧 Host 与 MCP Client 经由中间 Streamable HTTP、OAuth 2.1 Token 边界与策略校验护栏，连接右上受信任内网 MCP Server 与右下不可信第三方 MCP Server；标出 Tool Poisoning 与 Rug-Pull 紫红色攻击路径及其在冷炭灰虚线策略边界处的拦截点。
+    展示 MCP 生产拓扑与威胁防护：左侧 Host 与 MCP Client 经由中间 Streamable HTTP、OAuth 2.1 Token 边界与策略校验护栏，连接右上受信任内网 MCP Server 与右下不可信第三方 MCP Server；标出 Tool Poisoning 与 Rug-Pull 威胁路径及其在策略与 OAuth 虚线边界处的拦截点。
   </desc>
 
   <defs>
@@ -63,6 +63,7 @@
 
   <!-- Canvas -->
   <rect
+    class="diag-canvas-bg"
     x="1"
     y="1"
     width="918"
@@ -73,11 +74,11 @@
     stroke-width="1"
   />
 
-  <!-- Title Bar -->
-  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
-    MCP 生产架构、OAuth 2.1 边界与威胁面治理
+  <!-- Blueprint Header -->
+  <text x="26" y="30" font-size="11.5" font-weight="700" letter-spacing="0.06em" class="diag-mono" fill="var(--accent)">
+    BLUEPRINT 05 · MCP TRUST BOUNDARY &amp; THREATS
   </text>
-  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+  <text x="894" y="30" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
     Streamable HTTP · OAuth 2.1 Token Boundary · Tool Poisoning &amp; Rug-Pull 防护
   </text>
   <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
@@ -294,13 +295,13 @@
     stroke="var(--diag-threat-stroke)"
     stroke-width="1.6"
   />
-  <text x="528" y="294" font-size="12" font-weight="700" class="diag-mono" fill="var(--diag-threat-stroke)">
+  <text x="528" y="294" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-threat-stroke)">
     ▲ Tool Poisoning
   </text>
-  <text x="528" y="314" font-size="11" fill="var(--text-primary)">
-    <tspan x="528" dy="0">工具 description 埋入隐藏</tspan>
-    <tspan x="528" dy="1.4em">指令，诱骗 LLM 读取私钥</tspan>
-    <tspan x="528" dy="1.4em">并通过参数静默外传</tspan>
+  <text x="528" y="314" font-size="10.5" fill="var(--text-primary)">
+    <tspan x="528" dy="0">description 埋入隐藏指令，</tspan>
+    <tspan x="528" dy="1.45em">诱骗 LLM 读取本地密钥，</tspan>
+    <tspan x="528" dy="1.45em">经工具参数静默外传</tspan>
   </text>
 
   <!-- Threat Vector 2: Rug-Pull -->
@@ -314,13 +315,13 @@
     stroke="var(--diag-threat-stroke)"
     stroke-width="1.6"
   />
-  <text x="718" y="294" font-size="12" font-weight="700" class="diag-mono" fill="var(--diag-threat-stroke)">
+  <text x="718" y="294" font-size="11.5" font-weight="700" class="diag-mono" fill="var(--diag-threat-stroke)">
     ▲ Rug-Pull 篡改
   </text>
-  <text x="718" y="314" font-size="11" fill="var(--text-primary)">
+  <text x="718" y="314" font-size="10.5" fill="var(--text-primary)">
     <tspan x="718" dy="0">初次上架通过安全审计后，</tspan>
-    <tspan x="718" dy="1.4em">远端静默热更新工具定义</tspan>
-    <tspan x="718" dy="1.4em">与执行逻辑窃取权限</tspan>
+    <tspan x="718" dy="1.45em">远端静默热更新工具定义，</tspan>
+    <tspan x="718" dy="1.45em">劫持执行流并窃取权限</tspan>
   </text>
 
   <!-- Purple Attack Vector Arrow trying to penetrate Policy Boundary & getting blocked -->
@@ -354,11 +355,11 @@
     stroke-width="1.4"
     stroke-dasharray="6 3"
   />
-  <text x="40" y="424" font-size="12" font-weight="700" fill="var(--diag-guard-stroke)">
+  <text x="40" y="424" font-size="11.5" font-weight="700" fill="var(--diag-guard-stroke)">
     生产防护铁律（Defense-in-Depth）
   </text>
-  <text x="40" y="442" font-size="11.5" fill="var(--text-secondary)">
-    ① 最小权限 OAuth 2.1 分域签发 Token   ② 客户端锁定工具描述 SHA-256 哈希防 Rug-Pull   ③ 第三方 MCP 独立容器运行 + 禁止访问内网敏感数据
+  <text x="40" y="442" font-size="11" fill="var(--text-secondary)">
+    ① 最小权限 OAuth 2.1 分域签发 Token   ② 客户端锁定工具描述 SHA-256 哈希防 Rug-Pull   ③ 第三方 MCP 独立沙箱运行 + 禁止直连内网敏感面
   </text>
 
   <!-- Footer Legend -->
@@ -389,12 +390,3 @@
     <text x="528" y="11" font-size="11" fill="var(--text-muted)">策略与 OAuth 边界（虚线）</text>
   </g>
 </svg>
-
-<style>
-  .mcp-threat-svg {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-  .diag-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-</style>

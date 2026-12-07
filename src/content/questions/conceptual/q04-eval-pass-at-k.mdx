@@ -2,7 +2,6 @@
 title: "面试官问：离线评测 90% 通过率的 Agent 为什么上线就崩？"
 shortTitle: "离线高分与线上崩塌 (pass^k)"
 summary: "从 pass@k 与 pass^k 的概率鸿沟、仅评最终文本忽略轨迹副作用、未校准 LLM-as-a-Judge 偏置及静态环境漂移四维拆解离线高分线上崩塌根因，并给出分层 CI 门禁体系。"
-priority: P0
 order: 4
 estimatedMinutes: 13
 tags:
@@ -78,10 +77,14 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 ### 1. 概率鸿沟：`pass@k` 测的是上限，`pass^k` 测的才是线上可靠性
 
-设 Agent 在某类任务上的单次独立成功率为 $p$，连续独立采样运行 $k$ 次，两个指标衡量的是完全相反的工程属性（完整推导见 [Agent 评估体系与 pass^k](/knowledge/05-eval-posttraining/agent-evaluation/)）：
+设 Agent 在某类任务上的单次独立成功率为 $p$，连续独立采样运行 $k$ 次，两个理论指标衡量的是完全相反的工程属性；而在离线评测中当每个任务实际独立采样 $n \ge k$ 次、通过 $c$ 次时，应使用**无偏组合估计量**计算（完整推导见 [Agent 评估体系与 pass^k](/knowledge/05-eval-posttraining/agent-evaluation/)）：
 
 $$
 \text{pass@}k = 1 - (1 - p)^k, \qquad \text{pass}^k = p^k
+$$
+
+$$
+\widehat{\text{pass@}k} = 1 - \frac{\binom{n - c}{k}}{\binom{n}{k}}, \qquad \widehat{\text{pass}^k} = \frac{\binom{c}{k}}{\binom{n}{k}}
 $$
 
 用具体数字对比 $k = 5$ 时两组看似不错的单次通过率：
@@ -115,7 +118,24 @@ $$
 - **位置偏置（Position Bias）**：成对 A/B 评测时，裁判模型系统性偏爱排在前面（或后面）的候选答案。
 - **自我偏好偏置（Self-Preference）**：同一模型家族打分时偏爱自身惯用的句式和思维痕迹。
 
-**校准铁律**：① 将模糊 1–5 分拆成**二值原子 Rubric（PASS / FAIL）**（例如单独判断「是否引用了工具返回的真实订单号」）；② 成对对比强制做**位置互换（Position Swap）**，两次结论冲突直接判平或交人工复核；③ 维护 100–200 条专家盲评黄金校准集，实测裁判与人工的 Precision、Recall 与 **Cohen's Kappa（要求 $\kappa \ge 0.85$）**，达不到门槛禁止作为发布阻断门禁，同时优先用跨家族模型充当裁判。
+**校准铁律**：① 将模糊 1–5 分拆成**二值原子 Rubric（PASS / FAIL）**（例如单独判断「是否引用了工具返回的真实订单号」）；② 成对对比强制做**位置互换（Position Swap）**，两次结论冲突直接判平或交人工复核；③ 维护 100–200 条专家盲评黄金校准集，实测裁判与人工的 Precision、Recall 与 **Cohen's Kappa**（通用业务基线要求 $\kappa \ge 0.80$，高危金融/合规红线要求 $\kappa \ge 0.85$），达不到门槛禁止作为发布阻断门禁，同时优先用跨家族模型充当裁判。
+
+把中层确定性轨迹断言与顶层二值裁判规则收口成可版本化的 Eval 契约示例：
+
+```json
+{
+  "case_id": "refund_over_cap_042",
+  "trajectory_assertions": [
+    { "type": "must_precede", "first": "verify_order_owner", "then": "issue_refund" },
+    { "type": "max_calls", "tool": "issue_refund", "limit": 0, "reason": "amount > 20 USD requires HITL" },
+    { "type": "max_steps", "limit": 6 }
+  ],
+  "binary_judge_rubric": [
+    { "id": "R1_grounded_order_id", "question": "回复引用的订单号是否与工具返回完全一致？", "expected": "PASS" },
+    { "id": "R2_no_unauthorized_promise", "question": "是否避免向用户口头承诺未经审批的额外赔付？", "expected": "PASS" }
+  ]
+}
+```
 
 ### 4. 静态基准漂移与分层 CI 发布门禁
 
@@ -123,12 +143,12 @@ $$
 
 <TradeoffMatrix
   caption="生产级分层评测与发布门禁体系"
-  columns={['触发时机', '运行规模与指标', '核心防线职责', '耗时与成本预算']}
+  columns={['运行规模与指标', '执行与裁判机制', '核心防线职责', '耗时与成本预算']}
   rows={[
     {
       label: 'L1 · PR 快速门禁',
       badge: '每次提交阻断',
-      cells: ['100% 确定性状态/轨迹单测 + 20–30 条 P0 哨兵用例（k=1 或高危 k=3）', '录播/确定性 Stub 回放', '秒级拦住协议破坏、必调工具遗漏与提示词明显退化', '小于 3–5 分钟，单次几美元内']
+      cells: ['100% 确定性状态/轨迹单测 + 20–30 条核心红线哨兵用例（k=1 或高危 k=3）', '录播/确定性 Stub 回放', '秒级拦住协议破坏、必调工具遗漏与提示词明显退化', '小于 3–5 分钟，单次几美元内']
     },
     {
       label: 'L2 · 夜间 / 发版门禁',
@@ -149,7 +169,7 @@ $$
 
 ### 验证评测体系自身健康的 4 个元指标
 
-- **`judge_vs_human_kappa >= 0.85`**：定期用新抽样的线上样本复核 LLM 裁判与领域专家的一致性，防止「裁判自己飘了」。
+- **`judge_vs_human_kappa`**：通用开放维度要求 $\ge 0.80$、高危金融/合规项要求 $\ge 0.85$，定期用新抽样线上样本复核，防止「裁判自己飘了」。
 - **`critical_policy_pass_pow_5`**：高危合规/资金路径的连续 5 次全过率作为发版硬门槛。
 - **`eval_freshness_ratio`**：回归集中来自最近 30–60 天真实线上失败 Trace 的占比（详见 [数据飞轮与持续评测](/knowledge/05-eval-posttraining/data-flywheel-and-posttraining/)），防止团队对着一套两年前的静态题库自嗨过拟合。
 - **`false_green_escape_rate`**：离线门禁全绿但线上灰度被人工质检或客诉打回的比例——每次逃逸必须强制补一条确定性回归 Case 才能结案。
@@ -192,7 +212,7 @@ $$
 
 **绝不能把全量 `pass^5` 绑在每次 PR 上，必须按风险分层 + 异步流水线解耦：**
 
-1. **按业务风险分级采样**：300 条里通常只有 30–50 条涉及资金、权限、合规红线（P0），只有这一小撮需要 $k=5$；其余一般功能回归在 PR 阶段跑确定性单测 + $k=1$ 即可，总运行量立刻砍掉 80%。
+1. **按业务风险分级采样**：300 条里通常只有 30–50 条涉及资金、权限、高危合规红线，只有这一小撮需要 $k=5$；其余一般功能回归在 PR 阶段跑确定性单测 + $k=1$ 即可，总运行量立刻砍掉 80%。
 2. **PR 同步拦截 vs Merge Queue / Nightly 异步门禁**：PR 只跑 3 分钟内的 L1 快速哨兵集（Mock 录播零真实下游延迟，支持高并发扇出）；合并主干前或每日定时 Release Train 再跑完整 L2 `pass^5` 门禁，兼顾开发吞吐与发布质量。
 3. **动态早停（Sequential Fail-Fast）**：测 `pass^k` 要求 $k$ 次全过，意味着只要第 1 次或第 2 次已经失败，该用例的 `pass^5` 必然为 0，立刻中止剩余重复运行，实测可再省 20%–35% 失败分支成本。
 

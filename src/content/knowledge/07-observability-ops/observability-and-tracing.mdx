@@ -2,9 +2,13 @@
 title: "Agent 可观测性：OTel 语义规范、Trace 树与失败归因"
 shortTitle: "可观测性与 Trace 归因"
 summary: "解释传统 HTTP 200 APM 为何对 Agent 失明，基于 OpenTelemetry GenAI 语义规范建立 Session→Turn→LLM/Tool/Guardrail 瀑布树、结构化失败归因分类与脱敏录播回放体系。"
-priority: P0
 order: 16
-estimatedMinutes: 15
+estimatedMinutes: 16
+targetLevels:
+  - 'L4'
+  - 'L5'
+  - 'L6'
+studyTrack: 'sprint-7d'
 tags: ["可观测性", "OpenTelemetry", "Trace追踪", "失败归因", "确定性回放"]
 domain: "07-observability-ops"
 mentalHurdle: "沿用微服务监控思维只盯接口 200 OK 和平均延迟，却看不到模型在 200 OK 背后经历了 12 次工具重试、KV Cache 失效和最终语义编造。"
@@ -21,7 +25,6 @@ import DiagramFrame from '@components/DiagramFrame.astro';
 import ObservabilityTraceSvg from '@diagrams/ObservabilityTraceSvg.astro';
 import Callout from '@components/Callout.astro';
 import TraceTimeline from '@components/TraceTimeline.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 
 传统微服务运维有一套久经考验的监控直觉：看 HTTP 5xx 错误率、看接口 P99 延迟、看 CPU 与内存水位。但把这套 APM 仪表盘套在 AI Agent 上，几乎每天都会上演**“大盘一片绿、业务一片惨”**的怪象。
 
@@ -49,27 +52,60 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 3. **LLM 推理 Span（`chat`）**：Agent 成本与延迟的心脏，必须精细拆分以下指标：
    - **模型实际落点**：同时记录 `gen_ai.request.model` 与 `gen_ai.response.model`（揪出云厂商静默路由或快照版本变更）。
    - **Token 细粒度构成**：`gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens`，以及决定账单生死的三项明细——**缓存命中读取 Token（`gen_ai.usage.cache_read.input_tokens`）**、**缓存写入 Token（`gen_ai.usage.cache_creation.input_tokens`）**与**隐式推理 Token（Reasoning Tokens）**。
-   - **时延切面与终止原因**：`gen_ai.server.time_to_first_token`（TTFT）、端到端耗时、以及 `gen_ai.response.finish_reasons`（精准区分正常结束 `stop`、工具调用 `tool_calls`、超长截断 `length` 与安全拒答 `content_filter`）。
+   - **时延切面与终止原因**：按 OTel GenAI 规范将 `gen_ai.server.time_to_first_token` 作为 **Histogram 指标** 持续打点（在 Span 上同步记录低基数辅助属性 `agent.ttft_ms` 或 `first_token_received` 事件便于单条 Trace 排障），同时采集端到端耗时与 `gen_ai.response.finish_reasons`（精准区分 `stop`、`tool_calls`、`length` 与 `content_filter`）。
 4. **Tool / Sandbox 执行 Span（`execute_tool`）**：记录 `gen_ai.tool.name`、`gen_ai.tool.call.id`、是否并行扇出、重试次数（`retry.attempt`）、结构化错误码（`schema_error` / `http_429` / `timeout` / `permission_denied`）以及沙箱进程 Exit Code。
 5. **Guardrail Span 与异步 Eval Score Tag**：护栏 Span 记录策略版本、命中规则与处置动作；异步离线裁判或用户点赞/差评则通过 `trace_id` 事后回写为 Score Event，让**质量分、延迟、费用与缓存命中率**在同一个看板上联动下钻。
 
-下面是一段精简的 TypeScript OpenTelemetry 埋点示范，展示如何在一次 LLM Span 中规范采集缓存命中率、TTFT 与脱敏后的摘要哈希：
+下面是一段生产级 TypeScript OpenTelemetry 埋点示范，重点解决两个线上常见大坑：① **低基数 Span 命名**（遵循 `chat ${requestModel}` 而非把 `turnIndex` 拼进 Span 名打爆 APM 聚合基数）；② **`normalizeUsage` 统一 OpenAI 与 Anthropic 截然不同的缓存 Token 统计口径**：
 
 ```ts
-import { SpanStatusCode, trace } from '@opentelemetry/api';
+import { metrics, SpanStatusCode, trace } from '@opentelemetry/api';
 
 const tracer = trace.getTracer('agent-runtime', '2.4.0');
+const meter = metrics.getMeter('agent-runtime', '2.4.0');
+const ttftHistogram = meter.createHistogram('gen_ai.server.time_to_first_token', { unit: 's' });
 
-interface LlmCallTelemetry {
-  provider: string;
-  requestModel: string;
-  responseModel: string;
-  promptVersion: string;
-  inputTokens: number;
+interface NormalizedUsage {
+  totalInputTokens: number;      // 统一为：含缓存读取与缓存写入在内的总提示词输入量
   cacheReadTokens: number;
   cacheCreationTokens: number;
   outputTokens: number;
   reasoningTokens: number;
+}
+
+/** 抹平 OpenAI（input 已含 cached）与 Anthropic（input 仅含 uncached）口径差异 */
+export function normalizeUsage(
+  provider: 'openai' | 'anthropic',
+  raw: Record<string, number | undefined>
+): NormalizedUsage {
+  if (provider === 'anthropic') {
+    const uncached = raw.input_tokens ?? 0;
+    const cacheRead = raw.cache_read_input_tokens ?? 0;
+    const cacheCreate = raw.cache_creation_input_tokens ?? 0;
+    return {
+      totalInputTokens: uncached + cacheRead + cacheCreate,
+      cacheReadTokens: cacheRead,
+      cacheCreationTokens: cacheCreate,
+      outputTokens: raw.output_tokens ?? 0,
+      reasoningTokens: raw.thinking_tokens ?? 0,
+    };
+  }
+  const totalIn = raw.prompt_tokens ?? raw.input_tokens ?? 0;
+  return {
+    totalInputTokens: totalIn,
+    cacheReadTokens: raw.cached_tokens ?? 0,
+    cacheCreationTokens: 0,
+    outputTokens: raw.completion_tokens ?? raw.output_tokens ?? 0,
+    reasoningTokens: raw.reasoning_tokens ?? 0,
+  };
+}
+
+interface LlmCallTelemetry {
+  provider: 'openai' | 'anthropic';
+  requestModel: string;
+  responseModel: string;
+  promptVersion: string;
+  usage: NormalizedUsage;
   ttftMs: number;
   finishReason: string;
   costUsd: number;
@@ -77,35 +113,43 @@ interface LlmCallTelemetry {
 
 export async function tracedLlmTurn<T>(
   sessionId: string,
+  requestModel: string,
   turnIndex: number,
   promptVersion: string,
   invoke: () => Promise<{ result: T; telemetry: LlmCallTelemetry }>
 ): Promise<T> {
-  return tracer.startActiveSpan(`chat turn#${turnIndex}`, async (span) => {
+  // 遵循 OTel SemConv 低基数命名：`chat {model}`，切忌把高基数 turnIndex 拼进 Span 名
+  return tracer.startActiveSpan(`chat ${requestModel}`, async (span) => {
     try {
       span.setAttributes({
         'gen_ai.operation.name': 'chat',
+        'gen_ai.request.model': requestModel,
         'gen_ai.conversation.id': sessionId,
         'agent.turn.index': turnIndex,
         'app.prompt.version': promptVersion,
       });
 
       const { result, telemetry } = await invoke();
+      const { totalInputTokens, cacheReadTokens, cacheCreationTokens, outputTokens, reasoningTokens } =
+        telemetry.usage;
       const cacheHitRatio =
-        telemetry.inputTokens > 0
-          ? Number((telemetry.cacheReadTokens / telemetry.inputTokens).toFixed(4))
-          : 0;
+        totalInputTokens > 0 ? Number((cacheReadTokens / totalInputTokens).toFixed(4)) : 0;
+
+      // 按标准 SemConv 记录 Histogram 指标，并在 Span 附带排障辅助属性
+      ttftHistogram.record(telemetry.ttftMs / 1000, {
+        'gen_ai.provider.name': telemetry.provider,
+        'gen_ai.response.model': telemetry.responseModel,
+      });
 
       span.setAttributes({
         'gen_ai.provider.name': telemetry.provider,
-        'gen_ai.request.model': telemetry.requestModel,
         'gen_ai.response.model': telemetry.responseModel,
-        'gen_ai.usage.input_tokens': telemetry.inputTokens,
-        'gen_ai.usage.output_tokens': telemetry.outputTokens,
-        'gen_ai.usage.cache_read.input_tokens': telemetry.cacheReadTokens,
-        'gen_ai.usage.cache_creation.input_tokens': telemetry.cacheCreationTokens,
-        'gen_ai.usage.reasoning_tokens': telemetry.reasoningTokens,
-        'gen_ai.server.time_to_first_token': telemetry.ttftMs / 1000,
+        'gen_ai.usage.input_tokens': totalInputTokens,
+        'gen_ai.usage.output_tokens': outputTokens,
+        'gen_ai.usage.cache_read.input_tokens': cacheReadTokens,
+        'gen_ai.usage.cache_creation.input_tokens': cacheCreationTokens,
+        'gen_ai.usage.reasoning_tokens': reasoningTokens,
+        'agent.ttft_ms': telemetry.ttftMs,
         'gen_ai.response.finish_reasons': [telemetry.finishReason],
         'agent.cache.hit_ratio': cacheHitRatio,
         'agent.cost.usd': telemetry.costUsd,
@@ -127,38 +171,38 @@ export async function tracedLlmTurn<T>(
 }
 ```
 
-<Callout type="must-know" priority="P0" title="最容易漏采却最救命的三个字段：Cache Read、Finish Reason 与 Prompt Version">
-排查 [PM-02 账单暴涨](/cases/postmortems/#pm-02) 靠的是 `cache_read.input_tokens` 骤降曲线；排查“工具 JSON 莫名解析失败”靠的是 `finish_reasons = length`（输出被截断而非模型不会写 JSON）；排查“周三下午质量突然下跌”靠的是把 `app.prompt.version` 与 `gen_ai.response.model` 拉成维度对比。
+<Callout type="must-know" title="最容易漏采却最救命的三个字段：Cache Read、Finish Reason 与 Prompt Version">
+排查 [PM-02 账单暴涨](/cases/postmortems/#pm-02) 靠的是归一化后的 `cache_read.input_tokens` 骤降曲线；排查“工具 JSON 莫名解析失败”靠的是 `finish_reasons = length`（输出被截断而非模型不会写 JSON）；排查“周三下午质量突然下跌”靠的是把 `app.prompt.version` 与 `gen_ai.response.model` 拉成维度对比。
 </Callout>
 
 ## 从瀑布树读懂一次真实执行：TraceTimeline 排障示范
 
-面对一次 2.4 秒的真实请求，合格的排障视角不是只看总耗时，而是沿着关键路径（Critical Path）逐 Span 核验并发扇出、重试放大与多轮前缀缓存健康度：
+面对一次端到端耗时 `2.40s` 的真实请求（其中核心 Span 关键路径 `820ms + max(360ms, 660ms) + 120ms + 590ms = 2.19s`，外加网关鉴权与 Checkpoint 序列化胶水耗时 `210ms`），合格的排障视角会沿着关键路径逐 Span 核验并发扇出、重试放大与多轮前缀缓存守恒：
 
 <TraceTimeline
-  title="典型排障 Trace：并行工具扇出、429 退避重试与多轮缓存命中验证"
+  title="典型排障 Trace：并行工具扇出、429 退避重试与多轮缓存命中守恒验证"
   steps={[
     {
       step: 'Turn 1 · LLM Span #1（意图规划与工具扇出）',
       actor: 'llm',
       duration: '820ms (TTFT 210ms)',
-      tokens: 'in 7.3k (cached 6.2k) / out 180',
+      tokens: 'in 7.3k (cached 6.2k, 85%) / out 180',
       status: 'cached',
-      detail: '静态 System Prompt 与工具定义命中 85% 前缀缓存，一次规划并行输出 search_docs 与 query_db 两个工具调用，避免两次串行往返。'
+      detail: '跨会话热静态 System Prompt 与工具定义命中 85% 前缀缓存（6.2k），一次规划并行输出 search_docs 与 query_db 两个工具调用，避免两次串行往返。'
     },
     {
       step: 'Tool Span A · search_docs（并发执行）',
       actor: 'tool',
       duration: '360ms',
       status: 'ok',
-      detail: '知识库混合检索按期返回 Top-5 片段，与 Tool B 并发运行，未落入关键路径瓶颈。'
+      detail: '知识库混合检索按期返回 Top-5 片段（~900 tokens），与 Tool B 并发运行，未落入关键路径瓶颈。'
     },
     {
       step: 'Tool Span B · query_db（429 限流 -> 退避重试成功）',
       actor: 'tool',
       duration: '660ms (attempt #2)',
       status: 'warn',
-      detail: '首次调用命中下游 DB 网关 429 限流，经指数退避重试 1 次成功；由于重试拉长了关键路径，Turn 1 等待时间由 Tool B 主导（max(360ms, 660ms) = 660ms）。'
+      detail: '首次调用命中下游 DB 网关 429 限流，经指数退避重试 1 次成功返回（~500 tokens）；Turn 1 工具阶段关键路径由 Tool B 主导（max(360ms, 660ms) = 660ms）。'
     },
     {
       step: 'Guardrail Check · 入上下文 PII 与注入扫描',
@@ -171,9 +215,9 @@ export async function tracedLlmTurn<T>(
       step: 'Turn 2 · LLM Span #2（最终综合回复）',
       actor: 'llm',
       duration: '590ms',
-      tokens: 'in 8.9k (cached 8.2k) / out 310',
+      tokens: 'in 8.9k (cached 7.5k, 84%) / out 310',
       status: 'cached',
-      detail: 'Turn 1 完整前缀继续命中 92% KV Cache，仅对新增的 700 个工具返回 Token 做增量 Prefill，验证 Harness 未破坏前缀稳定性。'
+      detail: 'Turn 1 全量输入+输出（7.3k + 0.18k ≈ 7.5k）完整命中 KV Cache（84%），仅对新追加的 ~1.4k 工具返回做增量 Prefill；连同 210ms 网关序列化开销，全链路总耗时 ~2.40s。'
     },
     {
       step: 'Async Eval Score Tag（异步在线质检回写）',
@@ -185,6 +229,16 @@ export async function tracedLlmTurn<T>(
   ]}
 />
 
+### 生产级 Agent 核心 SLO 与告警门限参考
+
+| 观测维度 | 关键指标（OTel 聚合） | 告警触发阈值（示例） | 首要排查方向 |
+| --- | --- | --- | --- |
+| **缓存健康** | `agent.cache.hit_ratio`（多轮会话均值） | 较基线骤降 $\ge 15\%$ 或低于 `70%` | 前缀动态变量、工具重排、过频滑窗（[PM-02](/cases/postmortems/#pm-02)） |
+| **循环收敛** | `termination_reason in (max_steps, loop_aborted)` 占比 | 连续 15m 超过 `2%` | 工具报错不可行动、环境状态无进展（[PM-01](/cases/postmortems/#pm-01)） |
+| **工具可用性** | `execute_tool` 非 2xx / Schema 校验失败率 | 单工具 5m 失败率 $> 5\%$ | MCP Schema 漂移、下游 429/超时（[PM-04](/cases/postmortems/#pm-04)） |
+| **尾延迟 SLA** | P95 TTFT / P95 TTFVT（含隐藏思考耗时） | 超目标 SLA 1.5 倍持续 10m | 推理预算过高、前缀冷启动、上游限流 |
+| **单元经济性** | 单 Session P95 `agent.cost.usd` | 单日环比暴涨 $> 30\%$ | 未截断大观测入窗、异常并行扇出、模型切换 |
+
 ## 面向行动的工程失败归因分类法（Failure Taxonomy）
 
 许多团队做了 Trace 采集，最后却只产出了一张“本周 Bad Case 率 12%”的报表——研发根本不知道该修检索、修工具、修压缩还是换模型。可观测性的终极目标是**可行动的根因路由（Actionable Attribution）**，每一条异常 Trace 都应被自动或半自动归入六个互斥的工程根因桶：
@@ -195,14 +249,12 @@ export async function tracedLlmTurn<T>(
 | **2. Tool Schema / Exec Error（工具故障）** | `execute_tool` 报错频发：JSON 参数校验失败、错选同名工具、下游 4xx/5xx/超时 | 重写工具描述、精简工具集（渐进披露）、下游限流重试 | [PM-04](/cases/postmortems/#pm-04) |
 | **3. Policy / Guardrail Block（策略拦截）** | `guardrail.check` 阻断或误杀合法业务请求、HITL 长时间无人审批超时 | 调整 ABAC 阈值、校准误报规则、优化 Tier 1 草稿降级 | — |
 | **4. Loop / Budget Timeout（循环与熔断）** | 相同工具参数连续失败、步数撞顶 `max_steps`、墙钟超时或费用熔断 | 增强错误提示可行动性、去重循环检测器、收紧单步超时 | [PM-01](/cases/postmortems/#pm-01) |
-| **5. Context Compaction Loss（压缩失真）** | 早期 Turn 明确出现的事实/约束在 Compaction 或多 Agent Handoff 后消失 | 改为结构化摘要、关键状态外置 Files-as-Memory、显式 Handoff 契约 | [PM-05](/cases/postmortems/#pm-05) |
+| **5. Context Compaction Loss（压缩失真）** | 早期 Turn 明确出现的事实/约束在 Compaction 或多 Agent Handoff 后消失 | 改为结构化摘要、关键状态外置 Files-as-Memory、显式 Handoff 契约 | [PM-05](/cases/postmortems/#pm-05) / [PM-08](/cases/postmortems/#pm-08) |
 | **6. Model Reasoning Error（模型推理失误）** | 正确证据已完整在上下文中、工具全成功、前缀无丢失，但逻辑推理/遵循仍出错 | 优化提示词与外部验证闭环、升级推理模型或针对性后训练 | — |
 
-<Callout type="pitfall" priority="P0" title="把所有线上故障统称为“模型幻觉”，会让你改错 70% 的地方">
+<Callout type="pitfall" title="把所有线上故障统称为“模型幻觉”，会让你改错 70% 的地方">
 实战数据反复证明：线上标注为“答错了”的 Agent Bad Case 中，往往超过六到七成根源在于检索没召回、工具报错信息模糊、上下文压缩抹掉关键约束或 Handoff 丢包，真正属于纯模型推理失误的比例远低于直觉。先按这六个桶拆分看板，工程投入才不会南辕北辙。
 </Callout>
-
-<PriorityBlock level="P1" label="P1 工程深化：PII 安全脱敏采集与确定性 Record-Replay 调试">
 
 ## PII 安全脱敏采集与确定性 Record-Replay 调试
 
@@ -217,10 +269,22 @@ export async function tracedLlmTurn<T>(
 
 调试分布式 Agent 最痛苦的体验莫过于**无法复现**：上周二晚上某条 Trace 触发了离奇的工具死循环，但今天在本地重跑时，实时数据库状态变了、外部网页更新了、搜索排序漂移了，Bug 怎么也复现不出来。
 
-高阶 Agent 平台的核心调试武器是 **Record-Replay 工具录播（Tool VCR Cassette）**：
+高阶 Agent 平台的核心调试武器是 **Record-Replay 工具录播（Tool VCR Cassette）**——在工具边界以 `(step, tool, canonicalArgsHash)` 录制脱敏磁带，离线或 CI 回放时直接命中冻结回执，零副作用、零网络抖动：
 
-1. **生产脱敏录制**：在关键边界（所有工具返回值、检索结果片段、沙箱 stdout、系统墙钟时间）以 `(step_index, tool_name, normalized_args_hash)` 为键录制确定性快照磁带（Cassette）。
-2. **本地与 CI 确定性回放**：排障或修复 Harness / Prompt / 上下文压缩算法时，将执行引擎切换为 Replay 模式——所有外部工具调用直接命中冻结的 Cassette 返回值，**不碰真实生产库、不产生外部副作用、完全屏蔽外部网络抖动**。
-3. **精准隔离变量**：当外部世界被冻结为常量后，工程师可以在几十秒内反复修改 Compaction 阈值或工具错误提示并重跑同一条故障现场，直接验证修复是否生效，并将这条 Cassette 一键沉淀进 [回归黄金评测集](/knowledge/05-eval-posttraining/agent-evaluation/)。
+```json
+{
+  "cassetteVersion": "1.0",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "frozenClockIso": "2026-12-04T14:20:00Z",
+  "entries": [
+    {
+      "step": 1,
+      "tool": "query_db",
+      "canonicalArgsHash": "sha256:9c2f...81a0",
+      "response": { "status": "ok", "rows": [{ "order_id": "ORD-8821", "email": "[EMAIL_9c2f]", "state": "PAID" }] }
+    }
+  ]
+}
+```
 
-</PriorityBlock>
+当外部世界被冻结为常量后，工程师可以在几十秒内反复修改 Compaction 阈值或工具错误提示并重跑同一条故障现场，直接验证修复是否生效，并将这条 Cassette 一键沉淀进 [回归黄金评测集](/knowledge/05-eval-posttraining/agent-evaluation/)。

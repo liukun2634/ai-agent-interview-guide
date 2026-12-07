@@ -8,7 +8,7 @@ const COLLECTIONS = ['guides', 'knowledge', 'questions', 'cases'];
 
 const PLACEHOLDER_RE = /\b(?:TODO|TBD)\b|Coming Soon|待补充|占位/i;
 const BOILERPLATE_RE = /概念核验|内容核对|核验日期|AI\s*辅助制作/i;
-const POSTMORTEM_RE = /^PM-0[1-6]$/;
+const POSTMORTEM_RE = /^PM-0[1-8]$/;
 
 async function walkFiles(dir, exts) {
   let entries;
@@ -175,7 +175,7 @@ async function main() {
     for (const pm of postmortems) {
       if (!POSTMORTEM_RE.test(pm)) {
         errors.push(
-          `[postmortem] ${relPath}: invalid postmortem ID "${pm}" (expected PM-01..PM-06)`
+          `[postmortem] ${relPath}: invalid postmortem ID "${pm}" (expected PM-01..PM-08)`
         );
       }
     }

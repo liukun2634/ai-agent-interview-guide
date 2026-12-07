@@ -63,6 +63,7 @@
 
   <!-- Canvas -->
   <rect
+    class="diag-canvas-bg"
     x="1"
     y="1"
     width="918"
@@ -73,11 +74,11 @@
     stroke-width="1"
   />
 
-  <!-- Title Bar -->
-  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
-    记忆分层与 Files-as-Memory 工作区架构
+  <!-- Blueprint Header -->
+  <text x="26" y="30" font-size="11.5" font-weight="700" letter-spacing="0.06em" class="diag-mono" fill="var(--accent)">
+    BLUEPRINT 10 · MEMORY TIERS &amp; WORKSPACE
   </text>
-  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+  <text x="894" y="30" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
     Working Context ↔ Workspace Files ↔ Long-Term Stores · 冲突覆写与衰减清理
   </text>
   <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
@@ -366,12 +367,3 @@
     <text x="272" y="11" font-size="11" fill="var(--text-muted)">记忆治理与生命周期控制</text>
   </g>
 </svg>
-
-<style>
-  .mem-ws-svg {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-  .diag-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-</style>

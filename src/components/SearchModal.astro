@@ -46,8 +46,8 @@ const baseHref = withBase('/');
 
     <div class="flex items-center justify-between border-t px-4 py-2 text-[11px]" style="border-color: var(--border-subtle); color: var(--text-muted)">
       <span>↑↓ 切换 · Enter 打开 · Esc 关闭</span>
-      <a href={withBase('/priority-index/')} class="font-medium" style="color: var(--accent)">
-        前往多维考点检索台 →
+      <a href={withBase('/explorer/')} class="font-medium" style="color: var(--accent)">
+        前往全站内容索引 →
       </a>
     </div>
   </div>
@@ -90,10 +90,26 @@ const baseHref = withBase('/');
     gap: 0.6rem;
     margin-bottom: 0.22rem;
   }
+  :global(.search-result-title-wrap) {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+  }
+  :global(.search-result-code) {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
   :global(.search-result-title) {
     font-size: 0.9rem;
     font-weight: 650;
     color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   :global(.search-result-meta) {
     display: flex;

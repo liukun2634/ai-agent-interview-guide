@@ -2,9 +2,13 @@
 title: "Agentic RAG：动态检索路由、混合召回与引用溯源"
 shortTitle: "Agentic RAG 与动态检索"
 summary: "拆解静态单跳 Top-K RAG 在多跳推理、精确符号检索与时效查询中的失效根因，对比 Agentic Search 与混合召回的成本延迟边界，并落地查询分解、停止条件与引用溯源校验。"
-priority: "P1"
 order: 9
-estimatedMinutes: 13
+estimatedMinutes: 14
+targetLevels:
+  - 'L4'
+  - 'L5'
+  - 'L6'
+studyTrack: 'deep-30d'
 tags:
   - Agentic RAG
   - 混合检索
@@ -13,8 +17,8 @@ tags:
   - 引用溯源
 domain: "03-context-memory"
 mentalHurdle: "并不是所有外部知识获取都该走向量切片 Top-K：当问题需要精确符号匹配、多跳证据串联或动态调整检索策略时，把检索做成受控工具循环比盲目调高 Top-K 更有效。"
-hasCode: false
-hasMath: false
+hasCode: true
+hasMath: true
 relatedKnowledge:
   - 02-tools-mcp/tool-calling-and-codeact
   - 03-context-memory/context-engineering
@@ -34,7 +38,6 @@ postmortems:
 import Callout from '@components/Callout.astro';
 import DecisionFlow from '@components/DecisionFlow.astro';
 import TraceTimeline from '@components/TraceTimeline.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 
 ## 为什么静态单跳 Top-K RAG 会在真实业务中撞墙
 
@@ -64,6 +67,14 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 | **Token 消耗特征** | 固定单跳低消耗，适合高频低预算客服/问答 | 随检索轮次线性放大，必须配合落盘截断与步数熔断 |
 
 生产系统的标准解法不是二选一，而是**动态检索路由（Dynamic Retrieval Routing）**：向 Agent 暴露少量正交的检索原语（例如 `search_kb_hybrid`、`grep_repo`、`read_file_range`、`query_structured_api`），由前置分类器或 Agent 首轮决策按最低成本路径动态路由（参见 [工具调用与 CodeAct](/knowledge/02-tools-mcp/tool-calling-and-codeact/) 与 [Coding Agent 实战案例](/cases/coding-agent/)）。
+
+在混合召回内部，为了同时消除 BM25 分数与余弦相似度量纲不可比的问题，业界标准做法是采用 **倒数排名融合（Reciprocal Rank Fusion，RRF）** 再接 Cross-Encoder 精排：
+
+$$
+\text{RRF}(d) = \sum_{r \in \mathcal{R}} \frac{1}{k + \text{rank}_r(d)}, \quad k = 60
+$$
+
+其中 $\mathcal{R}$ 为参与融合的召回通道（如 BM25 词法路与稠密向量路），常数 $k = 60$ 用于平滑顶部极端排名差异。此外，针对长 PDF/财报/技术文档切片丢失上下文指代的问题，离线索引阶段可引入 **Contextual Retrieval（上下文增强索引）**——在切分每个 Chunk 后、建倒排与向量索引之前，用轻量模型为该 Chunk 前置一段 50–100 Token 的文档级上下文锚点（标明所属文档、章节、实体与生效年份），往往能将顶层检索失败率直接压低三成以上。
 
 <DecisionFlow
   title="检索架构动态路由决策树"
@@ -115,7 +126,16 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 1. **前置查询分解与指代消解（Decomposition & Rewriting）**
    将复合问题拆解为若干互不依赖的子查询并行扇出（例如同时查“服务归属”与“近期变更记录”），并把多轮对话中的代词（“它”“上面那个接口”）改写为独立的完整检索表达。
 2. **软停止：显式证据充分性检查（Sufficiency Check）**
-   在允许模型发起下一跳检索前，要求其在内部状态中回答三个问题：① 哪些子问题已获得原文证据支撑？② 尚缺的具体证据缺口是什么？③ 新查询与历史查询有何实质差异？同时在运行时对归一化后的查询签名做去重，拦截无意义的近义重复检索。
+   在允许模型发起下一跳检索前，要求其输出结构化的充分性检查对象（配合受限解码），同时在运行时对归一化后的查询签名做去重，拦截无意义的近义重复检索：
+
+```json
+{
+  "sub_questions_covered": ["billing-gateway 连接池配置项已定位为 POOL_MAX_CONN=16 [E1]"],
+  "missing_evidence_gaps": [],
+  "proposed_next_queries": [],
+  "sufficient_to_answer": true
+}
+```
 3. **硬停止：双预算熔断与优雅降级**
    设定不可逾越的运行时护栏：最大检索跳数（典型 3–6 跳）、累计注入上下文的证据 Token 上限（超出则压缩或落盘，见 [上下文工程与 KV Cache](/knowledge/03-context-memory/context-engineering/)）以及端到端超时阈值。预算耗尽仍未找齐全部证据时，**明确输出已验证结论 + 证据缺口声明**，严禁靠编造把空白填满。
 
@@ -179,25 +199,98 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 
 生产级溯源体系需要三道防线叠加：
 
-1. **封闭证据池与短句柄引用（Closed Evidence Registry）**
-   不要让模型直接抄写长 URL 或文件路径。宿主运行时把本轮真正召回的每个片段注册进封闭字典，分配短句柄 `[E1]`、`[E2]`……并记录权威元数据（规范 URL、文档版本号、行号或页码范围）。要求模型正文**只能输出句柄引用**，输出后由确定性渲染层将 `[E2]` 替换为可点击链接与原文摘录。一旦模型输出了池中不存在的句柄，直接拦截。这一层可以 100% 根除编造 URL。
+1. **封闭证据池与全局单调句柄引用（Closed Evidence Registry）**
+   不要让模型直接抄写长 URL 或文件路径。宿主运行时把本轮真正召回的每个片段注册进封闭字典，**跨整个多跳任务全局单调递增分配短句柄 `[E1]`、`[E2]`、`[E3]`……（绝对禁止每一跳都重置回 `[E1]`，否则第 1 跳的 `[E1]` 与第 2 跳的 `[E1]` 会发生静默编号碰撞）**，并记录权威元数据（规范 URL、文档版本号、行号或页码范围）。要求模型正文**只能输出句柄引用**，输出后由确定性渲染层将 `[E2]` 替换为可点击链接与原文摘录。一旦模型输出了池中不存在的句柄，直接拦截。这一层可以 100% 根除编造 URL。
 2. **句级忠实度与蕴含校验（Claim-to-Span Faithfulness Check）**
    对高风险回答（金融、法务、医疗、面向外部客户的报告），在最终返回前增加一道后置校验器：提取每个带有 `[E_i]` 标注的事实陈述，核对 `Evidence[E_i]` 是否真正**蕴含（ENTAILED）**该陈述，还是属于**无依据外推（UNSUPPORTED）**或**直接矛盾（CONTRADICTED）**。对未通过校验的句子执行改写降级、摘除或标注“原文未直接确认”。
 3. **版本与冲突显式呈现**
    当检索结果中存在两份均有效但结论相左的资料（例如不同地区的政策或新旧实验报告）时，系统应要求模型显式并列双方依据与生效时间，而不是自行“和稀泥”拼出第三种不存在的结论。
 
-<Callout type="must-know" title="不要为了追求高召回把 30 篇文档硬塞进上下文" priority="P1">
+下面的 TypeScript 骨架把 **前置 ACL 强制过滤 + 规范化查询去重 + 全局单调封闭证据池 + 确定性引用校验器** 串成一条可落地的运行时管道：
+
+```ts
+export interface PrincipalAcl {
+  readonly tenantId: string;
+  readonly allowedGroups: readonly string[];
+  readonly maxClearance: 'public' | 'internal' | 'confidential';
+}
+
+export interface EvidenceRecord {
+  readonly id: string; // 全局单调：E1, E2, E3... 跨跳永不重置
+  readonly sourceUri: string;
+  readonly version: string;
+  readonly snippet: string;
+  readonly hop: number;
+}
+
+export class AgenticRetrievalGuard {
+  private readonly seenQueries = new Set<string>();
+  private readonly registry = new Map<string, EvidenceRecord>();
+  private nextEvidenceNum = 1;
+
+  private normalizeQuery(tool: string, rawQuery: string): string {
+    return `${tool}:${rawQuery.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+  }
+
+  async searchWithAclAndDedup(
+    tool: 'hybrid_kb' | 'grep_repo',
+    query: string,
+    hop: number,
+    acl: PrincipalAcl,
+    backendSearch: (q: string, filter: PrincipalAcl) => Promise<Array<{ uri: string; version: string; snippet: string }>>
+  ): Promise<{ deduplicated: boolean; items: EvidenceRecord[] }> {
+    const sig = this.normalizeQuery(tool, query);
+    if (this.seenQueries.has(sig)) {
+      return { deduplicated: true, items: [] };
+    }
+    this.seenQueries.add(sig);
+
+    // 强制将不可伪造的 PrincipalAcl 下推到索引查询层（Pre-Retrieval Filtering）
+    const hits = await backendSearch(query, acl);
+    const registered: EvidenceRecord[] = [];
+    for (const hit of hits) {
+      const id = `E${this.nextEvidenceNum++}`;
+      const rec: EvidenceRecord = {
+        id,
+        sourceUri: hit.uri,
+        version: hit.version,
+        snippet: hit.snippet,
+        hop,
+      };
+      this.registry.set(id, rec);
+      registered.push(rec);
+    }
+    return { deduplicated: false, items: registered };
+  }
+
+  /** 确定性校验输出文本中的所有 [E#] 引用句柄，零幻觉 URL 逃逸 */
+  validateCitations(answerText: string): { ok: boolean; unknownIds: string[]; citedRecords: EvidenceRecord[] } {
+    const refs = [...answerText.matchAll(/\[(E\d+)\]/g)].map((m) => m[1]);
+    const unknownIds: string[] = [];
+    const citedMap = new Map<string, EvidenceRecord>();
+
+    for (const id of refs) {
+      const rec = this.registry.get(id);
+      if (!rec) unknownIds.push(id);
+      else citedMap.set(id, rec);
+    }
+    return { ok: unknownIds.length === 0, unknownIds, citedRecords: [...citedMap.values()] };
+  }
+}
+```
+
+<Callout type="must-know" title="不要为了追求高召回把 30 篇文档硬塞进上下文">
   把 Top-K 从 5 拉到 30 虽然可能提高原始召回率，却会迅速引发 **Context Rot（干扰项稀释）**：模型既增加了高额 Prefill 成本，又更容易被排名第 18 篇的无关相似段落带偏。正确做法是**宽召回 + 强重排 + 严截断**（例如双路召回 50 条，经 Cross-Encoder 重排与去重后只向主窗口注入最核心的 5–8 条，其余详情落盘供按需查看）。
 </Callout>
 
-<Callout type="pitfall" title="警惕检索内容中的间接提示注入" priority="P1">
+<Callout type="pitfall" title="警惕检索内容中的间接提示注入">
   无论是公网网页、客户工单还是企业内部共享 Wiki，凡是来自外部检索工具的文本在安全模型上都属于**不可信数据面**。检索片段进入上下文时必须用明确的结构边界包裹，并遵循控制流与数据面隔离原则，防止恶意文档中隐藏的指令劫持 Agent 的后续工具调用（详见 [致命三角与间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
 </Callout>
 
-<PriorityBlock level="P2" label="评测解耦：把检索失败与生成幻觉拆开定位">
-  调试 Agentic RAG 效果下降时，最忌讳只看端到端答案评分——因为同样是答错，根因完全不同，对应的修复手段也南辕北辙（详见 [Agent 评测工程体系](/knowledge/05-eval-posttraining/agent-evaluation/)）：
+## 评测解耦：把检索失败与生成幻觉拆开定位
 
-  - **召回层失败（Context Recall 低）**：黄金证据根本没被检索进来。排查方向是查询分解策略、分块粒度、BM25 分词、元数据过滤条件或工具路由错误。
-  - **利用层失败（Context Utilization 低）**：黄金证据明明在上下文里，但模型没有采信或遗漏了关键字段。排查方向是重排位置（中段失焦）、噪声片段过多（Context Rot）或冲突旧文档未剔除。
-  - **忠实层失败（Faithfulness / Groundedness 低）**：证据已到位且被读到，但模型擅自外推、改写数字或张冠李戴引用。排查方向是封闭句柄约束、句级蕴含校验与降低生成自由度。
-</PriorityBlock>
+调试 Agentic RAG 效果下降时，最忌讳只看端到端答案评分——因为同样是答错，根因完全不同，对应的修复手段也南辕北辙（详见 [Agent 评测工程体系](/knowledge/05-eval-posttraining/agent-evaluation/)）：
+
+- **召回层失败（Context Recall 低）**：黄金证据根本没被检索进来。排查方向是查询分解策略、分块粒度、Contextual Retrieval 增强、BM25 分词、元数据过滤条件或工具路由错误。
+- **利用层失败（Context Utilization 低）**：黄金证据明明在上下文里，但模型没有采信或遗漏了关键字段。排查方向是重排位置（中段失焦）、噪声片段过多（Context Rot）或冲突旧文档未剔除。
+- **忠实层失败（Faithfulness / Groundedness 低）**：证据已到位且被读到，但模型擅自外推、改写数字或张冠李戴引用。排查方向是封闭句柄约束、句级蕴含校验与降低生成自由度。

@@ -77,7 +77,7 @@ function initSearchModal(): void {
       title: string;
       snippet: string;
       badge?: string;
-      priority?: string;
+      code?: string;
     }>
   ) => {
     activeIdx = -1;
@@ -91,13 +91,15 @@ function initSearchModal(): void {
         (item, idx) => `
       <a class="search-result-item" data-search-idx="${idx}" href="${escapeHtml(item.href)}">
         <div class="search-result-head">
-          <span class="search-result-title">${escapeHtml(item.title)}</span>
-          <div class="search-result-meta">
+          <div class="search-result-title-wrap">
             ${
-              item.priority
-                ? `<span class="priority-badge priority-badge--compact priority-badge--${item.priority.toLowerCase()}">${escapeHtml(item.priority)}</span>`
+              item.code
+                ? `<span class="search-result-code">${escapeHtml(item.code)}</span>`
                 : ''
             }
+            <span class="search-result-title">${escapeHtml(item.title)}</span>
+          </div>
+          <div class="search-result-meta">
             ${
               item.badge
                 ? `<span class="search-result-tag">${escapeHtml(item.badge)}</span>`
@@ -113,19 +115,23 @@ function initSearchModal(): void {
 
   const renderDefaultSuggestions = async () => {
     const records = await loadFallbackIndex();
-    const p0Top = records.filter((r) => r.priority === 'P0').slice(0, 8);
-    const list = p0Top.length > 0 ? p0Top : records.slice(0, 8);
+    const list = [
+      ...records.filter((r) => r.collection === 'guides').slice(0, 2),
+      ...records.filter((r) => r.collection === 'knowledge').slice(0, 3),
+      ...records.filter((r) => r.collection === 'questions').slice(0, 3),
+    ];
+    const fallbackList = list.length > 0 ? list : records.slice(0, 8);
     statusEl.textContent =
-      list.length > 0
-        ? `快速入口 · 高频 P0 考点（共索引 ${records.length} 篇）`
+      fallbackList.length > 0
+        ? `快速入口 · 推荐起点与核心文档（共索引 ${records.length} 篇）`
         : '输入关键词搜索全站知识域、真题与生产案例';
     renderItems(
-      list.map((r) => ({
+      fallbackList.map((r) => ({
         href: r.href,
         title: r.title,
         snippet: escapeHtml(r.summary),
         badge: r.domainLabel || r.collectionLabel,
-        priority: r.priority,
+        code: r.code,
       }))
     );
   };
@@ -198,7 +204,7 @@ function initSearchModal(): void {
         title: r.title,
         snippet: escapeHtml(r.summary),
         badge: r.domainLabel || r.collectionLabel,
-        priority: r.priority,
+        code: r.code,
       }))
     );
   };

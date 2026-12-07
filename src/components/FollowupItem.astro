@@ -11,14 +11,16 @@ const { round, shift, question } = Astro.props;
 <details class="followup-item surface-card overflow-hidden">
   <summary class="fi-summary">
     <div class="flex flex-wrap items-center gap-2 mb-1.5">
-      <span class="fi-round font-mono">追问 #{round}</span>
+      <span class="fi-round font-mono">Q{round}</span>
       <span class="fi-shift">条件变化：{shift}</span>
     </div>
     <div class="flex items-start justify-between gap-3">
       <p class="!m-0 text-sm sm:text-[15px] font-semibold leading-snug" style="color: var(--text-primary)">
         {question}
       </p>
-      <span class="fi-toggle shrink-0 text-xs font-medium">展开答法 ▾</span>
+      <svg class="fi-chevron shrink-0 mt-0.5" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m6 9 6 6 6-6" />
+      </svg>
     </div>
   </summary>
 
@@ -30,11 +32,16 @@ const { round, shift, question } = Astro.props;
 </details>
 
 <style>
+  .followup-item[open] {
+    border-color: var(--border-strong);
+  }
+
   .fi-summary {
-    padding: 0.85rem 1rem;
+    padding: 0.85rem 1.05rem;
     cursor: pointer;
     list-style: none;
     user-select: none;
+    transition: background-color 0.14s ease;
   }
 
   .fi-summary::-webkit-details-marker {
@@ -50,33 +57,30 @@ const { round, shift, question } = Astro.props;
     font-weight: 700;
     padding: 0.14rem 0.48rem;
     border-radius: 5px;
-    background-color: var(--p0-bg);
-    color: var(--p0-fg);
-    border: 1px solid var(--p0-border);
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
   }
 
   .fi-shift {
     font-size: 0.74rem;
-    font-weight: 600;
-    padding: 0.14rem 0.52rem;
-    border-radius: 5px;
-    background-color: var(--bg-subtle);
-    color: var(--text-secondary);
-    border: 1px solid var(--border-subtle);
+    font-weight: 500;
+    color: var(--text-muted);
   }
 
-  .fi-toggle {
+  .fi-chevron {
+    color: var(--text-muted);
+    transition: transform 0.2s ease, color 0.15s ease;
+  }
+
+  .followup-item[open] .fi-chevron {
+    transform: rotate(180deg);
     color: var(--accent);
-    margin-top: 2px;
-  }
-
-  .followup-item[open] .fi-toggle {
-    opacity: 0.75;
   }
 
   .fi-body {
-    padding: 0.95rem 1.05rem;
-    background-color: var(--bg-page);
+    padding: 0.95rem 1.1rem;
+    background-color: var(--bg-elevated);
   }
 
   .fi-content :global(> :first-child) {

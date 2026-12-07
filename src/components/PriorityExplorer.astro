@@ -3,23 +3,33 @@ import { DOMAINS, QUESTION_TYPES } from '@lib/navigation';
 import { withBase } from '@lib/paths';
 
 const baseHref = withBase('/');
+
+const COLLECTION_TABS = [
+  { id: 'all', label: '全部' },
+  { id: 'knowledge', label: '知识体系' },
+  { id: 'questions', label: '实战真题' },
+  { id: 'cases', label: '生产案例' },
+  { id: 'guides', label: '备考路线' },
+];
 ---
 
-<section class="priority-explorer" data-priority-explorer data-base={baseHref}>
-  <!-- Mastery Progress Summary -->
-  <div class="surface-card p-4 sm:p-5 mb-5">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+<section class="handbook-explorer" data-priority-explorer data-base={baseHref}>
+  <!-- Compact Mastery Progress Strip -->
+  <div class="surface-card px-4 py-3.5 sm:px-5 mb-5">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
       <div class="flex items-center gap-3">
-        <span class="text-sm font-bold" style="color: var(--text-primary)">学习掌握进度</span>
+        <span class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-muted)">
+          学习进度
+        </span>
         <span class="text-xs font-mono font-semibold" style="color: var(--pass-fg)" data-exp-mastered>
           加载中...
         </span>
       </div>
-      <span class="text-xs font-medium" style="color: var(--p1-fg)" data-exp-flagged>
+      <span class="text-xs font-medium" style="color: var(--bookmark-fg)" data-exp-flagged>
         0 重点标记
       </span>
     </div>
-    <div class="h-2 w-full overflow-hidden rounded-full" style="background-color: var(--bg-subtle)">
+    <div class="h-1.5 w-full overflow-hidden rounded-full" style="background-color: var(--bg-subtle)">
       <div
         class="h-full rounded-full transition-all duration-300"
         style="width: 0%; background-color: var(--pass-fg)"
@@ -28,33 +38,38 @@ const baseHref = withBase('/');
     </div>
   </div>
 
-  <!-- Filter Toolbar -->
-  <div class="surface-card p-4 sm:p-5 mb-5 space-y-3">
-    <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
-      <div class="md:col-span-4">
-        <label class="exp-label" for="exp-search">关键词检索</label>
+  <!-- Horizontal 5-Tab Collection Switcher -->
+  <div class="exp-tabs-wrap mb-4 border-b" style="border-color: var(--border-subtle)" role="tablist" aria-label="内容分类切换">
+    {COLLECTION_TABS.map((tab, idx) => (
+      <button
+        type="button"
+        role="tab"
+        class:list={['exp-tab', idx === 0 && 'is-active']}
+        data-exp-tab={tab.id}
+        aria-selected={idx === 0 ? 'true' : 'false'}
+      >
+        <span>{tab.label}</span>
+        <span class="exp-tab-count font-mono" data-exp-tab-count={tab.id}></span>
+      </button>
+    ))}
+  </div>
+
+  <!-- Single Clean Filter Bar -->
+  <div class="surface-card p-3.5 sm:p-4 mb-5">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+      <div class="sm:col-span-2 lg:col-span-4">
+        <label class="exp-label" for="exp-search">关键词搜索</label>
         <input
           id="exp-search"
           type="search"
           class="exp-control"
-          placeholder="标题、标签、MCP、KV Cache、PM-01..."
+          placeholder="标题、术语、MCP、KV Cache、PM-01..."
           data-exp-search
         />
       </div>
 
-      <div class="md:col-span-2">
-        <label class="exp-label" for="exp-collection">内容类型</label>
-        <select id="exp-collection" class="exp-control" data-exp-collection>
-          <option value="all">全部类型</option>
-          <option value="guides">备考路线</option>
-          <option value="knowledge">知识体系</option>
-          <option value="questions">实战真题</option>
-          <option value="cases">生产案例</option>
-        </select>
-      </div>
-
-      <div class="md:col-span-2">
-        <label class="exp-label" for="exp-domain">知识域</label>
+      <div class="lg:col-span-2">
+        <label class="exp-label" for="exp-domain">工程域</label>
         <select id="exp-domain" class="exp-control" data-exp-domain>
           <option value="all">全部 8 域</option>
           {DOMAINS.map((d) => (
@@ -63,18 +78,28 @@ const baseHref = withBase('/');
         </select>
       </div>
 
-      <div class="md:col-span-2">
-        <label class="exp-label" for="exp-priority">优先级</label>
-        <select id="exp-priority" class="exp-control" data-exp-priority>
-          <option value="all">全部优先级</option>
-          <option value="P0">● P0 必考</option>
-          <option value="P1">◆ P1 进阶</option>
-          <option value="P2">▲ P2 架构</option>
+      <div class="lg:col-span-2">
+        <label class="exp-label" for="exp-qtype">题型</label>
+        <select id="exp-qtype" class="exp-control" data-exp-qtype>
+          <option value="all">全部题型</option>
+          {QUESTION_TYPES.map((q) => (
+            <option value={q.id}>{q.shortLabel}</option>
+          ))}
         </select>
       </div>
 
-      <div class="md:col-span-2">
-        <label class="exp-label" for="exp-progress">掌握状态</label>
+      <div class="lg:col-span-2">
+        <label class="exp-label" for="exp-level">目标职级</label>
+        <select id="exp-level" class="exp-control" data-exp-level>
+          <option value="all">全部职级</option>
+          <option value="L4">L4 · 工程落地</option>
+          <option value="L5">L5 · 生产主力</option>
+          <option value="L6">L6 · 架构演进</option>
+        </select>
+      </div>
+
+      <div class="lg:col-span-2">
+        <label class="exp-label" for="exp-progress">学习状态</label>
         <select id="exp-progress" class="exp-control" data-exp-progress>
           <option value="all">全部状态</option>
           <option value="unmastered">未掌握</option>
@@ -84,50 +109,88 @@ const baseHref = withBase('/');
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t" style="border-color: var(--border-subtle)">
-      <div class="flex items-center gap-2">
-        <label class="text-xs font-medium" style="color: var(--text-muted)" for="exp-qtype">
-          真题题型
-        </label>
-        <select id="exp-qtype" class="exp-control exp-control--sm" data-exp-qtype>
-          <option value="all">全部题型</option>
-          {QUESTION_TYPES.map((q) => (
-            <option value={q.id}>{q.shortLabel}</option>
-          ))}
-        </select>
-      </div>
-
-      <div class="flex items-center gap-3">
-        <span class="text-xs font-mono" style="color: var(--text-muted)" data-exp-count>
-          加载索引中...
-        </span>
-        <button
-          type="button"
-          class="rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer"
-          style="border-color: var(--border-strong); background-color: var(--bg-subtle); color: var(--text-secondary)"
-          data-exp-reset
-        >
-          重置筛选
-        </button>
-      </div>
+    <div class="mt-3 pt-2.5 border-t flex items-center justify-between gap-3" style="border-color: var(--border-subtle)">
+      <span class="text-xs font-mono" style="color: var(--text-muted)" data-exp-count>
+        正在加载索引...
+      </span>
+      <button
+        type="button"
+        class="exp-reset-btn"
+        data-exp-reset
+      >
+        重置筛选
+      </button>
     </div>
   </div>
 
-  <!-- Results Grid -->
-  <div class="grid grid-cols-1 gap-3" data-exp-list>
-    <div class="surface-subtle p-6 text-center text-sm" style="color: var(--text-muted)">
-      正在加载全站考点索引...
+  <!-- Hairline-Divided Book Directory List -->
+  <div class="surface-card overflow-hidden" data-exp-list>
+    <div class="p-8 text-center text-sm" style="color: var(--text-muted)">
+      正在加载全站内容索引...
     </div>
   </div>
 </section>
 
 <style>
+  .exp-tabs-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .exp-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.62rem 0.9rem;
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color 0.15s ease;
+  }
+
+  .exp-tab:hover {
+    color: var(--text-primary);
+  }
+
+  .exp-tab.is-active {
+    color: var(--accent);
+    font-weight: 650;
+  }
+
+  .exp-tab.is-active::after {
+    content: "";
+    position: absolute;
+    left: 0.45rem;
+    right: 0.45rem;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background-color: var(--accent);
+  }
+
+  .exp-tab-count {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+  }
+
+  .exp-tab.is-active .exp-tab-count {
+    color: var(--accent);
+  }
+
   .exp-label {
     display: block;
     font-size: 0.72rem;
     font-weight: 600;
     color: var(--text-muted);
-    margin-bottom: 0.3rem;
+    margin-bottom: 0.28rem;
   }
 
   .exp-control {
@@ -141,71 +204,126 @@ const baseHref = withBase('/');
     font-size: 0.84rem;
   }
 
-  .exp-control--sm {
-    width: auto;
-    height: 30px;
-    font-size: 0.78rem;
-  }
-
-  :global(.exp-card) {
-    padding: 1rem 1.15rem;
-    transition: border-color 0.15s ease;
-  }
-
-  :global(.exp-card:hover) {
-    border-color: var(--accent-border);
-  }
-
-  :global(.exp-card-top) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    margin-bottom: 0.45rem;
-  }
-
-  :global(.exp-card-badges) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.4rem;
-  }
-
-  :global(.exp-meta-pill) {
-    font-size: 0.72rem;
-    padding: 0.16rem 0.5rem;
-    border-radius: 5px;
+  .exp-reset-btn {
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.24rem 0.62rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
     background-color: var(--bg-subtle);
     color: var(--text-secondary);
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease;
   }
 
-  :global(.exp-time) {
-    font-size: 0.72rem;
+  .exp-reset-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  :global(.exp-row) {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr) auto;
+    gap: 0.85rem;
+    align-items: start;
+    padding: 0.92rem 1.15rem;
+    border-bottom: 1px solid var(--border-subtle);
+    transition: background-color 0.12s ease;
+  }
+
+  :global(.exp-row:last-child) {
+    border-bottom: 0;
+  }
+
+  :global(.exp-row:hover) {
+    background-color: var(--bg-elevated);
+  }
+
+  :global(.exp-row-code) {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding-top: 0.16rem;
+  }
+
+  :global(.exp-code-text) {
     font-family: var(--font-mono);
-    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--accent);
   }
 
-  :global(.exp-card-actions) {
+  :global(.exp-row-main) {
+    min-width: 0;
+  }
+
+  :global(.exp-row-title) {
+    font-size: 0.96rem;
+    font-weight: 700;
+    line-height: 1.38;
+    margin: 0 0 0.24rem;
+  }
+
+  :global(.exp-row-title a) {
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  :global(.exp-row-title a:hover) {
+    color: var(--accent);
+  }
+
+  :global(.exp-row-meta) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    margin-bottom: 0.28rem;
+  }
+
+  :global(.exp-row-sep) {
+    opacity: 0.55;
+  }
+
+  :global(.exp-row-summary) {
+    font-size: 0.83rem;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    margin: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  :global(.exp-row-actions) {
     display: flex;
     align-items: center;
     gap: 0.35rem;
+    padding-top: 0.1rem;
+    flex-shrink: 0;
   }
 
   :global(.exp-status-btn) {
     font-size: 0.72rem;
     font-weight: 600;
-    padding: 0.22rem 0.55rem;
+    min-height: 30px;
+    padding: 0.22rem 0.54rem;
     border-radius: 6px;
     border: 1px solid var(--border-subtle);
-    background-color: var(--bg-page);
+    background-color: transparent;
     color: var(--text-muted);
     cursor: pointer;
+    white-space: nowrap;
     transition: all 0.15s ease;
   }
 
   :global(.exp-status-btn:hover) {
     border-color: var(--border-strong);
+    background-color: var(--bg-subtle);
     color: var(--text-primary);
   }
 
@@ -216,44 +334,20 @@ const baseHref = withBase('/');
   }
 
   :global(.exp-status-btn.is-flagged) {
-    background-color: var(--p1-bg);
-    border-color: var(--p1-border);
-    color: var(--p1-fg);
+    background-color: var(--bookmark-bg);
+    border-color: var(--bookmark-border);
+    color: var(--bookmark-fg);
   }
 
-  :global(.exp-card-title) {
-    font-size: 1rem;
-    font-weight: 700;
-    margin: 0 0 0.3rem;
-  }
+  @media (max-width: 640px) {
+    :global(.exp-row) {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.45rem;
+      padding: 0.85rem 1rem;
+    }
 
-  :global(.exp-card-title a) {
-    color: var(--text-primary);
-  }
-
-  :global(.exp-card-title a:hover) {
-    color: var(--accent);
-  }
-
-  :global(.exp-card-summary) {
-    font-size: 0.86rem;
-    line-height: 1.55;
-    color: var(--text-secondary);
-    margin: 0;
-  }
-
-  :global(.exp-card-tags) {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem;
-    margin-top: 0.6rem;
-  }
-
-  :global(.exp-tag) {
-    font-size: 0.7rem;
-    padding: 0.12rem 0.45rem;
-    border-radius: 4px;
-    border: 1px solid var(--border-subtle);
-    color: var(--text-muted);
+    :global(.exp-row-actions) {
+      padding-top: 0.25rem;
+    }
   }
 </style>

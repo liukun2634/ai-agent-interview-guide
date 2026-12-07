@@ -1,10 +1,13 @@
 ---
 title: "生产案例拆解：Deep Research 长程研究 Agent"
 shortTitle: "Deep Research 案例拆解"
-summary: "拆解 3–10 分钟级长程 Deep Research Agent 的核心架构：主编排器与并行隔离检索子代理、动态查询拆解与去重、证据池与引用哈希核验、边际收益停止准则，以及工作区落盘与异步 SSE 流式体验。"
-priority: P1
+summary: "拆解 2–10 分钟级长程 Deep Research Agent 的核心架构：主编排器与并行隔离检索子代理、动态查询拆解与去重、证据池与引用哈希核验、边际收益停止准则，以及工作区落盘与异步 SSE 流式体验。"
 order: 2
-estimatedMinutes: 16
+estimatedMinutes: 17
+targetLevels:
+  - 'L5'
+  - 'L6'
+studyTrack: 'deep-30d'
 caseType: casebook
 domains:
   - 03-context-memory
@@ -41,7 +44,6 @@ postmortems:
 ---
 
 import Callout from '@components/Callout.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 import TraceTimeline from '@components/TraceTimeline.astro';
 
@@ -97,6 +99,17 @@ Deep Research Agent 的本质，不是「多搜几次再写长一点」，而是
   ]}
 />
 
+### 异构模型路由成本账本：为什么不能全链路只用旗舰推理模型
+
+Deep Research 的 Token 消耗重心高度不对称——超过 80% 的原始 Token 消耗发生在「吞吐原始网页、剥离噪声、抽取结构化证据」的 Search Subagent 内部。采用异构三层模型路由，可以在不损失最终综合深度的前提下把单篇调研报告成本压降 **4–5 倍**：
+
+| 执行角色 | 推荐模型层级 | 单次任务消耗量级（典型值） | 预估成本占比 | 架构职责 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Lead Orchestrator** | 强推理旗舰模型 | `~20k` 输入（含缓存） / `~4.5k` 输出 | ~0.14 美元 | 规划拆解、冲突识别、最终深度综合撰写 |
+| **Search Subagents (×6)** | 高性价比快速模型 | `~154k` 原始网页输入 / `~6k` 抽取输出 | ~0.18 美元 | 并行抓取、清洗噪声、按 `EvidenceItem` 提取 |
+| **NLI Citation Verifier** | 轻量/专用判别模型 | `~4.2k` 成对声明+原文摘录 | ~0.01 美元 | 句级蕴含核查，拦截张冠李戴与越界外推 |
+| **整篇报告合计** | **异构三层协同** | **单篇总成本 ~0.33–0.50 美元** | — | 对比全链路单一旗舰模型的 `1.80–2.60` 美元，降本 ~80% |
+
 ## 二、动态查询拆解与去重前沿（Query Frontier）
 
 Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的迭代查询拆解**，而不是一次性把问题拍脑袋拆成 10 个静态关键词：
@@ -106,24 +119,31 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
 3. **双层去重前沿（Query & URL Deduplication）**：
    - **URL 规范化去重**：剥离 UTM 追踪参数、统一域名与锚点，维护全任务级 `visited_urls` 缓存，防止 4 个并行 Subagent 反复抓取同一篇官方文档或互相转发的二手营销号。
    - **语义查询去重**：在派发新查询前，用轻量 Embedding / 词元 Jaccard 与已执行查询池比对，相似度过高且无新限定词（如时间窗、特定站内 `site:`）的查询直接合并或拒绝，避免预算空转。
+全局单调递增的 `evidence_id`（如 `E-014`）与内容 SHA-256 `snippet_hash`，写入会话工作区 `evidence_pool.jsonl`：
 
-<Callout type="pitfall" title="高频踩坑：放任自由文本 Handoff 引发「传话失真」">
-如果 Subagent 只返回一段自由撰写的中文总结，主控模型在综合时会丢失关键限定条件（例如「该基准测试仅在 batch size=1、FP8 量化下测得」），最终写出看似流畅却严重失真的结论——这正是 [PM-05 多 Agent Handoff 丢包](/cases/postmortems/#pm-05) 的典型变体。Subagent 的返回契约必须是严格 Schema：`claim`（原子论断）、`verbatim_quote`（原文逐字摘录）、`source_url`、`published_date`、`scope_conditions`（前提条件）与 `snippet_hash`。
-</Callout>
+```json
+{
+  "evidence_id": "E-014",
+  "claim": "Acme Cloud 推理网关默认并发配额已于 2026-10 上调至 400 RPS",
+  "verbatim_quote": "Effective October 15, 2026, default inference concurrency limit increased from 100 RPS to 400 RPS for Enterprise tier.",
+  "source_url": "https://docs.acmecloud.example/changelog/2026-10",
+  "source_tier": "tier1_official_docs",
+  "published_date": "2026-10-15",
+  "scope_conditions": "仅限 Enterprise 付费层级；Free/Pro 仍为 100 RPS",
+  "snippet_hash": "sha256:6b8e...4a91"
+}
+```
 
-## 三、证据池（Evidence Pool）与引用哈希核验
-
-长程研究报告里最隐蔽、最致命的幻觉不是「编造一个 404 链接」，而是 **「真实存在的 URL + 模型脑补或混用出来的错误数字」**。只做 HTTP 200 链接存活检查完全抓不住这种错误。
-
-生产级 Deep Research 系统必须把「知识存储」与「文本生成」通过 **Evidence Pool（结构化证据池）** 硬隔离：
-
-1. **抓取即落盘与哈希编号**：每当检索工具抓取网页并切出相关片段时，确定性代码层为每个原文片段生成不可伪造的 `evidence_id`（如 `E-014`）与内容 SHA-256 `snippet_hash`，写入会话工作区证据表，并记录抓取时间、域名可信度等级（一手官方文档 / 论文 / 二手媒体 / 论坛）。
 2. **写作阶段强制引用证据 ID**：综合撰写阶段，模型不能自由凭记忆拼写 URL，而是在每个含具体数据、日期或对比结论的句子末尾标注 `[E-014]`；后处理层再把通过校验的 ID 映射回规范链接与原文摘录。
-3. **独立 Citation Grounding 核验器**：在交付最终报告前，运行一道轻量核验通道：
-   - **确定性规则校验**：检查报告中出现的所有 `[E-xxx]` 是否真实存在于本任务 Evidence Pool，且所有带具体数字/百分比/版本号的强断言是否均绑定了至少一条证据 ID。
-   - **语义蕴含核查（Claim-to-Snippet Verification）**：把「单条论断 + 对应 `evidence_id` 的逐字原文摘录」成对送入轻量 Judge / NLI 模型，判断原文是否真正支持该数字与前提条件。未通过核验的断言会被自动打回改写为「现有公开资料未披露明确数值」，绝不静默放行。
+3. **独立 Citation Grounding 核验器与打回改写微轨迹**：在交付最终报告前，运行确定性 ID 存在性检查 + 轻量 NLI 蕴含核查。当核验器发现偏差断言时，仅局部重写该句而非整篇重来：
 
-<Callout type="must-know" title="面试高分信号：区分「链接有效」与「论断被原文蕴含」" priority="P0">
+```text
+[DRAFT CLAIM]   Acme Cloud 全系用户默认并发上限已提升至 400 RPS [E-014]。
+[NLI VERDICT]   CONTRADICTED / OVERGENERALIZED — 原文 scope_conditions 明确限定仅 Enterprise 层级为 400 RPS，Free/Pro 仍为 100 RPS。
+[REWRITE OK]    截至 2026-10-15，Acme Cloud Enterprise 层的默认并发配额已由 100 RPS 上调至 400 RPS（Free/Pro 层仍维持 100 RPS）[E-014]。
+```
+
+<Callout type="must-know" title="面试高分信号：区分「链接有效」与「论断被原文蕴含」">
 当面试官追问「如何防止 Deep Research 幻觉」时，只答「开启联网搜索 + 要求附带链接」只能拿到 L4 评价。L5/L6 级回答必须拆出三层防线：① 一手信源优先与冲突显式标注（不强行抹平矛盾数据）；② 基于 `evidence_id` 与原文 `snippet_hash` 的解耦引用机制；③ 离线评测中同时衡量 **Citation Precision（引用是否真支持该句）** 与 **Citation Recall（关键事实是否都有出处）**，避免被偏爱长文的未校准 Judge 蒙蔽（参见 [PM-06](/cases/postmortems/#pm-06)）。
 </Callout>
 
@@ -137,10 +157,12 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
   2. **Token 与美元成本上限**：按任务分级（Quick / Standard / Deep）设定严格 Token 预算；当已消耗预算达到 80% 时，向 Lead 注入收尾信号（Graceful Wind-down），停止新检索、立即基于已有 Evidence Pool 产出报告；
   3. **墙钟 SLA 上限（Wall-Clock Timeout）**：单次网页抓取 10 秒超时熔断，全局研究阶段预留固定 60–90 秒给最终撰写与引用核验，防止前端无限等待。
 
-## 五、实战 Trace：一次 4 分钟长程调研的执行轨迹
+## 五、实战 Trace：一次 2.1 分钟长程调研的执行轨迹
+
+以下轨迹记录了一次标准档（Standard Tier）深度调研的 7 个关键 Span，端到端累计耗时约 `125.7s`（约 `2.1` 分钟；开启 3–4 轮深度档或包含大型财报 PDF 解析时典型耗时为 `4–8` 分钟）：
 
 <TraceTimeline
-  title="Deep Research Agent 端到端轨迹（主控规划 → 并行 Subagent → 冲突复核 → 引用核验）"
+  title="Deep Research Agent 端到端轨迹（主控规划 → 并行 Subagent → 冲突复核 → 引用核验，总计 ~2.1 分钟）"
   steps={[
     {
       step: '01 研究规划与子维度拆解',
@@ -162,9 +184,9 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
       step: '03 证据汇总、缺口识别与数据冲突发现',
       actor: 'llm',
       duration: '4.1s',
-      tokens: 'in 7.4k (cache 35%) / out 390',
+      tokens: 'in 7.4k (cached 2.6k, 35%) / out 390',
       status: 'warn',
-      detail: 'Lead 发现 2 处数据冲突（两篇博客对同一服务的并发配额描述相差 4 倍）及 1 处信息缺口（缺少最新季度的计费规则变更），触发第 2 轮定向核查。',
+      detail: 'Lead 复用第 1 轮静态前缀与规划上下文（~2.6k），发现 2 处数据冲突（两篇博客对并发配额描述相差 4 倍）及 1 处信息缺口，触发第 2 轮定向核查。',
     },
     {
       step: '04 定向核查 Subagent（第 2 轮一手信源查证）',
@@ -186,9 +208,9 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
       step: '06 分节综合撰写与流式输出',
       actor: 'llm',
       duration: '34.0s',
-      tokens: 'in 9.8k (cache 62%) / out 3.6k',
+      tokens: 'in 9.8k (cached 7.8k, 80%) / out 3.6k',
       status: 'cached',
-      detail: '基于 plan.json 与 38 条 Evidence Pool 证据撰写完整报告，所有数据与对比结论均强制标注 [E-xxx] 引用编号，并通过 SSE 逐段推送给前端。',
+      detail: '完整复用 Step 03 累计前缀（7.4k + 0.39k ≈ 7.8k，命中率 80%），仅对新追加的 ~2.0k 第 2 轮证据与写作指令做增量 Prefill，强制标注 [E-xxx] 并通过 SSE 逐段推送。',
     },
     {
       step: '07 Citation Grounding 离线门禁核验',
@@ -196,16 +218,14 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
       duration: '6.8s',
       tokens: 'verifier 4.2k',
       status: 'warn',
-      detail: '规则校验 100% ID 有效；NLI 核验拦截 1 处「把测试环境吞吐误写为生产 SLA」的偏差断言，自动回退该段用原文限定条件重生成后放行交付。',
+      detail: '规则校验 100% ID 有效；NLI 核验拦截 1 处「把 Enterprise 层配额误写为全系默认」的越界断言，局部重写后放行交付（全流程合计 125.7s ≈ 2.1 分钟）。',
     },
   ]}
 />
 
-## 六、工作区落盘（Artifacts）与 3–10 分钟长程任务的异步 SSE 体验
+## 六、工作区落盘（Artifacts）与 2–10 分钟长程任务的异步 SSE 体验
 
-<PriorityBlock level="P1" label="P1 进阶深化：长程持久化状态机与流式进度交互">
-
-Deep Research 任务的墙钟时长天然落在 3–10 分钟，绝不能用一个脆弱的同步 HTTP 请求硬扛到底——浏览器切后台、移动网络抖动或服务端滚动发布都会直接打断连接。工程落地需要把 **工作区文件系统落盘** 与 **事件流驱动的异步架构** 结合起来（详见 [Durable Execution](/knowledge/01-runtime/durable-execution/) 与 [Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)）：
+Deep Research 任务的墙钟时长天然落在 2–10 分钟，绝不能用一个脆弱的同步 HTTP 请求硬扛到底——浏览器切后台、移动网络抖动或服务端滚动发布都会直接打断连接。工程落地需要把 **工作区文件系统落盘** 与 **事件流驱动的异步架构** 结合起来（详见 [Durable Execution](/knowledge/01-runtime/durable-execution/) 与 [Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)）：
 
 1. **Workspace Artifacts 作为长程外部记忆**：
    - 每个研究任务拥有隔离工作目录，结构化持久化 `plan.json`（研究提纲与子问题状态）、`evidence_pool.jsonl`（带哈希的原子证据表）、`notes/<subtopic>.md`（各子代理中间发现）与 `draft.md`。
@@ -214,8 +234,6 @@ Deep Research 任务的墙钟时长天然落在 3–10 分钟，绝不能用一�
    - 提交任务后立即返回 `job_id` 与初始检查点，后端 Worker 异步推进状态机并将结构化进度事件写入事件日志（带单调递增 `event_id`）。
    - 前端通过带 `Last-Event-ID` 的 SSE 连接订阅四类高价值语义事件：`plan_updated`（展示拆分出的研究子方向）、`source_verified`（实时滚动已核验的一手信源域名与数量）、`conflict_flagged`（告知用户系统正针对矛盾数据二次核查）、`section_delta`（最终报告逐段流式输出）。
    - **产品与工程双收益**：透明的中间进展把用户体感等待时间降低一半以上，同时支持中途「调整研究焦点」或「提前点击生成报告」的人机协同中断机制。
-
-</PriorityBlock>
 
 ## 七、面试延伸追问与关联设计
 

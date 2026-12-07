@@ -2,7 +2,6 @@
 title: "面试官问：上下文越来越长怎么治理？为什么加个时间戳会让成本翻几倍？"
 shortTitle: "上下文治理与 KV Cache 失效"
 summary: "从 Transformer 前缀 KV Cache 逐 Token 匹配机理出发，定量推导头部动态时间戳引发的平方级 Prefill 成本放大，并拆解大输出落盘、滞回批量压缩与工具配对完整性保护。"
-priority: P0
 order: 2
 estimatedMinutes: 13
 tags:
@@ -32,6 +31,7 @@ relatedCases:
   - postmortems
 postmortems:
   - PM-02
+  - PM-08
 ---
 
 import SignalCard from '@components/SignalCard.astro';
@@ -98,7 +98,27 @@ $$
 代入一组 Coding Agent 的典型线上数值：$S = 12{,}000$、$\Delta = 3{,}000$、$N = 20$、$\alpha = 0.1$：
 
 - **无缓存**：累计全量 Prefill 达 $810{,}000$ Tokens；第 20 轮单次需重算 $69{,}000$ Tokens，TTFT 随轮次线性恶化。
-- **命中前缀缓存**：全新计算仅 $69{,}000$ Tokens，缓存读取 $741{,}000$ Tokens，等效计费输入为 $69{,}000 + 0.1 \times 741{,}000 = 143{,}100$ Tokens——**同等任务直接相差 5.66 倍输入账单**，且每轮重算量恒定为 $O(\Delta)$。
+- **命中前缀缓存**：全新计算仅 $69{,}000$ Tokens，缓存读取 $741{,}000$ Tokens。若不计写缓存溢价（如隐式自动缓存按 $1.0\times$ 计新写入），等效计费输入为 $69{,}000 + 0.1 \times 741{,}000 = 143{,}100$ Tokens（**相差 5.66 倍**）；若采用带显式缓存写入溢价的计费模型（例如 5 分钟 TTL 档位写入 $1.25\times$、1 小时扩展 TTL 写入 $2.0\times$，与 [死循环与账单排障](/questions/debugging/q09-tool-loop-and-cost-spike/) 口径一致），$1.25\times$ 写入下等效计费为 $1.25 \times 69{,}000 + 0.1 \times 741{,}000 = 160{,}350$ Tokens，**依然相差 5.05 倍输入账单**，且每轮重算量恒定为 $O(\Delta)$。
+
+> **Implicit vs Explicit Prompt Caching 工程差异**：OpenAI / Gemini 隐式缓存默认对命中超过阈值（通常 $\ge 1024$ Token）的相同前缀自动生效且不收写溢价，但无法精确控制断点位置；Anthropic 等显式缓存通过 `cache_control: {"type": "ephemeral"}` 锁定最多 4 个断点，写入加收 $1.25\times$（5m TTL）或 $2.0\times$（1h TTL），换取对长前缀更可控的命中保障。两种模式下，下面这个 2 行 JSON 改动都会直接决定缓存生死：
+
+```json
+// ❌ Before：秒级时间戳写在 System 头部 + tools 每次随机排序 -> 命中率 0%
+{
+  "system": "You are a support agent. Current time: 2026-12-05T10:15:02Z",
+  "tools": [/* 动态哈希表遍历顺序 */]
+}
+
+// ✅ After：静态前缀冻结 + tools 按 name 字典序排序 + 动态状态追加到最新消息尾部
+{
+  "system": "You are a support agent. Follow policy v4.",
+  "tools": [/* 按 name 字典序冻结 */],
+  "messages": [
+    "...",
+    { "role": "user", "content": "[turn_meta: now=2026-12-05T10:15:02Z, steps_left=8]\n请帮我核查订单 #9921" }
+  ]
+}
+```
 
 除头部时间戳外，线上还有四类隐蔽的「静默杀缓存」操作（完整清单见 [上下文工程与 KV Cache 优化](/knowledge/03-context-memory/context-engineering/)）：
 1. **无序序列化 `tools` Schema** 或在会话中途动态删减某个工具定义；
@@ -117,7 +137,7 @@ $$
 3. **滞回阈值批量压缩（Hysteresis Batch Compaction）**
    放弃逐轮滑动淘汰，改设高低双水位：当上下文占满有效预算的 **75%–80%** 时，一次性将前半段旧交互批量压缩到 **35%–45%** 水位，用「一次可控的 Cache Miss」换取接下来 10–15 轮连续 Append-Only 高缓存命中。
 4. **保持工具配对完整性与硬约束锚定（Atomic Pairing & Constraint Pinning）**
-   切分历史时必须把 `assistant(tool_use)` 及其所有对应的 `tool_result` 绑定为**不可分割的原子组**——强行从中间劈开会导致孤立回执或悬空调用，不仅直接触发主流模型 API 的 400 协议校验报错，也会让模型产生幻觉重复调用。同时，压缩摘要采用**结构化槽位**（保留精确实体 ID、已验证结论、未决计划、工件引用），并将用户原始硬约束锚定在不可变头部或独立只读区，防止多轮压缩把否定词（「不要动支付表」）洗没。
+   切分历史时必须把 `assistant(tool_use)` 及其所有对应的 `tool_result` 绑定为**不可分割的原子组**——强行从中间劈开会导致孤立回执或悬空调用，不仅直接触发主流模型 API 的 400 协议校验报错（见 [PM-08：长会话压缩抹除约束与孤立 tool_call_id 死锁](/cases/postmortems/#pm-08)），也会让模型产生幻觉重复调用。同时，压缩摘要采用**结构化槽位**（保留精确实体 ID、已验证结论、未决计划、工件引用），并将用户原始硬约束锚定在不可变头部或独立只读区，防止多轮压缩把否定词（「不要动支付表」）洗没。
 
 </div>
 
@@ -125,9 +145,9 @@ $$
 
 ### 生产监控与防回退门禁
 
-上线后必须用四项指标验证上下文治理是否真正生效，而不是等月底看账单才发现事故（参考 [PM-02](/cases/postmortems/#pm-02)）：
+上线后必须用四项指标验证上下文治理是否真正生效，而不是等月底看账单才发现事故（参考 [PM-02](/cases/postmortems/#pm-02) 与 [PM-08](/cases/postmortems/#pm-08)）：
 
-- **`prompt_cache_hit_rate`**：多轮工具会话中 `cached_input_tokens / total_input_tokens` 应稳定在 70%–85% 以上；若连续 5 分钟跌破 60% 立刻触发 P1 告警。
+- **`prompt_cache_hit_rate`**：多轮工具会话中 `cached_input_tokens / total_input_tokens` 应稳定在 70%–85% 以上；若连续 5 分钟跌破 60% 立刻触发 SEV-1 告警。
 - **按轮次分桶的 P95 TTFT**：观察第 15 轮对比第 2 轮的首字延迟是否出现线性抬升——如果明显抬升，大概率前缀缓存已静默失效。
 - **CI 前缀字节稳定性单测**：在单元测试中模拟 3 轮对话，断言第 $t+1$ 轮序列化后的请求消息前缀与第 $t$ 轮完全逐字节一致（直到第 $t$ 轮结尾），从源头拦住任何人在 System Prompt 里塞时间戳或随机 `request_id`。
 - **协议配对异常计数**：`orphaned_tool_api_400_count` 必须为 0。

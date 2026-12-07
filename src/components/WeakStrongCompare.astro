@@ -6,11 +6,11 @@ interface Props {
 const { why } = Astro.props;
 ---
 
-<section class="weak-strong my-6" aria-label="平庸答法与高分答法对照">
-  <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-    <div class="ws-card ws-card--weak rounded-xl border overflow-hidden">
+<section class="weak-strong my-6 surface-card overflow-hidden" aria-label="平庸答法与高分答法对照">
+  <div class="ws-grid">
+    <div class="ws-col ws-col--weak">
       <div class="ws-head ws-head--weak">
-        <span aria-hidden="true">×</span>
+        <span class="ws-mark" aria-hidden="true">×</span>
         <span>常见平庸答法</span>
       </div>
       <div class="ws-body">
@@ -18,9 +18,9 @@ const { why } = Astro.props;
       </div>
     </div>
 
-    <div class="ws-card ws-card--strong rounded-xl border overflow-hidden">
+    <div class="ws-col ws-col--strong">
       <div class="ws-head ws-head--strong">
-        <span aria-hidden="true">✓</span>
+        <span class="ws-mark" aria-hidden="true">✓</span>
         <span>高分架构师答法</span>
       </div>
       <div class="ws-body" data-recall-target>
@@ -32,7 +32,7 @@ const { why } = Astro.props;
   </div>
 
   {why && (
-    <div class="ws-why mt-2.5 rounded-lg border px-4 py-2.5 text-xs sm:text-sm leading-relaxed">
+    <div class="ws-why border-t px-4 py-3 text-xs sm:text-sm leading-relaxed">
       <strong style="color: var(--text-primary)">面试官区分点：</strong>
       <span style="color: var(--text-secondary)">{why}</span>
     </div>
@@ -40,41 +40,64 @@ const { why } = Astro.props;
 </section>
 
 <style>
-  .ws-card--weak {
-    background-color: var(--bg-surface);
-    border-color: var(--fail-border);
+  .ws-grid {
+    display: grid;
+    grid-template-columns: 1fr;
   }
 
-  .ws-card--strong {
+  .ws-grid > * + * {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  @media (min-width: 768px) {
+    .ws-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .ws-grid > * + * {
+      border-top: 0;
+      border-left: 1px solid var(--border-subtle);
+    }
+  }
+
+  .ws-col {
     background-color: var(--bg-surface);
-    border-color: var(--pass-border);
+    border-top: 2.5px solid transparent;
+  }
+
+  .ws-col--weak {
+    border-top-color: var(--fail-fg);
+  }
+
+  .ws-col--strong {
+    border-top-color: var(--pass-fg);
   }
 
   .ws-head {
     display: flex;
     align-items: center;
     gap: 0.45rem;
-    padding: 0.55rem 0.95rem;
-    font-size: 0.82rem;
+    padding: 0.65rem 1.05rem 0.45rem;
+    font-size: 0.8rem;
     font-weight: 700;
-    border-bottom: 1px solid transparent;
   }
 
   .ws-head--weak {
-    background-color: var(--fail-bg);
-    border-bottom-color: var(--fail-border);
     color: var(--fail-fg);
   }
 
   .ws-head--strong {
-    background-color: var(--pass-bg);
-    border-bottom-color: var(--pass-border);
     color: var(--pass-fg);
   }
 
+  .ws-mark {
+    font-family: var(--font-mono);
+    font-weight: 800;
+  }
+
   .ws-body {
-    padding: 0.95rem 1.05rem;
-    font-size: 0.92rem;
+    padding: 0.35rem 1.05rem 1.05rem;
+    font-size: 0.91rem;
   }
 
   .ws-body :global(> :first-child),
@@ -88,7 +111,7 @@ const { why } = Astro.props;
   }
 
   .ws-why {
-    background-color: var(--bg-subtle);
     border-color: var(--border-subtle);
+    background-color: var(--bg-subtle);
   }
 </style>

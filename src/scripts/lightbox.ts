@@ -103,6 +103,22 @@ function initDiagramLightbox(): void {
     });
   });
 
+  dialog.querySelectorAll<HTMLButtonElement>('[data-zoom-reset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      resetTransform();
+    });
+  });
+
+  // Double-click stage toggles between 1x and 1.5x zoom
+  stageEl.addEventListener('dblclick', () => {
+    if (Math.abs(scale - 1) < 0.05 && tx === 0 && ty === 0) {
+      scale = 1.5;
+      applyTransform();
+    } else {
+      resetTransform();
+    }
+  });
+
   // Backdrop click closes dialog
   dialog.addEventListener('click', (e) => {
     if (e.target === dialog) {

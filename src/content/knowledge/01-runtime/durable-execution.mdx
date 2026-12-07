@@ -2,9 +2,12 @@
 title: '状态持久化、Checkpointing 与事件溯源重放'
 shortTitle: '状态持久化与断点恢复'
 summary: '划清运行时持久化检查点与认知记忆系统的本质界线，拆解只追加事件日志、确定性回放、端到端幂等键防重复副作用，以及异步人工审批挂起与中途纠偏的工程实现。'
-priority: 'P0'
 order: 2
 estimatedMinutes: 13
+targetLevels:
+  - 'L5'
+  - 'L6'
+studyTrack: 'sprint-7d'
 tags:
   - Durable Execution
   - Checkpointing
@@ -35,7 +38,6 @@ postmortems:
 import DiagramFrame from '@components/DiagramFrame.astro';
 import DurableExecutionSvg from '@diagrams/DurableExecutionSvg.astro';
 import Callout from '@components/Callout.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 import TraceTimeline from '@components/TraceTimeline.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
@@ -55,7 +57,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
 把两层混为一谈会立刻引发线上故障：如果拿有损的向量记忆当执行状态，崩溃重启后根本还原不出待配对的 `tool_call_id` 和已发出的写操作回执；反过来，如果把每一轮冗长的执行快照当长期记忆喂给未来任务，既会让上下文无限膨胀，又会把旧任务的临时报错污染到新任务中（认知记忆的正确架构详见[文件化工作区与记忆系统](/knowledge/03-context-memory/files-and-memory-systems/)）。
 
-<Callout type="must-know" title="一句话划清边界：Checkpoint 保证“执行不断”，Memory 保证“越用越懂”" priority="P0">
+<Callout type="must-know" title="一句话划清边界：Checkpoint 保证“执行不断”，Memory 保证“越用越懂”">
   Durable Execution 解决的是分布式系统的经典难题——**非确定性计算节点随时可能 OOM、发版重启或等待人工审批数小时，系统仍必须对外呈现连续、精确一次的执行结果**。哪怕一个 Agent 完全没有长期记忆，只要会调用带副作用的外部 API，就必须具备持久化执行能力。
 </Callout>
 
@@ -74,9 +76,38 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
 拆解其中的四个核心工程机制：
 
-1. **Append-only Event Log（只追加事件溯源日志）**：给每一次 `run_id` 分配严格单调递增的序列号 `seq_no`（配合数据库唯一约束 `(run_id, seq_no)`）。所有状态变迁——`RunStarted`、`LlmCompleted`、`ToolDispatched`、`ToolCompleted`、`HitlPaused`、`HitlResumed`——都以不可变事件追加写入，**绝不原地覆盖历史记录**。这不仅支撑故障重放，还天然附带时间旅行调试（Time-Travel Debugging）与任意步分叉重跑（Fork from Step `k`）能力。
+1. **Append-only Event Log（只追加事件溯源日志）**：给每一次 `run_id` 分配严格单调递增的序列号 `seq_no`（配合数据库唯一约束 `(run_id, seq_no)`）。所有状态变迁——`RunStarted`、`LlmCompleted`、`ToolDispatched`、`ToolCompleted`、`ToolFailed`、`HitlPaused`、`HitlResumed`——都以不可变事件追加写入，**绝不原地覆盖历史记录**。这不仅支撑故障重放，还天然附带时间旅行调试（Time-Travel Debugging）与任意步分叉重跑（Fork from Step `k`）能力。
 2. **Checkpoint Snapshot（物化检查点快照）**：如果一个 Coding Agent 跑了 150 步，每次崩溃接管都从 `seq=1` 逐条回放会拖慢恢复速度。因此每间隔若干步（或在进入长时 `HITL Pause` 前）物化一份 `snapshot@seq`，包含当前聚合后的 `messages` 指针、累计 Token 统计与循环计数器。接管 Worker 只需读取最新快照，再增量重放其后的少量事件即可瞬间还原现场。
-3. **租约与栅栏令牌（Lease & Fencing Token）**：分布式恢复中最隐蔽的并发 bug 是**脑裂双写**——Worker #1 并非彻底死亡，只是遭遇了 30 秒 GC 卡顿或网络分区；协调器判定超时后把任务转交给 Worker #2，随后 Worker #1 恢复并试图把旧结果写回数据库。必须在任务元数据中维护单调递增的 `worker_epoch`，所有事件写入和快照更新都携带条件 `WHERE run_id = ? AND worker_epoch = ?`，确保过期的僵尸 Worker 写入必然被数据库拒之门外。
+3. **租约与栅栏令牌（Lease & Fencing Token）**：分布式恢复中最隐蔽的并发 bug 是**脑裂双写**——Worker #1 并非彻底死亡，只是遭遇了 30 秒 GC 卡顿或网络分区；协调器判定超时后把任务转交给 Worker #2，随后 Worker #1 恢复并试图把旧结果写回数据库。必须在任务元数据中维护单调递增的 `worker_epoch`，所有事件写入和快照更新都在同一事务内先校验并加行锁，确保过期的僵尸 Worker 写入必然被数据库拒之门外。
+
+在 PostgreSQL 上落地最小可用的持久化事件日志与栅栏锁，只需要两张核心表与一条原子追加语句：
+
+```sql
+CREATE TABLE agent_runs (
+  run_id        TEXT PRIMARY KEY,
+  worker_epoch  BIGINT NOT NULL DEFAULT 1,
+  lease_until   TIMESTAMPTZ NOT NULL,
+  status        TEXT NOT NULL,          -- running | hitl_paused | completed | failed
+  last_seq_no   BIGINT NOT NULL DEFAULT 0,
+  snapshot_uri  TEXT                    -- 大对象走 Claim-Check 存对象存储，不塞 JSONB
+);
+
+CREATE TABLE agent_events (
+  run_id        TEXT NOT NULL REFERENCES agent_runs(run_id),
+  seq_no        BIGINT NOT NULL,
+  event_type    TEXT NOT NULL,
+  idem_key      TEXT,
+  payload       JSONB NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (run_id, seq_no)
+);
+
+-- 栅栏写入：单事务内先以 worker_epoch 校验并推进 last_seq_no，过期僵尸 Worker 返回 0 行即刻中止
+UPDATE agent_runs
+SET last_seq_no = last_seq_no + 1, lease_until = now() + interval '30 seconds'
+WHERE run_id = $1 AND worker_epoch = $2
+RETURNING last_seq_no;
+```
 
 ## 崩溃重放的核心难题：非确定性 LLM 与副作用防重
 
@@ -87,6 +118,12 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
 解法的核心原则只有一条：**把 LLM 调用和外部工具调用全部视作“必须先记录回执、重放时直接消费日志”的外部 Activity，并在副作用边界贯通端到端幂等键。**
 
+### 两阶段提交硬不变量：`LlmCompleted` 必须先于任何副作用工具落盘
+
+一个容易在代码评审中漏掉的关键不变量：**在派发本轮任何带副作用的工具调用之前，必须先把整条 `LlmCompleted` 事件（含完整的 `tool_calls`、每个 `call.id` 与加密思考签名）持久化提交到事件日志。**
+
+试想如果先派发了 `refund_payment(call_id="tc_1")`、再落盘 `LlmCompleted`，一旦中间崩溃，重启后重新请求 LLM 可能会吐出全新的 `call_id="tc_9"` 甚至不同的参数，导致 `idemKey = sha256(runId:stepSeq:call.id)` 彻底失配，原有防重机制全线失效。只有先提交 `LlmCompleted`，所有工具调用的身份与参数才在回放期间成为**绝对确定性输入**。
+
 ### 容易漏掉的“双写空洞”窗口
 
 很多工程师在本地数据库里给工具调用加了一张缓存表，就以为高枕无忧了。请仔细推演下面这个极端但必然发生的故障时序：
@@ -94,16 +131,16 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 1. Worker #1 写入事件 `E3 ToolDispatched(key=k1)`，随后调用支付网关发起扣款。
 2. 支付网关成功扣款并返回 `HTTP 200`。
 3. **在 Worker #1 把 `E4 ToolCompleted(receipt)` 落盘到事件日志前的 5 毫秒，Pod 遭遇 OOM Kill。**
-4. Worker #2 接管任务，回放日志看到 `E3` 已发出但没有 `E4`，于是重发这步工具调用。
+4. Worker #2 接管任务，回放日志看到 `E3` 已发出但没有 `E4`，于是进入崩溃恢复路径。
 
 如果此时 `k1` 只存在我们本地数据库而没有透传给下游支付网关，或者 Worker #2 重试时用 `crypto.randomUUID()` 重新生成了一个新 ID，**客户就会被精准扣两次款！**
 
 因此，防重复副作用必须同时满足三件事：
 - **确定性派生幂等键**：`idemKey = sha256(runId + ":" + stepSeq + ":" + toolCallId)`，绝不能在工具执行函数内部随机生成 UUID；无论被哪个 Worker 重试多少次，同一逻辑步骤算出的 `idemKey` 永远相同。
-- **Write-Ahead Intent + 下游透传**：调用外部 API 前先落盘 `ToolDispatched(idemKey)`，并将 `idemKey` 通过 `Idempotency-Key` 请求头或业务唯一单号传给下游服务，由下游保证同键请求直接返回原回执。
-- **对不支持幂等键的遗留系统做对账补偿**：若老旧第三方 API 没有原生幂等机制，重放处于“已发出未落盘”状态的步骤前，必须先调只读查询接口（如 `findTicketByExternalRef(idemKey)`）确认远端是否已生效，必要时升级给人工兜底。
+- **Write-Ahead Intent + 下游透传 + 崩溃对账**：首次派发前写入 `ToolDispatched(idemKey)`；若恢复时发现已存在未闭合的 `ToolDispatched` 意图，**不再重复追加 `ToolDispatched`**，而是直接携带同一个 `idemKey` 进入对账/重试（下游支持原生 `Idempotency-Key` 时直接复发拿原回执，不支持的遗留系统则先调只读查询对账）。
+- **明确记录终态失败（`ToolFailed`）**：当外部工具返回不可重试的确定性业务错误（如 `422 InsufficientBalance`）时，同样需要落盘 `ToolFailed` 事件，让回放层直接复用该失败 Observation 交给模型决策，而非死循环重试。
 
-下面这段 TypeScript 封装展示了带栅栏纪元、确定性幂等键与本地/远端双重去重的工具执行器骨架：
+下面这段 TypeScript 封装展示了带栅栏纪元、确定性幂等键、崩溃意图对账与失败事件落盘的工具执行器骨架（前置条件：本轮 `LlmCompleted` 已提交落盘）：
 
 ```ts
 export async function executeDurableTool(
@@ -111,40 +148,66 @@ export async function executeDurableTool(
   stepSeq: number,
   call: ToolCall
 ): Promise<ToolReceipt> {
-  // 1. 确定性派生幂等键：任意 Worker 重试同一逻辑步骤均得到相同 key
+  // 前置不变量：本轮 LlmCompleted（含确定性 call.id）必须已经提交到 eventStore
   const idemKey = sha256(`${ctx.runId}:${stepSeq}:${call.id}`);
 
-  // 2. 回放优先查已提交事件日志：已落盘则零外部调用直接复用
-  const committed = await ctx.eventStore.findToolReceipt(ctx.runId, idemKey);
-  if (committed) {
-    return { ...committed, replayedFromLog: true };
+  // 1. 回放优先查已终结事件（ToolCompleted / ToolFailed）：已落盘则零外部调用直接复用
+  const terminal = await ctx.eventStore.findTerminalToolOutcome(ctx.runId, idemKey);
+  if (terminal) {
+    return { ...terminal, replayedFromLog: true };
   }
 
-  // 3. 写入预意图（携带 fencing epoch 防止脑裂僵尸 Worker 写入）
-  await ctx.eventStore.appendEvent({
-    runId: ctx.runId,
-    epoch: ctx.workerEpoch,
-    type: 'ToolDispatched',
-    idemKey,
-    toolName: call.name,
-  });
+  // 2. 检查是否存在未闭合的预意图：崩溃恢复走对账分支，不重复追加 ToolDispatched
+  const pendingIntent = await ctx.eventStore.findLatestIntent(ctx.runId, idemKey);
+  if (pendingIntent && ctx.toolRegistry.supportsReconcile(call.name)) {
+    const reconciled = await ctx.toolRegistry.reconcile(call.name, idemKey, ctx.signal);
+    if (reconciled) {
+      await ctx.eventStore.appendEvent({
+        runId: ctx.runId,
+        epoch: ctx.workerEpoch,
+        type: 'ToolCompleted',
+        idemKey,
+        payload: reconciled,
+      });
+      return reconciled;
+    }
+  } else if (!pendingIntent) {
+    await ctx.eventStore.appendEvent({
+      runId: ctx.runId,
+      epoch: ctx.workerEpoch,
+      type: 'ToolDispatched',
+      idemKey,
+      toolName: call.name,
+    });
+  }
 
-  // 4. 将同一个 idemKey 透传下游，闭合“下游成功但本地落盘前崩溃”的空洞
-  const output = await ctx.toolRegistry.invoke(call.name, call.args, {
-    idempotencyKey: idemKey,
-    signal: ctx.signal,
-  });
-
-  // 5. 原子落盘回执后再推进状态机
-  const receipt: ToolReceipt = { idemKey, output, committedAt: Date.now() };
-  await ctx.eventStore.appendEvent({
-    runId: ctx.runId,
-    epoch: ctx.workerEpoch,
-    type: 'ToolCompleted',
-    idemKey,
-    payload: receipt,
-  });
-  return receipt;
+  // 3. 将同一个 idemKey 透传下游，捕获确定性失败并落盘 ToolFailed
+  try {
+    const output = await ctx.toolRegistry.invoke(call.name, call.args, {
+      idempotencyKey: idemKey,
+      signal: ctx.signal,
+    });
+    const receipt: ToolReceipt = { idemKey, ok: true, output, committedAt: Date.now() };
+    await ctx.eventStore.appendEvent({
+      runId: ctx.runId,
+      epoch: ctx.workerEpoch,
+      type: 'ToolCompleted',
+      idemKey,
+      payload: receipt,
+    });
+    return receipt;
+  } catch (err) {
+    if (isRetryableInfraError(err)) throw err; // 瞬态网络/5xx 交由调度层退避重试
+    const failed: ToolReceipt = { idemKey, ok: false, error: formatError(err), committedAt: Date.now() };
+    await ctx.eventStore.appendEvent({
+      runId: ctx.runId,
+      epoch: ctx.workerEpoch,
+      type: 'ToolFailed',
+      idemKey,
+      payload: failed,
+    });
+    return failed;
+  }
 }
 ```
 
@@ -200,7 +263,7 @@ export async function executeDurableTool(
   ]}
 />
 
-<Callout type="pitfall" title="只做本地缓存不透传下游幂等键，挡不住“调用成功但落盘前崩溃”的双写窗口" priority="P0">
+<Callout type="pitfall" title="只做本地缓存不透传下游幂等键，挡不住“调用成功但落盘前崩溃”的双写窗口">
   分布式系统中“调用第三方 API”与“写入本地数据库”无法包在同一个本地事务里。因此持久化执行提供的本质上是 **At-least-once 执行 + 端到端幂等键 ≈ 外部副作用 Effectively-once**。面试时主动把那个“落盘前 5 毫秒崩溃”的空洞讲清楚，能瞬间拉开与普通方案的差距。
 </Callout>
 
@@ -223,11 +286,12 @@ export async function executeDurableTool(
 - 用户在任务运行中提交的新指令先持久化为 `SteeringQueued` 事件，**不强行打断正在执行的工具调用**，避免留下没有配对 `tool_result` 的悬空消息破坏协议完整性。
 - Harness 在每一轮 `Observation Guard` 结束、进入下一轮 `Context Assembly` 之前的**安全步边界（Safe Point）**检查该队列；一旦发现新纠偏，将其消费并追加为一条明确标记优先级的 `user` 消息再发起下一轮推理，既不丢前期成果，又保持完整的事件可回放性。
 
-<PriorityBlock level="P1" label="长程任务的 Schema 演化（Versioning）与死信治理">
-  当数千个 Agent 任务处于长达数天的 HITL 挂起状态，而你的研发团队每天发版 3 次，很快就会撞上**代码版本升级与历史快照不兼容**的问题（例如新代码改了工具名、调整了状态字段或删掉了某个分支）。成熟平台通常采用两条底线策略：
-  - **版本钉扎与兼容迁移**：每个 `run_id` 创建时固化 `harness_version`，小改动通过纯函数 `migrateState(v1 -> v2)` 向前兼容；破坏性编排变更则通过版本路由把老任务留在旧版回放逻辑跑完，新流量走新版。
-  - **毒丸隔离（Dead-Letter Queue）**：若某个任务因底层模型接口变更或无法解析的损坏快照连续崩溃超过上限（如 3 次），必须将其转入死信队列并告警，避免无限重放把整个 Worker 消费池打死。
-</PriorityBlock>
+### 3. 长程任务的 Schema 演化（Versioning）、Temporal 确定性约束与死信治理
+
+当数千个 Agent 任务处于长达数天的 HITL 挂起状态，而你的研发团队每天发版 3 次，很快就会撞上两类工程边界问题：
+
+- **Temporal 类确定性工作流引擎 vs 自研 PostgreSQL Checkpointer**：使用 Temporal 等通用 Durable Execution 引擎时，编排层代码（Workflow Code）必须严格遵守**确定性回放约束**——禁止直接调用原生 `Date.now()`、`Math.random()`、非确定性 Map 遍历或直接发起网络 IO（全部要走引擎提供的确定性时钟、随机数与 Activity 包装），且修改正在运行中的工作流拓扑必须显式包裹 `patched('v2-guard')` 版本分支或启用 Worker Versioning，否则历史事件重放会立刻抛出 `NonDeterminismError`。相比之下，在业务 PostgreSQL 上自研 **步级显式状态机 + Event Log Checkpointer**（记录序列化状态与最新游标），不依赖字节码/协程重放整个调用栈，研发心智负担更低、改造迭代更快，但需要自己补齐心跳租约、定时器扫表与长时等待队列。
+- **版本钉扎与毒丸隔离（Dead-Letter Queue）**：每个 `run_id` 创建时固化 `harness_version`，小改动通过纯函数 `migrateState(v1 -> v2)` 向前兼容；破坏性变更则让旧任务留在旧版回放路径跑完。若某个任务因底层模型协议变更或损坏快照连续崩溃超过上限（如 3 次），必须将其转入死信队列并告警，避免无限重放打死整个 Worker 消费池。
 
 ## 四种持久化方案的工程权衡矩阵
 
@@ -276,12 +340,12 @@ export async function executeDurableTool(
         '最强；天然区分确定性编排与 Activity 重试',
         '极低；原生支持数周级信号唤醒与超时计时器',
         '极强；完整事件流审计、回放与确定性压测',
-        '高；需遵守确定性编码约束并维护独立集群',
+        '高；需遵守确定性编码约束（patched() 等）并维护独立集群',
       ],
     },
   ]}
 />
 
-<Callout type="deep-dive" title="落库体积治理：大载荷别直接塞进 Checkpoint 行里" priority="P1">
+<Callout type="deep-dive" title="落库体积治理：大载荷别直接塞进 Checkpoint 行里">
   生产中常有团队把工具返回的 500KB JSON 或 Base64 浏览器截图直接写进 PostgreSQL 的 Checkpoint JSONB 字段，不到一周就把数据库磁盘 IO 和主从复制拖垮。正确做法是**元数据与大对象分离（Claim-Check Pattern）**：事件日志和快照里只保存轻量的结构化元数据、哈希指纹与对象存储指针（如 `s3://artifacts/run42/step3.txt`），既保证事务写盘低延迟，又方便统一配置生命周期归档。
 </Callout>

@@ -2,9 +2,13 @@
 title: "记忆分层与 Files-as-Memory 工作区模式"
 shortTitle: "记忆系统与 Files-as-Memory"
 summary: "打破向量库等于 Agent 记忆的误区：理清四层认知记忆与运行时 Checkpoint 的职责边界，深入 Files-as-Memory 工作区范式及长期记忆写入、冲突覆写、TTL 衰减与多租户隔离。"
-priority: "P0"
 order: 8
 estimatedMinutes: 14
+targetLevels:
+  - 'L4'
+  - 'L5'
+  - 'L6'
+studyTrack: 'sprint-7d'
 tags:
   - 记忆系统
   - Files-as-Memory
@@ -14,7 +18,7 @@ tags:
 domain: "03-context-memory"
 mentalHurdle: "把对话历史全塞进向量数据库既解决不了精确状态追踪，又会因陈旧事实无法覆写而污染推理；记忆必须按访问模式分层，且与运行时 Checkpoint 严格解耦。"
 hasCode: true
-hasMath: false
+hasMath: true
 diagramId: "memory-workspace"
 relatedKnowledge:
   - 01-runtime/durable-execution
@@ -37,7 +41,6 @@ import DiagramFrame from '@components/DiagramFrame.astro';
 import MemoryWorkspaceSvg from '@diagrams/MemoryWorkspaceSvg.astro';
 import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 
 ## 打破“向量库 = Agent 记忆”的工程迷思
 
@@ -67,7 +70,7 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 - **语义记忆（Semantic Memory）**：提炼后的结构化实体属性、用户偏好与领域事实，例如“该仓库包管理器为 `pnpm`”“该企业客户禁止将数据导出到外部域名”。特点是**事实会随时间演化，必须支持冲突覆写与版本失效**。
 - **程序性记忆（Procedural Memory）**：经过验证的操作规范、SOP、构建测试命令、代码风格约定与可复用技能模板（如仓库根目录的 `AGENTS.md` 或技能文件）。特点是**高置信度、变更低频、往往需要人工审阅或严格门禁把关**。
 
-<Callout type="must-know" title="严格区分：认知记忆 ≠ 运行时持久化 Checkpoint" priority="P0">
+<Callout type="must-know" title="严格区分：认知记忆 ≠ 运行时持久化 Checkpoint">
   面试中极容易混淆的两个概念是 **Agent 记忆（Memory）** 与 **Durable Execution 的执行快照（Checkpoint）**（详见 [持久化执行与断点恢复](/knowledge/01-runtime/durable-execution/)）：
   - **Checkpoint 面向系统可靠性**：由运行时引擎按确定性步骤自动持久化（包含 `thread_id`、`step_index`、工具幂等键、精确消息序列），目标是进程崩溃或人工审批挂起后**精确续跑、不重放已产生副作用的工具**，模型本身不应随意编辑它。
   - **Memory 面向知识连续性**：承载目标、事实、教训与规范，允许被 Agent 或异步提炼器**语义读取、合并、覆写与清理**，服务于跨压缩边界乃至跨会话的推理质量。
@@ -114,24 +117,72 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 
 工程最佳实践是**逻辑覆写 + 保留审计链**：新记录置为 `status: 'active'`，旧记录更新为 `status: 'superseded'` 并记录 `superseded_by` 与 `valid_to` 时间戳。默认在线检索严格过滤 `status = 'active'`，既保证模型永远只看到唯一最新事实，又保留了事后排障的可追溯性。
 
-### 3. 时间衰减与垃圾回收（TTL Decay & GC）
+### 3. 时间衰减与混合重排得分（Hybrid Decay & GC）
 
 不同记忆的半衰期截然不同：安全规范与用户长期偏好属于常青记忆（无 TTL），而“今天 staging 环境证书过期需要加 `--insecure` 临时绕过”这类操作备忘录如果三个月后还被召回，就会制造线上安全隐患。
 
-- **按类型设定 TTL 与访问衰减**：为工作区 `scratchpad/` 设置任务级/会话级硬 TTL 定时回收；为情景记忆在召回排序中引入时间衰减因子（如按最近访问时间与有效命中次数加权），长期未被引用且低置信度的条目定期归档清理。
+- **按类型设定 TTL 与混合衰减排序**：为工作区 `scratchpad/` 设置任务级/会话级硬 TTL 定时回收；为情景与语义记忆在召回重排中引入语义相关性、指数时间衰减与访问频次加权（常见混合打分模型）：
+
+$$
+\text{Score}(m) = w_r \cdot \text{Sim}(q, m) + w_t \cdot e^{-\lambda \Delta t} + w_f \cdot \log(1 + \text{hits})
+$$
+
+其中 $\Delta t$ 为距最近验证/访问的时间差，$\lambda$ 按记忆层级设定衰减率（情景排障记录衰减快，常青语义事实衰减慢或 $\lambda = 0$），$\text{hits}$ 为有效复用次数。长期未被引用且低置信度的条目定期归档清理。
 - **显式标注事实时间戳**：将长期记忆注入上下文时附带 `updated_at`，提示模型“若当前用户表述与历史记忆冲突，永远以当前会话指令为准”。
 
-### 4. 严格多租户命名空间隔离（Multi-Tenant Isolation）
+### 4. 严格多租户命名空间隔离与数据库并发唯一约束
 
 企业级 Agent 一旦发生跨租户记忆串话，就是最高级别的数据泄露事故。**绝对不能让 LLM 自己把 `tenant_id` 或 `user_id` 当成工具参数传入记忆检索接口**——提示注入或模型幻觉随时可能构造出另一个租户的 ID。
 
-正确的做法是由服务端认证网关在运行时上下文中**强绑定不可变的身份四元组 `(org_id, workspace_id, user_id, scope)`**，并将隔离谓词下推至数据库行级安全策略（RLS）或物理命名空间层执行。
+正确的做法是由服务端认证网关在运行时上下文中**强绑定不可变的身份三元组 `(org_id, workspace_id, user_id)`**，在 PostgreSQL 侧叠加 **Row-Level Security（RLS）** 与 **部分唯一索引（Partial Unique Index）**，同时根除跨租户越权与并发双写导致的“双 active 事实”竞态：
 
-下面是一段演示安全写入、来源校验与冲突覆写和解的核心 TypeScript 结构：
+```sql
+CREATE TABLE memory_records (
+  id             UUID PRIMARY KEY,
+  org_id         TEXT NOT NULL,
+  workspace_id   TEXT NOT NULL,
+  user_id        TEXT NOT NULL,
+  tier           TEXT NOT NULL,     -- episodic | semantic | procedural
+  fact_key       TEXT NOT NULL,
+  content        TEXT NOT NULL,
+  provenance     TEXT NOT NULL,
+  tainted        BOOLEAN NOT NULL DEFAULT FALSE,
+  status         TEXT NOT NULL,     -- active | superseded | expired
+  superseded_by  UUID,
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at     TIMESTAMPTZ
+);
+
+-- 数据库级硬不变量：同一租户命名空间 + fact_key 同一时刻最多只有 1 条 active 事实
+CREATE UNIQUE INDEX uq_memory_active_fact
+  ON memory_records (org_id, workspace_id, user_id, fact_key)
+  WHERE status = 'active';
+
+-- 行级安全策略（RLS）：查询与写入强制匹配当前事务会话变量，杜绝 SQL 层漏加 WHERE 条件
+ALTER TABLE memory_records ENABLE ROW LEVEL SECURITY;
+CREATE POLICY memory_tenant_isolation ON memory_records
+  USING (
+    org_id = current_setting('app.org_id', true)
+    AND workspace_id = current_setting('app.workspace_id', true)
+    AND user_id = current_setting('app.user_id', true)
+  );
+```
+
+### 5. 事务覆写与防存储型间接提示注入（Stored IPI）
+
+除了禁止外部不可信内容写入 `semantic` / `procedural` 记忆外，**即使是 `episodic` 情景记忆也不允许直接落盘原始 `untrusted_external` 文本**——否则攻击者只要在网页或工单里埋入一段持久指令，就能在下一次会话被召回时复活执行（存储型间接提示注入）。外部来源数据必须先经由隔离抽取器提炼为严格无指令结构化摘要并强制打上 `tainted: true` 标记，绝不以高信任规则身份注入未来上下文。
+
+下面是一段演示事务化冲突覆写、防存储型注入与加密随机 UUID 的生产骨架：
 
 ```ts
+import { randomUUID } from 'node:crypto';
+
 export type MemoryTier = 'episodic' | 'semantic' | 'procedural';
-export type TrustProvenance = 'user_explicit' | 'verified_tool' | 'untrusted_external';
+export type TrustProvenance =
+  | 'user_explicit'
+  | 'verified_tool'
+  | 'quarantined_external_extract'
+  | 'untrusted_external';
 
 /** 必须由服务端鉴权层注入，严禁暴露给 LLM 作为可自由填写的工具参数 */
 export interface TenantScope {
@@ -147,21 +198,27 @@ export interface MemoryRecord {
   factKey: string; // 例如 "repo.package_manager" 或 "user.timezone"
   content: string;
   provenance: TrustProvenance;
+  tainted: boolean;
   status: 'active' | 'superseded' | 'expired';
   supersededBy?: string;
   updatedAt: number;
   expiresAt?: number;
 }
 
+export interface MemoryTx {
+  findActiveByKeyForUpdate(scope: TenantScope, factKey: string): Promise<MemoryRecord | null>;
+  markSuperseded(id: string, supersededBy: string): Promise<void>;
+  insert(record: MemoryRecord): Promise<void>;
+}
+
 export interface MemoryStore {
-  findActiveByKey(scope: TenantScope, factKey: string): Promise<MemoryRecord | null>;
-  upsert(record: MemoryRecord): Promise<void>;
+  transaction<T>(fn: (tx: MemoryTx) => Promise<T>): Promise<T>;
 }
 
 /**
- * 带来源安全门禁与版本覆写的语义记忆写入
+ * 带防存储型注入门禁与 ACID 事务覆写的长期记忆写入
  */
-export async function writeSemanticFact(
+export async function writeMemoryFact(
   store: MemoryStore,
   scope: TenantScope,
   candidate: {
@@ -173,43 +230,48 @@ export async function writeSemanticFact(
   },
   now = Date.now()
 ): Promise<{ action: 'REJECTED' | 'NOOP' | 'ADDED' | 'SUPERSEDED'; recordId?: string }> {
-  // 1. 防止外部不可信网页/工单内容篡改高权限程序性或语义规则
-  if (candidate.provenance === 'untrusted_external' && candidate.tier !== 'episodic') {
+  // 1. 严禁任何原始外部不可信文本直接入库（哪怕是 episodic），防存储型间接提示注入
+  if (candidate.provenance === 'untrusted_external') {
+    return { action: 'REJECTED' };
+  }
+  // 经过隔离提炼的外部数据也仅允许写入 tainted episodic 记录，绝不污染语义/程序性规则
+  if (candidate.provenance === 'quarantined_external_extract' && candidate.tier !== 'episodic') {
     return { action: 'REJECTED' };
   }
 
-  // 2. 在严格租户命名空间内查询当前活跃事实
-  const existing = await store.findActiveByKey(scope, candidate.factKey);
-  if (existing && existing.content.trim() === candidate.content.trim()) {
-    return { action: 'NOOP', recordId: existing.id };
-  }
+  const normalizedContent = candidate.content.trim();
+  const tainted = candidate.provenance === 'quarantined_external_extract';
 
-  const nextId = `mem_${now}_${Math.random().toString(36).slice(2, 8)}`;
-  const nextRecord: MemoryRecord = {
-    id: nextId,
-    scope,
-    tier: candidate.tier,
-    factKey: candidate.factKey,
-    content: candidate.content.trim(),
-    provenance: candidate.provenance,
-    status: 'active',
-    updatedAt: now,
-    expiresAt: candidate.ttlMs ? now + candidate.ttlMs : undefined,
-  };
+  // 2. 在单事务内锁定旧记录、标记 superseded 并插入新记录（配合 DB partial unique index 保原子性）
+  return store.transaction(async (tx) => {
+    const existing = await tx.findActiveByKeyForUpdate(scope, candidate.factKey);
+    if (existing && existing.content.trim() === normalizedContent) {
+      return { action: 'NOOP', recordId: existing.id };
+    }
 
-  // 3. 若存在旧事实，标记为 superseded 保留审计链，避免新旧事实并存污染检索
-  if (existing) {
-    await store.upsert({
-      ...existing,
-      status: 'superseded',
-      supersededBy: nextId,
-    });
-    await store.upsert(nextRecord);
-    return { action: 'SUPERSEDED', recordId: nextId };
-  }
+    const nextId = randomUUID();
+    const nextRecord: MemoryRecord = {
+      id: nextId,
+      scope,
+      tier: candidate.tier,
+      factKey: candidate.factKey,
+      content: normalizedContent,
+      provenance: candidate.provenance,
+      tainted,
+      status: 'active',
+      updatedAt: now,
+      expiresAt: candidate.ttlMs ? now + candidate.ttlMs : undefined,
+    };
 
-  await store.upsert(nextRecord);
-  return { action: 'ADDED', recordId: nextId };
+    if (existing) {
+      await tx.markSuperseded(existing.id, nextId);
+      await tx.insert(nextRecord);
+      return { action: 'SUPERSEDED', recordId: nextId };
+    }
+
+    await tx.insert(nextRecord);
+    return { action: 'ADDED', recordId: nextId };
+  });
 }
 ```
 
@@ -269,14 +331,14 @@ export async function writeSemanticFact(
   ]}
 />
 
-<Callout type="pitfall" title="常见反模式：每轮动态改写 System Prompt 中的记忆段" priority="P0">
+<Callout type="pitfall" title="常见反模式：每轮动态改写 System Prompt 中的记忆段">
   千万不要在每轮对话里实时执行向量检索，然后把召回结果动态插入 System Prompt 的中部或头部——这不仅会直接击穿前缀 KV Cache（参考 [PM-02](/cases/postmortems/#pm-02)），还会让模型把陈旧记忆误当成高优先级系统规则。稳定用户画像应在**会话初始化时一次性冻结写入前缀**；会话中途按需召回的动态记忆则应作为普通 **Tool Result** 追加在对话尾部，并明确标注来源与更新时间。
 </Callout>
 
-<PriorityBlock level="P1" label="记忆读取的延迟控制与降级策略">
-  在线主链路对 TTFT 极度敏感，因此长期记忆读取必须与主推理做好解耦：
+## 记忆读取的延迟控制与降级策略
 
-  1. **启动预热（Session Bootstrap）**：在会话建立时并行拉取当前租户的常青语义偏好与 `AGENTS.md` 规则文件，避免首轮额外串联多次工具往返。
-  2. **按需拉取替代盲目全量预注入**：除了精简的核心偏好摘要（通常控制在 500–1,000 Tokens 以内），其余情景日志与历史项目笔记统一封装为 `search_memory` / `read_file` 工具（详见 [Agentic RAG 与动态检索](/knowledge/03-context-memory/agentic-rag/)），由 Agent 根据当前问题按需查询。
-  3. **超时软降级**：跨会话记忆库出现抖动或查询超过预设预算（如 200 ms）时，应记录告警并平滑降级为仅靠当前工作上下文运行，绝不让辅助记忆组件把核心任务链路拖挂。
-</PriorityBlock>
+在线主链路对 TTFT 极度敏感，因此长期记忆读取必须与主推理做好解耦：
+
+1. **启动预热（Session Bootstrap）**：在会话建立时并行拉取当前租户的常青语义偏好与 `AGENTS.md` 规则文件，避免首轮额外串联多次工具往返。
+2. **按需拉取替代盲目全量预注入**：除了精简的核心偏好摘要（通常控制在 500–1,000 Tokens 以内），其余情景日志与历史项目笔记统一封装为 `search_memory` / `read_file` 工具（详见 [Agentic RAG 与动态检索](/knowledge/03-context-memory/agentic-rag/)），由 Agent 根据当前问题按需查询。
+3. **超时软降级**：跨会话记忆库出现抖动或查询超过预设预算（如 200 ms）时，应记录告警并平滑降级为仅靠当前工作上下文运行，绝不让辅助记忆组件把核心任务链路拖挂。

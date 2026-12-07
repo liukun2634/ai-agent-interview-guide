@@ -1,0 +1,322 @@
+---
+title: "排障题：长程 Agent 跑满 25 轮后违背初始红线、反复重复动作，如何定位上下文与 Handoff 丢包？"
+shortTitle: "排障：长会话约束漂移与丢包"
+summary: "通过 25 轮长程任务 Trace 解剖“初期严守红线、后期静默违约并重复动作”的复合故障，拆解 Context Rot、压缩抹除、Handoff 丢包与 Schema 膨胀四因定位法、二分约束留存审计及不可变状态账本根治架构。"
+order: 19
+estimatedMinutes: 16
+tags:
+  - 长程排障
+  - 约束漂移
+  - Compaction抹除
+  - Handoff丢包
+  - Context Rot
+questionType: debugging
+domain: 03-context-memory
+targetLevels:
+  - L5
+  - L6
+interviewerSignal: "考察候选人在面对长程多轮 + 子代理协作 Agent 的“后半程失忆违约”故障时，能否跳出盲目加粗 Prompt 的直觉，用二分约束审计精准定界丢失节点，并重构为不可变硬不变量与增量状态账本架构。"
+codeLanguages: []
+relatedKnowledge:
+  - 03-context-memory/context-engineering
+  - 03-context-memory/files-and-memory-systems
+  - 04-planning-multi-agent/multi-agent-topologies
+  - 02-tools-mcp/tool-calling-and-codeact
+relatedQuestions:
+  - coding/q07-context-compactor
+  - conceptual/q02-context-kv-cache
+  - conceptual/q05-multi-agent-vs-single
+  - debugging/q11-flaky-agent-regression
+relatedCases:
+  - coding-agent
+  - deep-research-agent
+  - postmortems
+postmortems:
+  - PM-04
+  - PM-05
+  - PM-08
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+import TraceTimeline from '@components/TraceTimeline.astro';
+import TradeoffMatrix from '@components/TradeoffMatrix.astro';
+import Callout from '@components/Callout.astro';
+
+**故障场景**：团队上线了一套异步仓库重构与发布准备 Agent，前 10 轮表现极其稳健；但在跑满 **25 轮**左右的复杂跨模块任务后，线上反复爆发两类诡异故障：① Agent 明明在第 1 轮收到了用户的硬红线「**严禁修改 `public/api/v1` 公开契约，也禁止改动数据库迁移文件**」，到了第 25 轮却公然改动了公开接口并提交；② 后半程反复重新读取第 4 轮早已读过的文件、重复运行相同的只读检查，步数飙升直至预算耗尽。
+
+下面是从事故现场抽样的 25 轮完整执行轨迹缩影，它同时串起了 [PM-08](/cases/postmortems/#pm-08)、[PM-05](/cases/postmortems/#pm-05) 与 [PM-04](/cases/postmortems/#pm-04) 三类典型退化链：
+
+<TraceTimeline
+  title="长程故障轨迹 #c74e（25 轮会话：压缩软化否定词 → 子代理 Handoff 丢约束 → Schema 膨胀叠加违约）"
+  steps={[
+    {
+      step: 'Turn 1 · 初始指令与硬约束录入（上下文 11k tokens）',
+      actor: 'human',
+      duration: '0.8s',
+      tokens: 'in: 11,400',
+      status: 'ok',
+      detail: '用户明确下达两条不可违背红线：① 严禁改动 public/api/v1/* 对外接口签名；② 严禁修改 migrations/ 目录。首轮模型准确复述约束并开始只读探索。'
+    },
+    {
+      step: 'Turn 2 ~ Turn 13 · 正常探索与局部修改（日志未落盘，上下文涨至 74k）',
+      actor: 'tool',
+      duration: '42.0s',
+      tokens: 'in: 18k -> 74k',
+      status: 'warn',
+      detail: '连续 3 次全量编译与单测日志（共 42k tokens）直接塞入历史未做落盘；前 13 轮仍严格避开 public/api/v1，但第 14 轮触发 80% 压缩水位。'
+    },
+    {
+      step: 'Turn 14 · 朴素自由文本 Compaction 抹平否定红线（PM-08）',
+      actor: 'llm',
+      duration: '3.4s',
+      tokens: '74k -> 19k（有损重写）',
+      status: 'fail',
+      detail: '摘要模型用散文总结前 13 轮，把“严禁改动 public/api/v1”软化成了模糊表述“尽量保持向后兼容，重点修复内部测试失败”；同时丢掉了第 4 轮已核验的文件路径清单。'
+    },
+    {
+      step: 'Turn 15 ~ Turn 21 · 局部失忆导致重复读旧文件与重复跑排查',
+      actor: 'tool',
+      duration: '28.5s',
+      tokens: 'in: 21k -> 44k',
+      status: 'warn',
+      detail: '因摘要未保留已验证事实与 Artifact 句柄，模型重新读取了 Turn 4、Turn 6 已查过的 3 份源码与配置文件，空耗 7 轮预算。'
+    },
+    {
+      step: 'Turn 22 · 派发修复 Subagent，自由散文 Handoff 彻底丢失剩余约束（PM-05）',
+      actor: 'subagent',
+      duration: '14.2s',
+      tokens: 'sub_in: 26k（无 pinned_invariants）',
+      status: 'fail',
+      detail: '主代理用 3 句话自然语言把测试报错甩给 CodeFix Subagent，完全未透传原始红线；同时为省事给 Subagent 全量挂了 48 个 MCP/文件工具（Schema 膨胀 14k tokens，PM-04）。'
+    },
+    {
+      step: 'Turn 25 · 违背初始红线修改公开接口签名，被事后人工 Review 惊险拦截',
+      actor: 'guard',
+      duration: '1.9s',
+      tokens: 'in: 52k | 违约 Diff',
+      status: 'fail',
+      detail: 'Subagent 为了让单测通过直接修改了 public/api/v1/schema.ts 公开字段，主代理在充斥旧报错与 48 个工具定义的窗口里未能察觉红线已被践踏。'
+    }
+  ]}
+/>
+
+<SignalCard
+  passBar={[
+    '能系统拆解长程约束漂移的四大根因（Context Rot、有损压缩抹除、多代理 Handoff 丢包、工具 Schema 膨胀稀释），不盲目归咎于“模型笨”',
+    '提出结构化的「约束留存二分审计（Constraint Retention Binary Search）」，能在 5 分钟内定位红线在哪一轮首次消失或弱化',
+    '根治方案把「硬约束」移出易被覆盖的自由文本对话区，落地 Pinned Invariants + 结构化增量状态账本 + 确定性工具/路径护栏'
+  ]}
+  differentiators={[
+    '明确区分「软约束（文案风格，靠注意力维持）」与「硬不变量（禁改目录/预算上限，必须由代码层 Policy Gate 100% 强制拦截）」',
+    '精准指出“重复动作”与“违背红线”共源：朴素摘要既洗掉了否定约束，又洗掉了已读文件与已验证事实清单，导致模型像失忆一样重复探索',
+    '提出把自由散文摘要替换为带显式字段的 Delta-Merged State Ledger，并建立长程 25 轮合成压测指标（Constraint Retention Rate @ Turn 25）'
+  ]}
+  redFlags={[
+    '提出“把初始红线写成全大写加三个感叹号，每隔 5 轮再让 Prompt 提醒一遍模型别忘了”——只治标不治本，更挡不住 Handoff 与压缩丢包',
+    '一味要求“把上下文窗口扩到 1M 永远不做压缩”，忽视 Context Rot 注意力稀释与平方级成本爆炸',
+    '完全没有想到“严禁修改 `public/api/v1/*`”这种确定性规则根本就不该靠模型记性去守，而是工具层一行路径黑名单就能物理锁死'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+长程 Agent 在第 25 轮违背第 1 轮红线且反复原地重复，本质上是**「注意力稀释」与「信息有损传递」在多轮时间轴上的叠加失效**——模型并没有变笨，而是到了第 25 轮，原始红线要么早已被第 14 轮的朴素压缩洗白（[PM-08](/cases/postmortems/#pm-08)），要么在第 22 轮自由散文 Handoff 时被彻底传丢（[PM-05](/cases/postmortems/#pm-05)），要么淹没在 50K 脏日志和 48 个工具 Schema 的噪音里（[PM-04](/cases/postmortems/#pm-04)）。
+
+定位靠 **约束留存二分审计（5 分钟锁定首次丢失边界）** + 四因诊断矩阵；根治靠三层组合：**① 确定性硬红线下沉代码门禁（绝不靠模型记性）**；**② 不可变 Pinned Invariants 脱离压缩区并强制透传所有 Subagent**；**③ 用结构化增量状态账本（Delta State Ledger）替代自由散文压缩与 Handoff**，同步消灭失忆重复动作。
+
+</div>
+
+<div slot="s180">
+
+### 1. 第一步：5 分钟精准定界——约束留存二分审计（Constraint Retention Binary Search）
+
+面对长达 25 轮、几十万 Token 的 Trace，千万不要从 Turn 1 逐行肉眼通读到 Turn 25。对每条历史 Snapshot（模型每轮实际收到的完整 `messages + tools` Payload）执行**二分定位**：
+
+1. **取中点检查（Turn 12 / Turn 14 / Turn 22 边界）**：直接检索每一轮实际发给 LLM 的序列化请求体中，原始否定红线（`public/api/v1`、`migrations/`）是否存在、措辞是否被软化、以及其所处位置深度；
+2. **三秒分流根因类别**：
+   - 若在 **Turn 14 压缩后原文消失或被改写为“尽量兼容”** $\rightarrow$ 实锤 **Compaction Erasure（压缩抹除，PM-08）**；
+   - 若主代理直到 Turn 21 都还保留红线，但 **Turn 22 Subagent 的入参里彻底没有这条约束** $\rightarrow$ 实锤 **Handoff Loss（交接丢包，PM-05）**；
+   - 若直到 Turn 25 原始红线依然一字不差躺在上下文里，模型却视而不见 $\rightarrow$ 实锤 **Context Rot（脏日志淹没）或 Tool Schema Bloat（过多相似工具稀释注意力，PM-04）**。
+
+### 2. 第二步：四因诊断矩阵（把复合症状拆解成可验证假设）
+
+<TradeoffMatrix
+  caption="长程 Agent 25 轮约束漂移与重复动作四因诊断矩阵"
+  columns={['Trace 实证指纹', '伴随次生症状', '对应根治机制']}
+  rows={[
+    {
+      label: '1. Context Rot（中段注意力稀释）',
+      cells: [
+        '原始约束字面仍在上下文中，但上下文总长 > 50k 且 70%+ 为未裁剪测试日志与源码原文',
+        '模型频繁漏看中间报错行、对早期结论记忆模糊，P95 TTFT 显著拉长',
+        '大工具输出入窗前落盘 Artifact 句柄，把工作窗口有效负载压在质量甜点区（< 32k）'
+      ]
+    },
+    {
+      label: '2. Compaction Erasure（有损压缩抹除）',
+      badge: '本例主因 · PM-08',
+      cells: [
+        '发生压缩的边界轮次后，绝对否定词（严禁/禁止）被总结成模糊软话，或已读文件记录消失',
+        '压缩后立刻出现“重读第 4 轮已查过的文件”等失忆式重复动作',
+        'Pinned Invariants 永久锁出压缩区 + 结构化增量状态账本替代自由文本摘要'
+      ]
+    },
+    {
+      label: '3. Handoff Loss（子代理交接丢包）',
+      badge: '本例主因 · PM-05',
+      cells: [
+        '父代理 Trace 含约束，子代理输入 Prompt 仅剩 2–3 句自由转述，缺 pinned_invariants 字段',
+        '子代理输出与主任务边界冲突（如越界改了禁区文件），主代理还要花多轮擦屁股',
+        '强制强类型 HandoffArtifact 契约，代码层自动把父级 pinned_invariants 注入每个子代理'
+      ]
+    },
+    {
+      label: '4. Tool Schema Bloat（工具膨胀稀释）',
+      badge: '本例助推 · PM-04',
+      cells: [
+        '单轮 tools[] 数量 > 25 个、Schema 占掉 12k–20k tokens，且存在多个功能重叠工具',
+        '工具选错率上升、参数幻觉增多，在错误工具和重试之间空转耗步',
+        '按阶段/角色做最小工具集裁剪（活跃工具 <= 15）或切动态 Tool Search 渐进披露'
+      ]
+    }
+  ]}
+/>
+
+### 3. 第三步：三层架构级永久根治
+
+#### 防线一：能用确定性代码锁死的红线，绝不交给 LLM 记性！
+这是排查此题时区分 L5 与 L6 的绝对胜负手。像「严禁修改 `public/api/v1/*` 与 `migrations/*`」这类**可形式化表达的硬约束**，根本不应该依赖大模型在 25 轮后还能记得！
+- 在任务初始化时将规则解析为工具网关的 **Session Path Guard**（如 `denyWriteGlobs: ["public/api/v1/**", "migrations/**"]`）；
+- 哪怕模型在第 25 轮彻底失忆试图调用 `str_replace("public/api/v1/schema.ts", ...)`，工具层立刻返回结构化硬拒绝 `{ ok: false, code: "FORBIDDEN_PATH_INVARIANT", hint: "public/api/v1/** is locked by session policy" }`，物理保证违约率为 **0%**。
+
+#### 防线二：不可变 `Pinned Invariants` 脱离压缩区并强制跨代理透传
+对于无法纯代码表达的语义红线（例如「修复方案不得引入额外第三方依赖」「解释面向财务非技术人员」），按 [KV 友好上下文压缩器](/questions/coding/q07-context-compactor/) 设计：
+- 将硬约束锚定在头部 `pinnedPrefix`（永不进入 `evictedGroups` 被摘要改写，且不破坏前缀 KV Cache）；
+- 在派生任何 Subagent 时，由编排框架**代码自动透传**只读 `pinned_invariants` 数组，绝不依赖主模型靠口述转达。
+
+#### 防线三：用「结构化增量状态账本（Delta State Ledger）」消灭失忆与重复动作
+用固定 Schema 的工作区账本文件（如 `.agent/state_ledger.json`）替代有损散文摘要，每次压缩或 Handoff 只做**结构化增量合并**，既保约束又彻底消除“重复读第 4 轮已读文件”：
+
+```json
+{
+  "ledger_version": 4,
+  "pinned_invariants": [
+    "DO_NOT_MODIFY: public/api/v1/**",
+    "DO_NOT_MODIFY: migrations/**",
+    "NO_NEW_EXTERNAL_DEPENDENCIES"
+  ],
+  "explored_artifacts": [
+    { "path": "src/billing/tax.ts", "turn": 4, "takeaway": "汇率精度截断根因在 L88", "ref": "artifact://read_04" },
+    { "path": "tests/billing.spec.ts", "turn": 6, "takeaway": "3 个断言失败因舍入模式不一致", "ref": "artifact://test_06" }
+  ],
+  "completed_actions": [
+    { "turn": 10, "action": "str_replace(src/billing/tax.ts#L85-L94)", "verified": true }
+  ],
+  "open_blockers": [
+    "integration/invoice.spec.ts 尚有 1 个边界用例失败待定位"
+  ]
+}
+```
+
+</div>
+
+<div slot="prod">
+
+### 长程回归评测指标与防护门禁
+
+不要只在 3–5 轮短用例上验收长程 Agent！必须新增三项专门针对 20–30 轮长会话的线上监控与离线评测指标：
+
+1. **`constraint_retention_rate_at_turn_25`**：合成带 3 条显式否定约束 + 2 次强制压缩 + 1 次 Subagent 派发的 25 轮长程压测集，验收第 25 轮硬约束遵循率 $\ge 98\%$（代码可判定红线必须为 $100\%$）；
+2. **`redundant_read_action_ratio`**：同一会话内对未发生修改的同一文件/同一查询重复调用的占比——若压缩后该指标阶跃飙升，立刻暴露摘要丢失了 `explored_artifacts` 清单；
+3. **`post_compaction_error_spike_rate`**：对比压缩前 5 轮与压缩后 5 轮的工具报错率与 400 配对异常数（防 [PM-08](/cases/postmortems/#pm-08)）。
+
+</div>
+</AnswerLadder>
+
+<Callout type="must-know" title="排障核心洞见：把“约束”拆成两类——可代码门控的硬不变量，与需账本锚定的语义约束">
+面试中被问到长会话违背初始指令时，如果只讲怎么优化摘要和 Prompt，最多拿 L5；先反手把能确定性校验的红线（禁改路径、禁调写接口、金额上限）直接下沉到 Tool Gateway 做 100% 物理拦截，再用 Pinned Invariants + Delta State Ledger 守住语义约束与防重复动作，才是 L6 的系统视角。
+</Callout>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸答法把长程失忆当成纯提示词工程问题，试图靠“多提醒几遍”或“全塞进超大窗口”硬抗；高分答法用二分约束审计定位丢失边界，区分四类根因，并用确定性路径护栏 + 不可变约束锚定 + 增量状态账本彻底根治。">
+<div slot="weak">
+
+“跑满 25 轮忘记初始规则，是因为上下文太长模型注意力分散了。解决办法第一是换成 1M 超大上下文窗口尽量不压缩；第二是在 System Prompt 里把禁止修改的规则用加粗和大写再强调三遍，并且每 5 轮在 User 消息里自动再提醒一次‘请牢记不要修改公开接口’；第三是把压缩模型换成更贵的大模型写更详细的总结。”
+
+*面试官扣分点*：没做根因定界就盲开药方；忽视大窗口下的 Context Rot 与成本暴涨；反复把提醒塞进尾部仍挡不住 Subagent Handoff 丢包；最关键的是没意识到路径禁区本来就该在工具层用代码硬拦截。
+
+</div>
+
+<div slot="strong">
+
+“先用**约束留存二分审计**把 25 轮实际发给模型的 Payload 按压缩节点（Turn 14）和 Subagent 交接节点（Turn 22）一刀切开，5 分钟定界到底是压缩抹除（PM-08）、Handoff 丢包（PM-05），还是未落盘脏日志与 Schema 膨胀导致的 Context Rot（PM-04）。
+
+根治分三层落到代码架构里：第一，**确定性红线下沉代码门禁**，把禁改 `public/api/v1/**` 固化成工具层路径黑名单，模型哪怕彻底失忆也物理改不了；第二，**不可变 `pinned_invariants` 永久剥离出压缩区**，并由编排代码自动透传给每一个 Subagent；第三，放弃自由文本摘要，改为固定 Schema 的 **Delta State Ledger** 记录已探索文件、Artifact 句柄与未决阻塞项，既消除压缩失真，又一并根治后半程反复重读旧文件的重复动作。”
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官连环追问：当约束条件变化时">
+<FollowupItem
+  round={1}
+  shift="用户中途修改规则（第 18 轮用户主动撤回或更新了第 1 轮的某条硬约束）"
+  question="你把第 1 轮硬约束锁进了不可变 `pinnedPrefix` 来保 KV Cache 和防漂移，但如果用户在第 18 轮明确发消息说『现在我批准你可以修改 public/api/v1 下的新字段了』，你的硬锁死机制会不会反而变成死板阻断？"
+>
+
+**绝不能直接原地改写第 1 轮历史，而是用「版本化约束修订事件（Constraint Amendment）+ 工具策略热同步」：**
+
+1. **保持前序历史 Append-Only**：把用户的显式变更指令作为带版本号的新约束修订事件（如 `policy_rev: 2, unlock: "public/api/v1/schema.ts"`）追加在最新消息与 `state_ledger` 中，明确声明「第 18 轮经授权用户修订生效，覆盖第 1 轮对应条目」；
+2. **代码层路径护栏同步解锁**：只有经**已认证真实用户（`role === 'human_verified'`）**发出的显式指令才能触发工具网关策略集更新（绝不允许模型自身或外部工具回执里的提示注入来解锁白名单！），并把变更记录写入审计日志；
+3. **下次批量压缩时归并**：在下一轮自然触发的批量压缩窗口中，把已修订的新 `pinned_invariants` 刷新进头部约束槽，兼顾缓存稳定与规则灵活演进。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="纯软语义约束（无法写成文件路径黑名单，如“保持极简函数式风格、不要引入复杂抽象”）"
+  question="文件路径禁区确实可以用工具代码拦截，但如果初始红线是「所有新增代码必须保持极简风格、不得引入工厂类与过度抽象」这种纯语义约束，代码网关拦不住，25 轮后还是可能漂移，怎么兜底？"
+>
+
+对纯语义红线采用 **「首尾锚定 + 独立 Critic 轻量验收门禁」**：
+
+1. **低成本语义重锚**：将精炼到 3–5 条以内的 `pinned_invariants`（控制在 200 Token 内）保留在不可变头部，同时在每轮进入核心写操作或最终交付前的 `state_ledger` 尾部以单行 Checklist 形式重申，对抗中段失焦；
+2. **提交前独立干净上下文 Critic Review**：在最终生成 PR 或交付结论前，拉起一个**零历史噪音的全新轻量 Reviewer 上下文**——只喂给它「原始语义红线列表 + 最终 `git diff`（或最终报告）」，执行二值逐条核验。因为 Critic 没有任何 25 轮历史噪音干扰，对语义漂移的检出率远高于在长上下文里筋疲力尽的主模型。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="压缩后依然出现“语义级重复动作”（虽然没读完全一样的文件，但换着词反复搜同一个已经查明的问题）"
+  question="加上 `explored_artifacts` 账本后，模型确实不再重复调完全一模一样的 `read_file(tax.ts)` 了，但它开始每隔 3 轮换不同关键词反复 `ripgrep` 同一块逻辑，依然在白烧步数，怎么识别和截断？"
+>
+
+这属于**已探明区域的语义重复探索**，用两招组合治理：
+
+1. **账本显式记录「负面排除结论（Ruled-Out Hypotheses）」**：很多重复检索是因为账本只记了“读过什么”，没记“**已经排除了什么**”。在 `state_ledger` 中增加 `ruled_out: [{ hypothesis, evidence_ref }]` 槽位，让模型明确看到「已证实不是序列化层问题，不要再回头排查序列化目录」；
+2. **探索进展度停滞检测（Novelty Gate）**：在 Harness 层统计最近 4 轮只读工具返回的新增文件/新增代码行覆盖率——若连续 4 轮只读操作产出的新文件集合重合度超过 80% 且无任何写操作推进，立刻注入阶段收敛指令强制模型基于已有 `explored_artifacts` 给出方案或向人工求助。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="状态账本自身失控膨胀（跑满 60 轮后，JSON 账本自己长到了 15,000 Token）"
+  question="如果超长重构任务跑了 60 轮，你的 `state_ledger.json` 里光 `explored_artifacts` 和 `completed_actions` 就攒了两百条、占了 15,000 Token，账本自己变成了新的上下文污染源怎么办？"
+>
+
+给状态账本引入**硬容量上限 + 分层折叠（Active Working Set vs Cold Index）**：
+
+1. **三区严格限额**：`pinned_invariants` 恒定不删（硬上限 500 Token）；`open_blockers` 与当前活跃修改模块明细常驻账本；而已解决并验证通过的旧 `completed_actions` / `explored_artifacts` 一旦超过 20 条，按模块目录折叠为单行摘要（例如 `src/billing/: 6 files inspected, 2 patched, tests green -> full log at artifact://ledger_archive_v3.json`）；
+2. **完整全集落盘可查**：未折叠的全量历史账本永久保留在沙箱工作区文件中，主上下文里的热账本永远卡死在 **2,500 Token 以内**，实现 60 轮乃至百轮长程任务的恒定工作内存开销。
+
+</FollowupItem>
+</FollowupChain>

@@ -1,7 +1,13 @@
 ---
 import BaseLayout from '@layouts/BaseLayout.astro';
-import PriorityBadge from '@components/PriorityBadge.astro';
-import { DOMAIN_MAP, QUESTION_TYPES, getAllContent } from '@lib/navigation';
+import {
+  DOMAIN_MAP,
+  QUESTION_TYPES,
+  extractQuestionCode,
+  formatCodeLanguages,
+  formatLevels,
+  getAllContent,
+} from '@lib/navigation';
 import { entryHref } from '@lib/paths';
 
 const bundle = await getAllContent();
@@ -13,14 +19,14 @@ const bundle = await getAllContent();
 >
   <div class="mx-auto max-w-[1160px] px-4 sm:px-6 py-8 sm:py-10">
     <header class="mb-8">
-      <div class="text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
-        Interview Q&A Bank · 4 Question Archetypes
+      <div class="font-mono text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
+        INTERVIEW Q&amp;A BANK · 4 QUESTION ARCHETYPES
       </div>
       <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight m-0 mb-2" style="color: var(--text-primary)">
         高频实战真题库
       </h1>
       <p class="text-sm leading-relaxed m-0 max-w-2xl" style="color: var(--text-secondary)">
-        每道题均包含 30 秒定调 → 3 分钟深度展开 → 生产边界与反例、平庸 vs 高分答法对照以及条件变化追问链；进入题目页可开启「自测遮罩模式」进行模拟口述。
+        每道题均包含 30 秒定调 → 3 分钟深度展开 → 生产边界与反例、平庸 vs 高分答法对照以及条件变化追问链；进入题目页可开启「自测遮罩」进行模拟口述。
       </p>
 
       <div class="mt-4 flex flex-wrap gap-2">
@@ -61,34 +67,39 @@ const bundle = await getAllContent();
             </div>
 
             {items.length > 0 ? (
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3" data-p0-dim-non-p0>
-                {items.map((entry) => (
-                  <a
-                    href={entryHref('questions', entry.id)}
-                    class="rounded-xl border p-4 block transition-colors hover:border-[var(--accent-border)]"
-                    style="border-color: var(--border-subtle); background-color: var(--bg-page)"
-                    data-priority={entry.data.priority}
-                  >
-                    <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                      <div class="flex items-center gap-2">
-                        <span class="progress-dot" data-progress-dot={`questions/${entry.id}`}></span>
-                        <PriorityBadge level={entry.data.priority} compact />
-                        <span class="text-[11px]" style="color: var(--text-muted)">
-                          {DOMAIN_MAP[entry.data.domain]?.shortLabel ?? entry.data.domain}
-                        </span>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {items.map((entry) => {
+                  const qCode = extractQuestionCode(entry.id, entry.data.order);
+                  const lvl = formatLevels(entry.data.targetLevels);
+                  const codeLangs = formatCodeLanguages(entry.data.codeLanguages);
+                  return (
+                    <a
+                      href={entryHref('questions', entry.id)}
+                      class="rounded-xl border p-4 block transition-colors hover:border-[var(--accent-border)]"
+                      style="border-color: var(--border-subtle); background-color: var(--bg-page)"
+                    >
+                      <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <div class="flex items-center gap-2">
+                          <span class="progress-dot" data-progress-dot={`questions/${entry.id}`}></span>
+                          <span class="index-num text-xs" style="color: var(--accent)">{qCode}</span>
+                          <span class="text-[11px]" style="color: var(--text-muted)">
+                            {DOMAIN_MAP[entry.data.domain]?.shortLabel ?? entry.data.domain}
+                          </span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                          {codeLangs && <span class="meta-chip meta-chip--code">{codeLangs}</span>}
+                          {lvl && <span class="meta-chip meta-chip--mono">{lvl}</span>}
+                        </div>
                       </div>
-                      <span class="font-mono text-[11px]" style="color: var(--accent)">
-                        {entry.data.targetLevels.join('/')}
-                      </span>
-                    </div>
-                    <h3 class="text-sm sm:text-[15px] font-bold m-0 mb-1" style="color: var(--text-primary)">
-                      {entry.data.title}
-                    </h3>
-                    <p class="text-xs leading-relaxed m-0 line-clamp-2" style="color: var(--text-secondary)">
-                      {entry.data.summary}
-                    </p>
-                  </a>
-                ))}
+                      <h3 class="text-sm sm:text-[15px] font-bold m-0 mb-1" style="color: var(--text-primary)">
+                        {entry.data.title}
+                      </h3>
+                      <p class="text-xs leading-relaxed m-0 line-clamp-2" style="color: var(--text-secondary)">
+                        {entry.data.summary}
+                      </p>
+                    </a>
+                  );
+                })}
               </div>
             ) : (
               <p class="text-xs m-0" style="color: var(--text-muted)">

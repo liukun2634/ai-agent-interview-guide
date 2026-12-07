@@ -5,8 +5,6 @@ import { z } from 'astro/zod';
 const normalizeId = ({ entry }: { entry: string }) =>
   entry.replace(/\.mdx?$/, '').replace(/\\/g, '/');
 
-export const priorityEnum = z.enum(['P0', 'P1', 'P2']);
-
 export const domainEnum = z.enum([
   '01-runtime',
   '02-tools-mcp',
@@ -27,15 +25,18 @@ export const questionTypeEnum = z.enum([
 
 const postmortemIdSchema = z
   .string()
-  .regex(/^PM-0[1-6]$/, 'Postmortem ID must match PM-01 through PM-06');
+  .regex(/^PM-0[1-8]$/, 'Postmortem ID must match PM-01 through PM-08');
+
+const targetLevelEnum = z.enum(['L4', 'L5', 'L6']);
 
 const sharedBaseFields = {
   title: z.string(),
   shortTitle: z.string().optional(),
   summary: z.string(),
-  priority: priorityEnum,
   order: z.number(),
   estimatedMinutes: z.number().int().positive().default(10),
+  targetLevels: z.array(targetLevelEnum).default([]),
+  studyTrack: z.enum(['sprint-7d', 'deep-30d']).optional(),
   tags: z.array(z.string()).default([]),
   relatedKnowledge: z.array(z.string()).default([]),
   relatedQuestions: z.array(z.string()).default([]),
@@ -69,7 +70,7 @@ const questions = defineCollection({
     ...sharedBaseFields,
     questionType: questionTypeEnum,
     domain: domainEnum,
-    targetLevels: z.array(z.enum(['L4', 'L5', 'L6'])).default(['L5']),
+    targetLevels: z.array(targetLevelEnum).default(['L5']),
     interviewerSignal: z.string().optional(),
     codeLanguages: z.array(z.enum(['ts', 'python'])).default([]),
   }),

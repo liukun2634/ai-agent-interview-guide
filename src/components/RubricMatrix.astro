@@ -15,20 +15,29 @@ const { dimensions, whiteboard60s } = Astro.props;
 ---
 
 <section class="rubric-matrix my-6 surface-card overflow-hidden" aria-label="L4-L6 职级评分矩阵">
-  <div class="border-b px-4 py-2.5 flex items-center justify-between gap-2" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+  <div class="border-b px-4 py-2.5 flex items-center justify-between gap-2" style="border-color: var(--border-subtle); background-color: var(--bg-surface)">
     <span class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-primary)">
-      系统设计职级分层标准 · L4 / L5 / L6 Rubric
+      系统设计职级分层标准
+    </span>
+    <span class="font-mono text-[11px]" style="color: var(--text-muted)">
+      L4 / L5 / L6 RUBRIC
     </span>
   </div>
 
-  <div class="overflow-x-auto">
+  <div class="table-scroll-wrap">
     <table class="rm-table !m-0 !border-0 !rounded-none w-full">
       <thead>
         <tr>
-          <th class="min-w-[120px]">评估维度</th>
-          <th class="min-w-[180px]">L4 · 可落地实现</th>
-          <th class="min-w-[190px]">L5 · 生产级工程</th>
-          <th class="min-w-[200px]">L6 · 架构与演进</th>
+          <th class="min-w-[126px]">评估维度</th>
+          <th class="min-w-[180px]">
+            <span class="rm-tier"><span class="rm-dot rm-dot--l4" aria-hidden="true"></span>L4 · 可落地实现</span>
+          </th>
+          <th class="min-w-[190px]">
+            <span class="rm-tier"><span class="rm-dot rm-dot--l5" aria-hidden="true"></span>L5 · 生产级工程</span>
+          </th>
+          <th class="min-w-[200px]">
+            <span class="rm-tier"><span class="rm-dot rm-dot--l6" aria-hidden="true"></span>L6 · 架构与演进</span>
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -63,7 +72,7 @@ const { dimensions, whiteboard60s } = Astro.props;
     display: table !important;
     border-collapse: collapse;
     font-size: 0.85rem;
-    line-height: 1.55;
+    line-height: 1.56;
   }
 
   .rm-table thead {
@@ -72,7 +81,7 @@ const { dimensions, whiteboard60s } = Astro.props;
 
   .rm-table th,
   .rm-table td {
-    padding: 0.7rem 0.9rem;
+    padding: 0.72rem 0.92rem;
     border-bottom: 1px solid var(--border-subtle);
     vertical-align: top;
     text-align: left;
@@ -80,5 +89,30 @@ const { dimensions, whiteboard60s } = Astro.props;
 
   .rm-table tbody tr:last-child td {
     border-bottom: 0;
+  }
+
+  .rm-tier {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+  }
+
+  .rm-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .rm-dot--l4 {
+    background-color: var(--text-muted);
+  }
+
+  .rm-dot--l5 {
+    background-color: var(--accent);
+  }
+
+  .rm-dot--l6 {
+    background-color: var(--diag-guard-stroke);
   }
 </style>

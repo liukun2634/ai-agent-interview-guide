@@ -16,43 +16,41 @@ const { title = '架构选型决策树', nodes } = Astro.props;
 ---
 
 <section class="decision-flow my-6 surface-card overflow-hidden" aria-label={title}>
-  <div class="border-b px-4 py-2.5 flex items-center justify-between" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+  <div class="border-b px-4 py-2.5 flex items-center justify-between" style="border-color: var(--border-subtle); background-color: var(--bg-surface)">
     <span class="text-sm font-bold" style="color: var(--text-primary)">{title}</span>
-    <span class="text-xs font-mono" style="color: var(--text-muted)">IF / THEN</span>
+    <span class="text-xs font-mono" style="color: var(--text-muted)">IF → THEN</span>
   </div>
 
-  <div class="divide-y" style="border-color: var(--border-subtle)">
+  <div class="df-list">
     {nodes.map((node, idx) => (
-      <div class="p-4">
-        <div class="flex flex-wrap items-baseline gap-2 mb-1.5">
-          <span class="font-mono text-xs font-bold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
-            0{idx + 1}
+      <div class="df-row">
+        <div class="flex flex-wrap items-baseline gap-2 mb-2">
+          <span class="index-num text-xs" style="color: var(--accent)">
+            {String(idx + 1).padStart(2, '0')}
           </span>
-          <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-muted)">
-            当满足：
+          <span class="font-mono text-[11px] font-bold uppercase tracking-wide" style="color: var(--text-muted)">
+            IF
           </span>
           <span class="text-sm font-semibold" style="color: var(--text-primary)">
             {node.condition}
           </span>
         </div>
 
-        <div class="mt-2 rounded-lg border px-3.5 py-2.5" style="border-color: var(--accent-border); background-color: var(--accent-soft)">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-xs font-bold" style="color: var(--accent)">→ 推荐方案：</span>
+        <div class="df-then">
+          <div class="flex flex-wrap items-center gap-2 mb-1">
+            <span class="font-mono text-[11px] font-bold" style="color: var(--accent)">→ THEN</span>
             <strong class="text-sm" style="color: var(--text-primary)">{node.recommendation}</strong>
             {node.badge && (
-              <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-surface); color: var(--accent)">
-                {node.badge}
-              </span>
+              <span class="meta-chip meta-chip--code">{node.badge}</span>
             )}
           </div>
-          <p class="!m-0 mt-1 text-xs sm:text-sm leading-relaxed" style="color: var(--text-secondary)">
+          <p class="!m-0 text-xs sm:text-sm leading-relaxed" style="color: var(--text-secondary)">
             {node.rationale}
           </p>
         </div>
 
         {node.pitfall && (
-          <p class="!m-0 mt-2 text-xs leading-relaxed" style="color: var(--warn-fg)">
+          <p class="!m-0 mt-2 pl-3 text-xs leading-relaxed" style="color: var(--warn-fg)">
             <strong>避坑提醒：</strong>{node.pitfall}
           </p>
         )}
@@ -60,3 +58,19 @@ const { title = '架构选型决策树', nodes } = Astro.props;
     ))}
   </div>
 </section>
+
+<style>
+  .df-list > .df-row + .df-row {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .df-row {
+    padding: 0.95rem 1.1rem;
+  }
+
+  .df-then {
+    border-left: 2.5px solid var(--accent);
+    padding: 0.15rem 0 0.15rem 0.85rem;
+    margin-left: 0.25rem;
+  }
+</style>

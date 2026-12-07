@@ -9,43 +9,46 @@ const { passBar, differentiators, redFlags } = Astro.props;
 ---
 
 <section class="signal-card my-6 surface-card overflow-hidden" aria-label="面试官评分信号卡">
-  <div class="border-b px-4 py-2.5 flex items-center justify-between" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+  <div class="sc-header border-b px-4 py-2.5 flex items-center justify-between" style="border-color: var(--border-subtle)">
     <span class="text-xs font-bold uppercase tracking-wider" style="color: var(--text-primary)">
-      面试官评估信号卡 · Interviewer Rubric Signals
+      面试官评估信号卡
+    </span>
+    <span class="font-mono text-[11px]" style="color: var(--text-muted)">
+      RUBRIC SIGNALS
     </span>
   </div>
 
-  <div class="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x" style="border-color: var(--border-subtle)">
-    <div class="p-4">
-      <div class="sc-col-head sc-col-head--pass">
-        <span aria-hidden="true">◉</span>
-        <span>及格底线 (Pass Bar)</span>
+  <div class="sc-grid">
+    <div class="sc-col sc-col--pass">
+      <div class="sc-col-head">
+        <span class="sc-dot sc-dot--pass" aria-hidden="true"></span>
+        <span>及格底线 · Pass Bar</span>
       </div>
-      <ul class="!m-0 !pl-4 space-y-1.5 text-sm leading-relaxed" style="color: var(--text-secondary)">
+      <ul class="sc-list">
         {passBar.map((item) => (
           <li>{item}</li>
         ))}
       </ul>
     </div>
 
-    <div class="p-4">
-      <div class="sc-col-head sc-col-head--diff">
-        <span aria-hidden="true">★</span>
-        <span>高分亮点 (Differentiators)</span>
+    <div class="sc-col sc-col--diff">
+      <div class="sc-col-head">
+        <span class="sc-dot sc-dot--diff" aria-hidden="true"></span>
+        <span>高分亮点 · Differentiators</span>
       </div>
-      <ul class="!m-0 !pl-4 space-y-1.5 text-sm leading-relaxed" style="color: var(--text-secondary)">
+      <ul class="sc-list">
         {differentiators.map((item) => (
           <li>{item}</li>
         ))}
       </ul>
     </div>
 
-    <div class="p-4">
-      <div class="sc-col-head sc-col-head--flag">
-        <span aria-hidden="true">✕</span>
-        <span>减分雷区 (Red Flags)</span>
+    <div class="sc-col sc-col--flag">
+      <div class="sc-col-head">
+        <span class="sc-dot sc-dot--flag" aria-hidden="true"></span>
+        <span>减分雷区 · Red Flags</span>
       </div>
-      <ul class="!m-0 !pl-4 space-y-1.5 text-sm leading-relaxed" style="color: var(--text-secondary)">
+      <ul class="sc-list">
         {redFlags.map((item) => (
           <li>{item}</li>
         ))}
@@ -55,29 +58,115 @@ const { passBar, differentiators, redFlags } = Astro.props;
 </section>
 
 <style>
+  .sc-header {
+    background-color: var(--bg-surface);
+  }
+
+  .sc-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .sc-grid > * + * {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  @media (min-width: 768px) {
+    .sc-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .sc-grid > * + * {
+      border-top: 0;
+      border-left: 1px solid var(--border-subtle);
+    }
+  }
+
+  .sc-col {
+    padding: 1rem 1.05rem;
+    border-top: 2.5px solid transparent;
+    background-color: var(--bg-surface);
+  }
+
+  .sc-col--pass {
+    border-top-color: var(--accent);
+  }
+
+  .sc-col--diff {
+    border-top-color: var(--pass-fg);
+  }
+
+  .sc-col--flag {
+    border-top-color: var(--fail-fg);
+  }
+
   .sc-col-head {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.45rem;
     font-size: 0.78rem;
     font-weight: 700;
-    padding: 0.22rem 0.58rem;
-    border-radius: 6px;
-    margin-bottom: 0.75rem;
+    color: var(--text-primary);
+    margin-bottom: 0.7rem;
   }
 
-  .sc-col-head--pass {
-    background-color: var(--accent-soft);
-    color: var(--accent);
+  .sc-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
   }
 
-  .sc-col-head--diff {
-    background-color: var(--pass-bg);
-    color: var(--pass-fg);
+  .sc-dot--pass {
+    background-color: var(--accent);
   }
 
-  .sc-col-head--flag {
-    background-color: var(--fail-bg);
-    color: var(--fail-fg);
+  .sc-dot--diff {
+    background-color: var(--pass-fg);
+  }
+
+  .sc-dot--flag {
+    background-color: var(--fail-fg);
+  }
+
+  .sc-list {
+    margin: 0 !important;
+    padding: 0 !important;
+    list-style: none !important;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    font-size: 0.86rem;
+    line-height: 1.58;
+    color: var(--text-secondary);
+  }
+
+  .sc-list li {
+    position: relative;
+    padding-left: 0.85rem;
+    margin: 0 !important;
+  }
+
+  .sc-list li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.62em;
+    width: 4px;
+    height: 4px;
+    border-radius: 999px;
+    background-color: var(--border-strong);
+  }
+
+  .sc-col--pass .sc-list li::before {
+    background-color: var(--accent);
+  }
+
+  .sc-col--diff .sc-list li::before {
+    background-color: var(--pass-fg);
+  }
+
+  .sc-col--flag .sc-list li::before {
+    background-color: var(--fail-fg);
   }
 </style>

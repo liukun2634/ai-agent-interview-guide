@@ -21,7 +21,7 @@ const ACTOR_META: Record<TraceStep['actor'], { label: string; bg: string; fg: st
   sandbox: { label: 'SANDBOX', bg: 'var(--diag-data-fill)', fg: 'var(--diag-data-stroke)', border: 'var(--diag-data-stroke)' },
   guard: { label: 'GUARD', bg: 'var(--diag-guard-fill)', fg: 'var(--diag-guard-stroke)', border: 'var(--diag-guard-stroke)' },
   subagent: { label: 'SUBAGENT', bg: 'var(--diag-obs-fill)', fg: 'var(--diag-obs-stroke)', border: 'var(--diag-obs-stroke)' },
-  human: { label: 'HITL', bg: 'var(--p1-bg)', fg: 'var(--p1-fg)', border: 'var(--p1-border)' },
+  human: { label: 'HITL', bg: 'var(--warn-bg)', fg: 'var(--warn-fg)', border: 'var(--warn-border)' },
 };
 
 const STATUS_META: Record<TraceStep['status'], { label: string; cls: string }> = {
@@ -33,25 +33,28 @@ const STATUS_META: Record<TraceStep['status'], { label: string; cls: string }> =
 ---
 
 <section class="trace-timeline my-6 surface-card overflow-hidden" aria-label={title}>
-  <div class="border-b px-4 py-2.5 flex items-center justify-between gap-2" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+  <div class="border-b px-4 py-2.5 flex items-center justify-between gap-2" style="border-color: var(--border-subtle); background-color: var(--bg-surface)">
     <span class="text-sm font-bold" style="color: var(--text-primary)">{title}</span>
-    <span class="text-xs font-mono" style="color: var(--text-muted)">{steps.length} spans</span>
+    <span class="text-xs font-mono tabular-nums" style="color: var(--text-muted)">{steps.length} spans</span>
   </div>
 
-  <ol class="!m-0 !p-4 list-none space-y-3">
+  <ol class="tt-list !m-0 !p-0 list-none">
     {steps.map((item, idx) => {
       const actor = ACTOR_META[item.actor] ?? ACTOR_META.llm;
       const st = STATUS_META[item.status] ?? STATUS_META.ok;
       return (
-        <li class="tt-row relative pl-6">
-          {idx < steps.length - 1 && <span class="tt-rail" aria-hidden="true"></span>}
-          <span class="tt-dot" style={`border-color: ${actor.border}; background-color: ${actor.bg}`} aria-hidden="true"></span>
+        <li class="tt-row relative">
+          <div class="tt-gutter" aria-hidden="true">
+            {idx > 0 && <span class="tt-rail-top"></span>}
+            <span class="tt-dot" style={`border-color: ${actor.border}; background-color: ${actor.bg}`}></span>
+            {idx < steps.length - 1 && <span class="tt-rail-bottom"></span>}
+          </div>
 
-          <div class="rounded-lg border p-3" style="border-color: var(--border-subtle); background-color: var(--bg-page)">
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <div class="flex flex-wrap items-center gap-2">
+          <div class="tt-main">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
                 <span
-                  class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border"
+                  class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0"
                   style={`background-color: ${actor.bg}; color: ${actor.fg}; border-color: ${actor.border}`}
                 >
                   {actor.label}
@@ -61,14 +64,17 @@ const STATUS_META: Record<TraceStep['status'], { label: string; cls: string }> =
                 </span>
               </div>
 
-              <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+              <div class="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px] shrink-0">
                 {item.duration && (
-                  <span class="px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
+                  <span style="color: var(--text-muted)">
                     {item.duration}
                   </span>
                 )}
+                {item.duration && item.tokens && (
+                  <span style="color: var(--border-strong)" aria-hidden="true">·</span>
+                )}
                 {item.tokens && (
-                  <span class="px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--text-muted)">
+                  <span style="color: var(--text-muted)">
                     {item.tokens}
                   </span>
                 )}
@@ -87,29 +93,67 @@ const STATUS_META: Record<TraceStep['status'], { label: string; cls: string }> =
 </section>
 
 <style>
-  .tt-rail {
-    position: absolute;
-    left: 6px;
-    top: 16px;
-    bottom: -16px;
-    width: 2px;
-    background-color: var(--border-subtle);
+  .tt-list > .tt-row + .tt-row {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .tt-row {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 0.45rem;
+    padding: 0.78rem 1rem 0.78rem 0.75rem;
+    margin: 0 !important;
+    transition: background-color 0.12s ease;
+  }
+
+  .tt-row:hover {
+    background-color: var(--bg-elevated);
+  }
+
+  .tt-gutter {
+    position: relative;
+    display: flex;
+    justify-content: center;
   }
 
   .tt-dot {
-    position: absolute;
-    left: 1px;
-    top: 12px;
-    width: 12px;
-    height: 12px;
+    position: relative;
+    z-index: 1;
+    margin-top: 4px;
+    width: 11px;
+    height: 11px;
     border-radius: 999px;
     border: 2px solid;
+    flex-shrink: 0;
+  }
+
+  .tt-rail-top,
+  .tt-rail-bottom {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 1.5px;
+    background-color: var(--border-subtle);
+  }
+
+  .tt-rail-top {
+    top: -0.8rem;
+    height: calc(0.8rem + 5px);
+  }
+
+  .tt-rail-bottom {
+    top: 15px;
+    bottom: -0.85rem;
+  }
+
+  .tt-main {
+    min-width: 0;
   }
 
   .tt-status {
-    font-size: 0.68rem;
+    font-size: 0.67rem;
     font-weight: 700;
-    padding: 0.12rem 0.45rem;
+    padding: 0.1rem 0.42rem;
     border-radius: 4px;
   }
 

@@ -1,10 +1,14 @@
 ---
 title: "考前 15 分钟速查表：选型、公式、排障与白板骨架"
 shortTitle: "考前 15 分钟速查表"
-summary: "面试进场前 15 分钟高频速查手册：覆盖四大架构选型矩阵、KV Cache/延迟/pass^k 工程速算公式、线上 Top 10 故障排障表，以及 60 秒系统设计白板骨架与避雷清单。"
-priority: P0
+summary: "面试进场前 15 分钟高频速查手册：覆盖四大架构选型矩阵、KV Cache（含写溢价与单元经济锚点）/延迟/pass^k 工程速算公式、线上 Top 12 故障排障表，以及白板与编码手撕开场速查。"
 order: 2
 estimatedMinutes: 15
+targetLevels:
+  - 'L4'
+  - 'L5'
+  - 'L6'
+studyTrack: 'sprint-7d'
 guideType: cheat-sheet
 tags:
   - 考前速查
@@ -37,6 +41,8 @@ postmortems:
   - PM-04
   - PM-05
   - PM-06
+  - PM-07
+  - PM-08
 ---
 
 import Callout from '@components/Callout.astro';
@@ -157,7 +163,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
 系统设计与故障排查面中，随手写出以下 4 组公式并报出数量级，能瞬间与「只谈定性概念」的候选人拉开差距。
 
-### 1. 多轮 Prefill 二次方增长与 KV Cache 节费模型
+### 1. 多轮 Prefill 二次方增长、写溢价 $\beta$ 与单元经济性锚点
 
 设不可变静态前缀（System Prompt + 排序后的 Tools Schema + 静态规范）长度为 $P$，每轮新增消息与工具观测平均为 $\Delta$，完整任务共执行 $T$ 轮，则累计输入 Token 总量为：
 
@@ -165,23 +171,29 @@ $$
 N_{\text{total}} = \sum_{t=0}^{T-1} (P + t\Delta) = T P + \frac{T(T-1)}{2}\Delta
 $$
 
-若前缀 KV Cache 平均命中率为 $h \in [0, 1]$，缓存命中 Token 的计费折扣系数为 $\alpha$（主流厂商常见 $\alpha \in [0.10, 0.25]$），基础输入单价为 $p_{\text{in}}$，则实际输入费用为：
+记缓存读取命中率为 $h \in [0, 1]$（读折扣 $\alpha \in [0.10, 0.25]$）、显式缓存写入占比为 $w$（写溢价 $\beta$：隐式自动缓存为 $1.0$，显式 5m TTL 常见 $1.25$，1h TTL 可达 $2.0$，且超过 TTL 未命中需重新付费写入），其余 $(1 - h - w)$ 按标准单价 $p_{\text{in}}$ 计费，则实际输入费用为：
 
 $$
-C_{\text{in}} = p_{\text{in}} \cdot N_{\text{total}} \cdot \bigl((1 - h) + \alpha h\bigr)
+C_{\text{in}} = p_{\text{in}} \cdot N_{\text{total}} \cdot \bigl((1 - h - w) + \beta w + \alpha h\bigr)
 $$
 
-**考场口算直觉**：取 $\alpha = 0.10$。当前缀稳定、缓存命中率 $h = 0.85$ 时，有效计费系数为 $0.15 + 0.085 = 0.235$；一旦在 System Prompt 头部误插秒级时间戳导致 $h$ 跌至 $0.05$，有效计费系数暴涨至 $0.95 + 0.005 = 0.955$——**单凭这一处代码失误，输入账单直接放大约 $4.06\times$**（即 [PM-02](/cases/postmortems/#pm-02) 的数学本质）。
+**考场口算直觉**：单轮一次性上下文开启显式写入（$\beta = 1.25$）会倒亏 25%；多轮高并发场景（$\alpha = 0.10, \beta = 1.25, h = 0.85, w = 0.15$）有效系数仅 $1.25 \times 0.15 + 0.10 \times 0.85 = 0.2725$；一旦前缀混入秒级时间戳导致 $h \to 0.05$，账单瞬间暴涨约 **$3.6\times\text{–}4.5\times$** 且同步打爆上游 ITPM 限流（见 [PM-02](/cases/postmortems/#pm-02)）。
 
-### 2. 端到端响应延迟拆解
+| 典型 Agent 业务形态 | 常见轮数 / 拓扑 | 目标 Prefix Cache 命中 | 端到端 SLA 目标 | 典型单任务单元成本锚点 |
+| :--- | :--- | :--- | :--- | :--- |
+| **企业客服 / 工单 Agent** | 3–5 轮单循环 + 入口轻量路由 | `80%–88%`（跨会话热前缀） | P95 `< 8 s`（SSE 首字 `< 1.5 s`） | **0.02–0.04 美元 / 单** |
+| **仓库级 Coding Agent** | 10–20 轮单循环 + 沙箱测试闭环 | `88%–95%`（Append-Only + `AGENTS.md`） | 异步 `1–5 min` | **0.25–0.65 美元 / Bugfix PR** |
+| **Deep Research 长程调研** | Lead + 4–6 隔离 Subagent 异构路由 | Lead `~70%–80%`；Subagent 轻量模型 | 异步 `2–8 min`（SSE 实时流） | **0.35–0.55 美元 / 报告** |
+
+### 2. 端到端响应延迟与用户可见首字延迟（TTFVT）
 
 $$
-L_{\text{e2e}} = \sum_{t=1}^{T} \left(\text{TTFT}_t + \frac{O_t}{\text{TPS}_t} + L_{\text{tool}, t}\right) + L_{\text{guard}}
+L_{\text{e2e}} = \sum_{t=1}^{T} \left(\text{TTFT}_t + \frac{O_{\text{think},t} + O_{\text{vis},t}}{\text{TPS}_t} + \max_{j} L_{\text{tool}, t, j}\right) + L_{\text{guard}}, \qquad \text{TTFVT} = \text{TTFT}_{\text{api}} + \frac{O_{\text{think}}}{\text{TPS}}
 $$
 
 - **压低 $\text{TTFT}_t$**：保住前缀 KV Cache 命中率 + 控制无效 Schema 与冗余观测膨胀；
-- **压低 $O_t / \text{TPS}_t$**：简单路由/提取步骤降级小模型，避免把长思考（High Reasoning Effort）用在机械步骤上；
-- **压低 $\sum L_{\text{tool}, t}$**：可独立执行的只读工具并发扇出（耗时从求和 $\sum$ 降为最大值 $\max$），配合 SSE 流式进度降低体感等待。
+- **压低 $\text{TTFVT}$**：简单路由/提取/收尾轮调低 `thinkingBudget`，避免 2,000 个隐藏推理 Token 制造 20–30 秒白屏干等；
+- **压低工具关键路径**：可独立执行的只读工具并发扇出（耗时从求和 $\sum$ 降为最大值 $\max$），配合 SSE 流式进度降低体感等待。
 
 ### 3. pass@k（能力上限）vs pass^k（生产稳定性）
 
@@ -203,103 +215,97 @@ $$
 
 $$
 P_{\text{chain}}(n) = p_{\text{step}}^n
-$$
+$$2 排障速查</h2>
 
-即使 $p_{\text{step}} = 0.95$，在 $n = 15$ 步时端到端成功率跌至 $0.95^{15} \approx 46.3\%$，$n = 20$ 步时仅剩 $35.8\%$。这直接解释了两条核心架构铁律：**用结构化 API/CodeAct 合并步数（压低 $n$）**、**在关键节点引入编译器/单测/状态差分等确定性验证闭环（打破单向误差累积）**。
-
-> 延伸精读：[上下文与 KV Cache 真题](/questions/conceptual/q02-context-kv-cache/) · [pass@k vs pass^k 真题](/questions/conceptual/q04-eval-pass-at-k/) · [延迟与成本建模](/knowledge/07-observability-ops/latency-cost-reliability/)
-
-<h2 id="troubleshooting">三、线上高频故障 Top 10 排障速查</h2>
-
-### Top 10 异常信号、根因与止血矩阵
+### Top 12 异常信号、根因与止血矩阵
 
 <TradeoffMatrix
-  caption="线上 Agent 高频异常 30 秒定位与止血速查表"
+  caption="线上 Agent 高频异常 30 秒定位与止血速查表（Top 12）"
   columns={['首看 Trace / 监控信号', '高概率底层根因', '立即止血动作', '对应深潜锚点']}
   rows={[
     {
       label: '01 单任务延迟与账单突增 10–30 倍',
-      badge: 'P0',
+      badge: '运行时',
       cells: [
         'steps_per_session 飙升、repeated_tool_call_ratio 异常高',
-        '工具报错信息模糊 + 缺少 Doom-Loop 检测与步数/预算硬熔断',
+        '工具报错信息模糊 + 缺少状态纪元 Doom-Loop 检测与三重硬熔断',
         '下调 max_steps 与单任务美元上限，开启重复调用指纹拦截',
         'PM-01 / Q09',
       ],
     },
     {
-      label: '02 流量未涨但总账单暴涨 4–6 倍且 TTFT 翻倍',
-      badge: 'P0',
+      label: '02 流量未涨但账单暴涨 4–6 倍且 429 飙升',
+      badge: '缓存成本',
       cells: [
-        'prompt_cache_hit_rate 断崖跌破 10%，uncached_input_tokens 翻倍',
-        '前缀混入秒级时间戳、随机 ID 或工具 Schema 序列化顺序不稳定',
+        'prompt_cache_hit_rate 断崖跌破 10%，有效 ITPM 放大 5× 撞限流',
+        '前缀混入秒级时间戳、无序工具 Schema 或每轮原地修改旧消息',
         '冻结静态前缀、将动态字段移至消息尾部并校验工具按名排序',
         'PM-02 / Q02 / Q09',
       ],
     },
     {
       label: '03 外部内容触发异常私密查询或外发动作',
-      badge: 'P0',
+      badge: '安全边界',
       cells: [
-        '单 Trace 出现「外部读取 → 私有库查询 → 外部发送/未知域名请求」链路',
-        '会话集齐 Lethal Trifecta，隐藏文本或图片间接注入劫持控制流',
-        '立即阻断非白名单 Egress、剥离读外部数据代理的写/外发权限并强制 HITL',
+        '单 Trace 出现「外部读取 → 私有库查询 → 外发/外链图片/搜索传参」链路',
+        '会话集齐 Lethal Trifecta，隐藏文本/视觉/Unicode 间接注入劫持控制流',
+        '立即阻断非白名单 Egress、隔离读外部数据泳道并清洗 Markdown 外链图片',
         'PM-03 / Q10',
       ],
     },
     {
       label: '04 接入新服务后工具频频选错或误调写接口',
-      badge: 'P0',
+      badge: '工具路由',
       cells: [
         'mounted_tool_schema_tokens 超过 10k，tool_validation_error_rate 跃升',
         '全量静态挂载多个 MCP Server 引发 Schema 膨胀与语义重叠',
-        '网关立即下线冗余管理接口，切换动态 Tool Search 渐进披露',
+        '网关立即下线冗余管理接口，切换动态 Tool Search + Meta-Invoker',
         'PM-04 / Q03',
       ],
     },
     {
       label: '05 下游业务出现重复建单 / 重复扣款',
-      badge: 'P0',
+      badge: '数据一致',
       cells: [
-        '同一 session_id 下多个相同写 Tool Span，伴随一次超时或 502 重试',
-        '网络超时后执行层或模型重放非幂等写操作，未绑定幂等键',
-        '暂停自动重试写工具；按 (run_id, step_id, intent) 强制注入幂等键并做状态回查',
+        '同一 session_id 下多个相同写 Tool Span，伴随一次超时或崩溃重启',
+        '未先提交 LlmCompleted 或写工具未向远端透传确定性 Idempotency-Key',
+        '先提交 LlmCompleted，再写预意图并以 (run_id, step_seq, call_id) 透传幂等键',
         'PM-01 / Q08',
       ],
     },
     {
       label: '06 多 Agent 改版后成本翻倍但质量反降',
-      badge: 'P1',
+      badge: '多代理',
       cells: [
         '单任务总 Token 增 3–5 倍，子代理间传参丢失关键 ID 或否定约束',
         '过度按角色拆分 + 自由文本摘要 Handoff 引发传话失真',
-        '合并紧耦合角色回单主循环，保留的子代理改用结构化工件 Schema 交接',
+        '合并紧耦合角色回单主循环，保留的子代理改用结构化工件 + HandoffEnvelope',
         'PM-05 / Q05',
       ],
     },
     {
       label: '07 离线评测 90%+ 但上线后客诉与违规飙升',
-      badge: 'P1',
+      badge: '评测回归',
       cells: [
         '线上 trajectory_tool_omission_rate 上升，人工盲评与 Judge 分差扩大',
-        '仅看单次 pass@1 且未校准 Judge 存在冗长/语气偏置，未检轨迹与终态',
-        '立即回滚 Prompt/模型版本，补充确定性轨迹 Grader 并以 pass^5 卡发布门禁',
+        '仅看单次 pass@1 且未校准 Judge 存在冗长/位置偏置，未检轨迹与终态',
+        '立即回滚版本，补充确定性轨迹 Grader、Cohen κ>=0.80 校准并以 pass^5 卡门禁',
         'PM-06 / Q04 / Q11',
       ],
     },
     {
       label: '08 长会话 15 轮后遗忘初始约束或重走老路',
-      badge: 'P1',
+      badge: '上下文',
       cells: [
         'Compaction 触发后立即重复读取已读文件或违反初始禁止项',
-        '通用文本摘要把文件路径、失败栈与硬约束一并压缩丢失',
-        '先裁剪旧大块工具观测（Observation Masking），白名单锁定硬不变量不参与摘要',
-        'Q07 / Coding 案例',
+        '通用摘要丢弃精确路径与否定约束，或逐轮原地改写旧消息破坏缓存',
+        '入窗前先做大输出落盘（Pre-Append Offloading），达滞回阈值再按硬不变量批量压缩',
+        'PM-08 / Q07 / Coding 案例',
       ],
     },
     {
       label: '09 长程任务运行 3 分钟后偶发断连从头重跑',
-      badge: 'P1',
+      badge: '长程状态',
       cells: [
         'HTTP 网关 504/连接重置，同一 job 重新执行已完成的昂贵前置步骤',
         '把多分钟 Agent 绑在同步请求生命周期内，缺少 Durable Checkpoint',
@@ -309,7 +315,7 @@ $$
     },
     {
       label: '10 GUI / 浏览器 Agent 突然大面积卡死在某一步',
-      badge: 'P1',
+      badge: 'GUI 交互',
       cells: [
         'no_visual_or_dom_change 比例激增，关键帧显示未加载骨架屏或新弹窗',
         '目标站点前端改版、硬编码 sleep 竞态或 DPI 缩放导致像素坐标偏移',
@@ -317,29 +323,59 @@ $$
         'Computer-Use 案例',
       ],
     },
+    {
+      label: '11 沙箱执行代码触发云元数据访问或密钥外泄',
+      badge: '沙箱安全',
+      cells: [
+        'egress 日志出现 169.254.169.254 / 100.100.100.200 或 env 命令读取告警',
+        '共享内核容器 + 环境变量明文注密 + 代理未拦截私网 IP/302 重定向',
+        '立即吊销泄露凭据、切 MicroVM/gVisor + vsock/UDS 外置凭据代理 + 封堵私网段与重定向',
+        'PM-07 / 执行沙箱',
+      ],
+    },
+    {
+      label: '12 长会话压缩或流式中断后永久报 HTTP 400 卡死',
+      badge: '流式协议',
+      cells: [
+        '上游持续返回 400 "tool_use_id without matching tool_result" 或静默半截流',
+        'Compaction 拆散了 assistant(tool_calls) 与后续 tool 原子组，或中断留下了悬空 tool_calls',
+        '将配对工具消息按原子组切分并在压缩前后强校验 1:1 映射；流式断连不持久化残缺轮次',
+        'PM-08 / Q07 / 流式控制面',
+      ],
+    },
   ]}
 />
 
 **排障深潜直达锚点**：
-- 事故陈列馆：[PM-01 死循环与重试风暴](/cases/postmortems/#pm-01) · [PM-02 KV Cache 前缀失效](/cases/postmortems/#pm-02) · [PM-03 致命三角外泄](/cases/postmortems/#pm-03) · [PM-04 MCP Schema 膨胀](/cases/postmortems/#pm-04) · [PM-05 Handoff 丢包](/cases/postmortems/#pm-05) · [PM-06 未校准 Judge 回归](/cases/postmortems/#pm-06)
+- 事故陈列馆：[PM-01 死循环与重试风暴](/cases/postmortems/#pm-01) · [PM-02 KV Cache 前缀失效](/cases/postmortems/#pm-02) · [PM-03 致命三角外泄](/cases/postmortems/#pm-03) · [PM-04 MCP Schema 膨胀](/cases/postmortems/#pm-04) · [PM-05 Handoff 丢包](/cases/postmortems/#pm-05) · [PM-06 未校准 Judge 回归](/cases/postmortems/#pm-06) · [PM-07 沙箱 SSRF 与明文凭据外泄](/cases/postmortems/#pm-07) · [PM-08 Compaction 约束丢失与孤立 tool_call_id 死锁](/cases/postmortems/#pm-08)
 - 排障实战真题：[Q09 死循环与成本飙升](/questions/debugging/q09-tool-loop-and-cost-spike/) · [Q10 提示注入外泄](/questions/debugging/q10-prompt-injection-exfiltration/) · [Q11 偶发抖动与静默回归](/questions/debugging/q11-flaky-agent-regression/)
 
-<h2 id="whiteboard">四、系统设计 60 秒白板骨架与避雷清单</h2>
+<h2 id="whiteboard">四、系统设计 60 秒白板骨架、编码开场 5 问与避雷清单</h2>
 
 ### 1. 45 分钟系统设计 6 层白板骨架
 
 拿到任何一道 45 分钟 Agent 系统设计题（Coding、企业客服、Deep Research 或垂类自动化），前 60 秒先在白板上确立这 **6 层标准骨架**，向面试官展示你拥有完整的系统级心智模型，再结合业务约束逐层展开深入：
 
 1. **边界与契约（Scope & Workflow/Agent Split）**：先问清 SLA（实时秒级还是异步分钟级）、容错底线（写操作是否可逆）、预期单任务成本上限；把确定性子流程留在 Workflow，只把动态探索/决策环节交给 Agent。
-2. **运行时与状态机（Harness & Durable State）**：定义核心循环、Durable Checkpoint 持久化、写操作幂等键、Doom-Loop 检测以及「步数 + Token/美元 + 墙钟」三重硬熔断。
-3. **工具生态与隔离沙箱（Tools, MCP & Sandbox）**：明确工具粒度与人体工学、超过 15 个工具时的动态 Tool Search 与 MCP Gateway 治理，以及代码/浏览器执行的容器或 MicroVM 隔离边界。
-4. **上下文与记忆分层（Context, Cache & Memory）**：说明 Append-Only 前缀保 KV Cache 命中、Observation Masking 与不变量 Compaction，以及长程 Workspace Artifacts 外部记忆。
-5. **安全防线与分级 HITL（Security & Policy-as-Code）**：定位系统是否存在 Lethal Trifecta 风险面，给出控制/数据隔离、Egress 白名单、只读/低危/高危动作分级审批与凭据零暴露策略。
-6. **观测、成本与评测发布飞轮（OTel, Unit Economics & Eval Gate）**：画出 Trace Span 关键指标（缓存命中率、单任务步数、工具失败率），现场做一笔单任务成本/延迟估算，并以「确定性终态/轨迹判分 + 校准 Judge + `pass^k` 门禁 + 失败 Trace 回流」收尾。
+2. **运行时与状态机（Harness & Durable State）**：定义核心循环、Durable Checkpoint 持久化（先提交 `LlmCompleted` 再派发工具）、写操作幂等键、状态纪元 Doom-Loop 检测以及「步数 + 软/硬预算 + 墙钟」三重硬熔断。
+3. **工具生态与隔离沙箱（Tools, MCP & Sandbox）**：明确工具粒度与人体工学、超过 15 个工具时的动态 Tool Search 与 MCP Gateway 治理，以及 MicroVM/gVisor + 外置凭据代理的代码/浏览器隔离边界。
+4. **上下文与记忆分层（Context, Cache & Memory）**：说明 Append-Only 前缀保 KV Cache 命中、入窗前大输出落盘（Pre-Append Offloading）+ 滞回阈值原子组 Compaction（不原地改旧消息），以及长程 Workspace Artifacts 外部记忆。
+5. **安全防线与分级 HITL（Security & Policy-as-Code）**：定位系统是否存在 Lethal Trifecta 风险面，给出控制/数据双泳道隔离、Egress 白名单、原子额度预占 + `If-Match: etag` 分级异步审批与凭据零暴露策略。
+6. **观测、成本与评测发布飞轮（OTel, Unit Economics & Eval Gate）**：画出 Trace Span 关键指标（归一化缓存命中率、单任务步数、工具失败率），现场做一笔单任务成本/QPS/ITPM 估算，并以「确定性终态/轨迹判分 + 校准 Judge + `pass^k` 门禁 + 失败 Trace 回流」收尾。
 
-### 2. 面试 6 大红线与实战真题直达
+### 2. 编码手撕面开场 5 问速查条
 
-<Callout type="pitfall" title="系统设计 6 大一说即扣分红线（Instant Red Flags）" priority="P0">
+遇到 Agent 专项编码手撕面（如手写 Loop / Compactor / Idempotent Runner），动笔前花 90 秒主动跟面试官对齐以下 5 个边界，立刻拉满工程专业度：
+
+1. **协议形态**：多工具返回是 Anthropic 单条 `user(tool_result[])` 聚合，还是 OpenAI 多条连续 `role: 'tool'`？是否需透传 `thinking` 签名？
+2. **取消与超时语义**：是否要透传 `AbortSignal` 与单工具超时？并行工具用 `Promise.allSettled` 还是任一失败即中断？
+3. **副作用与幂等边界**：工具调用是否含不可逆外部写操作？幂等键由哪几个确定性字段派生，崩溃重放时是否需对账（reconcile）？
+4. **终止与降级契约**：撞上 `maxSteps` / `tokenCap` / `deadline` 时是直接抛错，还是切 `toolChoice: 'none'` 跑一轮优雅收尾？
+5. **KV Cache 与不变量**：历史消息是否要求严格 Append-Only（不原地改写）？压缩切分是否要断言 `tool_call_id` 1:1 闭合？
+
+### 3. 面试 6 大红线与实战真题直达
+
+<Callout type="pitfall" title="系统设计 6 大一说即扣分红线（Instant Red Flags）">
 以下 6 句话在 L5/L6 面试中几乎会直接拉低架构评价，务必规避：
 1. **「我们直接把所有业务逻辑和 50 个接口全交给多 Agent 群聊自主协作」**——暴露缺乏 Workflow/Agent 定界意识，无视 [PM-04](/cases/postmortems/#pm-04) 与 [PM-05](/cases/postmortems/#pm-05)。
 2. **「长上下文模型窗口有 1M Token，直接把历史对话和网页原文全塞进去就行」**——暴露不懂二次方 Prefill 账单、TTFT 恶化与 Context Rot。

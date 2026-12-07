@@ -63,6 +63,7 @@
 
   <!-- Canvas -->
   <rect
+    class="diag-canvas-bg"
     x="1"
     y="1"
     width="918"
@@ -73,11 +74,11 @@
     stroke-width="1"
   />
 
-  <!-- Title Bar -->
-  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
-    仓库级 Coding Agent 端到端闭环架构
+  <!-- Blueprint Header -->
+  <text x="26" y="30" font-size="11.5" font-weight="700" letter-spacing="0.06em" class="diag-mono" fill="var(--accent)">
+    BLUEPRINT 11 · REPO CODING AGENT CLOSED LOOP
   </text>
-  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+  <text x="894" y="30" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
     探索定位 → 规范装配 → 精准补丁 → Worktree 沙箱验证 → 自修复 / 人工审 Diff
   </text>
   <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
@@ -154,8 +155,8 @@
     stroke-width="1.8"
     stroke-dasharray="7 4"
   />
-  <rect x="300" y="224" width="336" height="22" rx="6" fill="var(--diag-canvas)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.45" />
-  <text x="310" y="239" font-size="11.5" font-weight="700" fill="var(--diag-guard-stroke)">
+  <rect x="300" y="224" width="368" height="22" rx="6" fill="var(--diag-canvas)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.45" />
+  <text x="310" y="239" font-size="11.2" font-weight="700" fill="var(--diag-guard-stroke)">
     05 隔离沙箱验证面 · Isolated Sandbox (Git Worktree)
   </text>
 
@@ -307,12 +308,3 @@
     <text x="508" y="11" font-size="11" fill="var(--text-muted)">失败回灌自修复循环</text>
   </g>
 </svg>
-
-<style>
-  .coding-agent-svg {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-  .diag-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-</style>

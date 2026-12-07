@@ -1,6 +1,5 @@
 ---
 import { withBase } from '@lib/paths';
-import PriorityBadge from './PriorityBadge.astro';
 
 export interface FailureRelatedLink {
   label: string;
@@ -11,7 +10,7 @@ interface Props {
   id: string;
   code: string;
   title: string;
-  severity: 'P0' | 'P1';
+  severity: 'SEV-1' | 'SEV-2' | 'P0' | 'P1';
   category: string;
   symptom: string;
   rootCause: string;
@@ -34,15 +33,22 @@ const {
   detectionMetric,
   relatedLinks = [],
 } = Astro.props;
+
+const normalizedSev: 'SEV-1' | 'SEV-2' =
+  severity === 'SEV-2' || severity === 'P1' ? 'SEV-2' : 'SEV-1';
+const isSev1 = normalizedSev === 'SEV-1';
 ---
 
 <article
   id={id}
-  class="failure-anatomy my-7 surface-card overflow-hidden scroll-mt-[84px]"
+  class:list={[
+    'failure-anatomy my-7 surface-card overflow-hidden scroll-mt-[84px]',
+    isSev1 ? 'fa-sev1' : 'fa-sev2',
+  ]}
 >
-  <header class="border-b px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-2.5" style="border-color: var(--border-subtle); background-color: var(--bg-subtle)">
+  <header class="border-b px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-2.5" style="border-color: var(--border-subtle); background-color: var(--bg-surface)">
     <div class="flex flex-wrap items-center gap-2.5">
-      <span class="font-mono text-xs font-bold px-2 py-0.5 rounded border" style="background-color: var(--fail-bg); color: var(--fail-fg); border-color: var(--fail-border)">
+      <span class="index-num text-xs" style={isSev1 ? 'color: var(--fail-fg)' : 'color: var(--warn-fg)'}>
         {code}
       </span>
       <h3 class="!m-0 text-base sm:text-lg font-bold" style="color: var(--text-primary)">
@@ -51,14 +57,14 @@ const {
     </div>
 
     <div class="flex items-center gap-2">
-      <span class="text-xs px-2 py-0.5 rounded border" style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-muted)">
-        {category}
+      <span class="meta-chip">{category}</span>
+      <span class:list={['meta-chip', isSev1 ? 'meta-chip--sev1' : 'meta-chip--sev2']}>
+        {normalizedSev}
       </span>
-      <PriorityBadge level={severity} compact />
     </div>
   </header>
 
-  <div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x" style="border-color: var(--border-subtle)">
+  <div class="fa-grid">
     <div class="p-4 sm:p-5 space-y-3.5">
       <div>
         <div class="fa-label">线上症状 · Symptom</div>
@@ -105,6 +111,38 @@ const {
 </article>
 
 <style>
+  .failure-anatomy {
+    border-left-width: 3.5px;
+  }
+
+  .fa-sev1 {
+    border-left-color: var(--fail-fg);
+  }
+
+  .fa-sev2 {
+    border-left-color: var(--warn-fg);
+  }
+
+  .fa-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .fa-grid > * + * {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  @media (min-width: 768px) {
+    .fa-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .fa-grid > * + * {
+      border-top: 0;
+      border-left: 1px solid var(--border-subtle);
+    }
+  }
+
   .fa-label {
     font-size: 0.72rem;
     font-weight: 700;

@@ -5,14 +5,14 @@ import { withBase } from '@lib/paths';
 
 <BaseLayout
   title="页面未找到 (404)"
-  description="未找到请求的路径，请返回首页或使用全站搜索定位目标考点。"
+  description="未找到请求的路径，请返回首页或使用全站搜索定位目标内容。"
 >
   <div class="mx-auto max-w-xl px-4 py-20 text-center">
-    <div class="inline-flex font-mono text-xs font-bold px-3 py-1 rounded-full border mb-4" style="background-color: var(--p0-bg); border-color: var(--p0-border); color: var(--p0-fg)">
+    <div class="inline-flex font-mono text-xs font-bold px-3 py-1 rounded-full border mb-4" style="background-color: var(--fail-bg); border-color: var(--fail-border); color: var(--fail-fg)">
       404 · PAGE NOT FOUND
     </div>
     <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight m-0 mb-3" style="color: var(--text-primary)">
-      这个考点路径不存在或已移动
+      这个路径不存在或已移动
     </h1>
     <p class="text-sm leading-relaxed m-0 mb-7" style="color: var(--text-secondary)">
       你可以返回首页从 8 域全景图重新切入，或者直接按 <kbd class="px-1.5 py-0.5 rounded border text-xs font-mono" style="border-color: var(--border-strong); background-color: var(--bg-subtle)">⌘K</kbd> 检索全站内容。
@@ -21,25 +21,25 @@ import { withBase } from '@lib/paths';
     <div class="flex flex-wrap items-center justify-center gap-3">
       <a
         href={withBase('/')}
-        class="rounded-xl px-5 py-2.5 text-sm font-semibold"
-        style="background-color: var(--accent); color: #ffffff"
+        class="rounded-lg px-5 py-2.5 text-sm font-semibold"
+        style="background-color: var(--accent-solid-bg); color: var(--accent-solid-fg)"
       >
         返回首页
       </a>
       <button
         type="button"
-        class="rounded-xl border px-5 py-2.5 text-sm font-semibold cursor-pointer"
+        class="rounded-lg border px-5 py-2.5 text-sm font-semibold cursor-pointer"
         style="border-color: var(--border-strong); background-color: var(--bg-surface); color: var(--text-primary)"
         data-search-open
       >
         打开站内搜索
       </button>
       <a
-        href={withBase('/priority-index/')}
-        class="rounded-xl border px-5 py-2.5 text-sm font-semibold"
+        href={withBase('/explorer/')}
+        class="rounded-lg border px-5 py-2.5 text-sm font-semibold"
         style="border-color: var(--border-strong); background-color: var(--bg-surface); color: var(--accent)"
       >
-        前往考点检索台
+        浏览全站索引
       </a>
     </div>
   </div>

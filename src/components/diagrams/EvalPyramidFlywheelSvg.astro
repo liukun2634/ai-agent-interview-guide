@@ -74,6 +74,7 @@
 
   <!-- Canvas -->
   <rect
+    class="diag-canvas-bg"
     x="1"
     y="1"
     width="918"
@@ -84,11 +85,11 @@
     stroke-width="1"
   />
 
-  <!-- Title Bar -->
-  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
-    分层评测金字塔与线上评测数据飞轮
+  <!-- Blueprint Header -->
+  <text x="26" y="30" font-size="11.5" font-weight="700" letter-spacing="0.06em" class="diag-mono" fill="var(--accent)">
+    BLUEPRINT 07 · EVAL PYRAMID &amp; DATA FLYWHEEL
   </text>
-  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+  <text x="894" y="30" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
     确定性断言打底 · 轨迹检查控过程 · 校准裁判评质量 · pass^k 守发布门禁
   </text>
   <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
@@ -226,7 +227,7 @@
 
   <!-- Arrow 2 -> 3 (Down) -->
   <line x1="785" y1="186" x2="785" y2="274" stroke="var(--diag-threat-stroke)" stroke-width="1.9" marker-end="url(#eval-fw-arrow-threat)" />
-  <rect x="745" y="218" width="80" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--border-subtle)" />
+  <rect x="741" y="218" width="88" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--border-subtle)" />
   <text x="785" y="232" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--text-secondary)">
     脱敏入库
   </text>
@@ -266,14 +267,14 @@
 
   <!-- Arrow 4 -> 1 (Up) -->
   <line x1="573" y1="278" x2="573" y2="190" stroke="var(--diag-guard-stroke)" stroke-width="1.9" stroke-dasharray="5 3" marker-end="url(#eval-fw-arrow-guard)" />
-  <rect x="526" y="218" width="94" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.5" />
+  <rect x="529" y="218" width="88" height="20" rx="10" fill="var(--diag-canvas)" stroke="var(--diag-guard-stroke)" stroke-opacity="0.5" />
   <text x="573" y="232" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--diag-guard-stroke)">
-    灰度上线验证
+    灰度上线
   </text>
 
-  <!-- Center Flywheel Hub -->
-  <rect x="635" y="212" width="88" height="36" rx="18" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-width="1.4" />
-  <text x="679" y="234" text-anchor="middle" font-size="11" font-weight="700" class="diag-mono" fill="var(--diag-obs-stroke)">
+  <!-- Center Flywheel Hub (symmetric 18px gap on both left & right) -->
+  <rect x="635" y="211" width="88" height="34" rx="17" fill="var(--diag-node-fill)" stroke="var(--diag-obs-stroke)" stroke-width="1.5" />
+  <text x="679" y="232" text-anchor="middle" font-size="11" font-weight="700" class="diag-mono" fill="var(--diag-obs-stroke)">
     Flywheel
   </text>
 
@@ -310,12 +311,3 @@
     <text x="448" y="11" font-size="11" fill="var(--text-muted)">pass^k 发布门禁</text>
   </g>
 </svg>
-
-<style>
-  .eval-fw-svg {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-  .diag-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-</style>

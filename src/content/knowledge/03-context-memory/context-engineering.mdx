@@ -2,9 +2,13 @@
 title: "上下文工程：预算分配、KV Cache 命中与退化治理"
 shortTitle: "上下文工程与 KV Cache"
 summary: "把上下文窗口视为注意力稀缺的工作内存：推导多轮工具调用的 KV Cache 前缀经济学、排查五类静默缓存失效反模式，并落地 Append-Only 布局、大输出落盘与安全压缩。"
-priority: "P0"
 order: 7
 estimatedMinutes: 16
+targetLevels:
+  - 'L4'
+  - 'L5'
+  - 'L6'
+studyTrack: 'sprint-7d'
 tags:
   - 上下文工程
   - KV Cache
@@ -31,13 +35,13 @@ relatedCases:
   - postmortems
 postmortems:
   - PM-02
+  - PM-08
 ---
 
 import DiagramFrame from '@components/DiagramFrame.astro';
 import ContextKvCacheSvg from '@diagrams/ContextKvCacheSvg.astro';
 import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 
 ## 把上下文窗口视为注意力稀缺的工作内存
 
@@ -75,22 +79,22 @@ T_{\text{no-cache}}(N) &= \sum_{t=0}^{N-1} \left(S + t \cdot \Delta\right) \\
 \end{aligned}
 $$
 
-当上下文严格满足**前缀字节级不变**（Append-Only）时，模型服务端可直接命中前缀的 Key-Value 张量缓存，每轮仅需对末尾新增的 $\Delta$ 个 Token 执行全新 Prefill 计算。此时全新计算量从平方级降为线性级 $T_{\text{fresh}}(N)$；假设缓存读取单价相对未命中输入存在折扣系数 $\alpha$（主流厂商通常满足 $\alpha \in [0.1, 0.25]$，具体计费策略随厂商演进），整次任务的等效计费输入量 $C_{\text{cached}}(N)$ 为：
+当上下文严格满足**前缀字节级不变**（Append-Only）时，模型服务端可直接命中前缀的 Key-Value 张量缓存，每轮仅需对末尾新增的 $\Delta$ 个 Token 执行全新 Prefill 计算。设缓存读取折扣系数为 $\alpha \in [0.1, 0.25]$，缓存写入溢价系数为 $\beta$（隐式自动缓存如 OpenAI/Gemini 通常为 $\beta = 1.0$；显式 `cache_control` 写入如 Anthropic 5 分钟 TTL 为 $\beta = 1.25$、1 小时 TTL 可达 $\beta = 2.0$）。此时整次任务的全新计算量 $T_{\text{fresh}}(N)$ 与等效计费输入量 $C_{\text{cached}}(N)$ 为：
 
 $$
 \begin{aligned}
 T_{\text{fresh}}(N) &= S + (N - 1)\Delta = \Theta(N \Delta) \\
-C_{\text{cached}}(N) &= S + (N - 1)\Delta + \alpha \left[ (N - 1)S + \frac{(N - 1)(N - 2)}{2}\Delta \right]
+C_{\text{cached}}(N) &= \beta \left[ S + (N - 1)\Delta \right] + \alpha \left[ (N - 1)S + \frac{(N - 1)(N - 2)}{2}\Delta \right]
 \end{aligned}
 $$
 
-代入一组 Coding Agent 的典型线上参数观察差异：取 $S = 12{,}000$、$\Delta = 3{,}000$、$N = 20$、$\alpha = 0.1$：
+这条公式一眼就能揭示**单轮显式缓存的反向罚金**：当 $N = 1$ 且仅用 1 次的独特上下文开启显式写入（$\beta = 1.25$）时，反而多付了 25% 的写入溢价；只有前缀被复用 $N \ge 2$ 次时缓存收益才会转正。代入一组 Coding Agent 的典型多轮参数观察差异：取 $S = 12{,}000$、$\Delta = 3{,}000$、$N = 20$、$\alpha = 0.1$：
 
 - **无缓存命中**：累计 Prefill 达 $20 \times 12{,}000 + 190 \times 3{,}000 = 810{,}000$ Tokens，且第 20 轮单次需重算 $69{,}000$ Tokens，TTFT 随轮次线性恶化。
-- **高前缀命中**：全新 Prefill 仅 $12{,}000 + 19 \times 3{,}000 = 69{,}000$ Tokens，缓存读取 $741{,}000$ Tokens，等效计费输入为 $69{,}000 + 0.1 \times 741{,}000 = 143{,}100$ Tokens——**输入账单直降 82.3%（成本相差 5.6 倍以上）**，且每轮 Prefill 计算复杂度稳定在 $O(\Delta)$，TTFT 不会随长对话雪崩。
+- **高前缀命中（隐式 $\beta = 1.0$ / 显式 5m $\beta = 1.25$）**：全新 Prefill 仅 $69{,}000$ Tokens，缓存读取 $741{,}000$ Tokens。隐式缓存等效计费为 $69{,}000 + 0.1 \times 741{,}000 = 143{,}100$ Tokens（直降 **82.3%**，成本相差 $5.66\times$）；即使计入显式写入溢价 $\beta = 1.25$，等效计费也仅为 $86{,}250 + 74{,}100 = 160{,}350$ Tokens（依然直降 **80.2%**，成本相差 $5.05\times$），且每轮 Prefill 计算复杂度稳定在 $O(\Delta)$。
 
-<Callout type="must-know" title="KV Cache 的两个隐性前提：严格前缀匹配与存活 TTL" priority="P0">
-  前缀缓存本质上是基于 Token 序列前缀哈希的 Radix Tree 查找：**只要从索引 0 开始的任意一个前置 Token 发生变化，其后所有位置的 KV 状态都会全部失效重算**。此外，缓存驻留在显存或高速层中具有有限 TTL（通常在 5 分钟至 1 小时量级）；一旦 HITL 人工审批阻塞超过 TTL，恢复执行的首轮必然发生一次冷启动 Cache Miss，需要在成本模型中予以计入（详见 [延迟、成本与可靠性建模](/knowledge/07-observability-ops/latency-cost-reliability/)）。
+<Callout type="must-know" title="KV Cache 的两个隐性前提：严格前缀匹配与存活 TTL">
+  前缀缓存本质上是基于 Token 序列前缀哈希的 Radix Tree 查找：**只要从索引 0 开始的任意一个前置 Token 发生变化，其后所有位置的 KV 状态都会全部失效重算**。此外，缓存驻留在显存或高速层中具有有限 TTL（通常在 5 分钟至 1 小时量级）；一旦 HITL 人工审批阻塞超过 TTL，恢复执行的首轮必然发生一次冷启动 Cache Miss（显式模式需重新支付 $\beta$ 写入费），需要在成本模型中予以计入（详见 [延迟、成本与可靠性建模](/knowledge/07-observability-ops/latency-cost-reliability/)）。
 </Callout>
 
 ## 五类静默 KV Cache 失效反模式
@@ -117,7 +121,7 @@ $$
    KV Cache 与特定模型权重、Tokenizer 及聊天模板强绑定。如果主循环第 1–4 轮用重推理模型，第 5 轮把同一份历史切给轻量模型再切回主模型，轻则浪费一次全量冷预热，重则反复把热缓存挤出 TTL。
    **修正方式**：主对话线程尽量保持单一主模型以吃满前缀复用；需要异构模型降本或并行扫描时，把子任务剥离为独立上下文的 Subagent（见 [多智能体拓扑与隔离](/knowledge/04-planning-multi-agent/multi-agent-topologies/)）。
 
-<Callout type="pitfall" title="为什么逐轮滑窗往往比暂时不裁剪更烧钱？" priority="P0">
+<Callout type="pitfall" title="为什么逐轮滑窗往往比暂时不裁剪更烧钱？">
   假设窗口上限 100K，逐轮滑窗每轮保留 80K 历史但每轮头部都在移动，相当于每轮全价支付 80K 未命中输入；而 Append-Only 跑到 80K 再一次性压缩回 30K，虽然单轮窗口同样可达 80K，但压缩前的十几轮几乎全部走 0.1–0.25 倍折扣缓存价。**节省 5% 的 Token 长度却牺牲 85% 的缓存命中率，是上下文管理里最典型的负优化。**
 </Callout>
 
@@ -128,13 +132,16 @@ $$
 - **静态前缀区（10%–20%）**：System Prompt、核心规则与冻结排序的 Tools Schema。
 - **活跃历史区（50%–60%）**：严格 Append-Only 的对话轮次与已治理的工具交互。
 - **工作指针区（占比极小，数千 Token 以内）**：落盘文件索引、最新 `plan.md` 摘要或按需读入的局部片段。
-- **预留推理空间（20%–25%）**：强制保留给下一轮的 CoT / Thinking Token、模型输出以及单次工具返回的安全余量；一旦已用 Token 越过 **75%–80% Compaction 阈值线**，立即在进入下一轮前执行安全压缩。
+- **预留推理空间（20%–25%）**：强制保留给下一轮的 CoT / Thinking Token、模型输出以及单次工具返回的安全余量。触发 Compaction 的水位线不能盲目按比例写死——对标称 1M 上下文窗口的模型，等到 75%（750K Tokens）才压缩早已触发严重 Context Rot 与天价账单，生产上应采用**双轨上限**：$\text{trigger} = \min(0.75 \times W_{\max},\; 128\text{K})$（高密度编码与排障任务常更早收紧至 `80K–100K`）。
 
-围绕这条水位线，工程上采用**两阶段协同治理**：
+围绕这条水位线，工程上采用**两阶段协同治理**（并在长程任务中区分轻量的 **Context Editing** 与重量的 **Full Compaction**）：
+
+- **Context Editing（外科手术式清理）**：在尚未触及全量压缩线时，按协议支持仅清理过期回合的旧思考块（Thinking Block Clearing）或将极早期已消费完毕的大段旧工具返回替换为短摘要标记（注意：若直接原地修改旧消息会打断该点之后的 KV Cache，仅适合已接近阈值或由服务端原生支持的增量清理原语）。
+- **Full Compaction（全量安全压缩）**：当占用越过水位线时，一次性将旧历史归档并浓缩为结构化状态快照，重置一个全新的稳定前缀。
 
 ### 阶段一：入窗前大输出落盘（Observation Masking / Offloading）
 
-工具返回（如 `pytest` 完整日志、大表 SQL 结果、整份源码文件或网页抓取内容）是上下文膨胀的头号元凶。正确做法不是等它把窗口撑爆再去压缩，而是在**追加进消息数组之前**设立字节/Token 门限（例如超过 4 KB 或 1,500 Tokens）：
+工具返回（如 `pytest` 完整日志、大表 SQL 结果、整份源码文件或网页抓取内容）是上下文膨胀的头号元凶。正确做法不是等它把窗口撑爆再去压缩，而是在**追加进消息数组之前**设立门限（注意 UTF-8 / 中英文 Token 密度差异：英文 `4000` 字符约 `1000` Tokens，而中文 `4000` 字符可达 `2500–4000` Tokens，生产网关应优先按 **Tokenizer 估算的 Token 数或 UTF-8 字节数** 触发落盘，例如上限 `1500 Tokens` 或 `6000 UTF-8 bytes`）：
 
 1. 将完整原始输出写入工作区 `scratchpad/` 目录下的唯一文件（见 [记忆系统与 Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)）。
 2. 在返回给模型的 `tool_result` 中，只保留**头部与尾部关键预览 + 总行数/字节数 + 确定性文件指针**（如 `ref://scratch/pytest-step09.log`），并提示模型可通过 `grep` 或行号分页按需查阅细节。
@@ -143,14 +150,14 @@ $$
 
 ### 阶段二：阈值触发的安全压缩（Safe Threshold Compaction）
 
-当多轮交互的自然累积最终触及 75%–80% 水位线时，再触发批量压缩。一份能够在生产环境长期稳定运行的 Compactor 必须死守四条硬不变量：
+当多轮交互的自然累积最终触及水位线时，再触发批量压缩。一份能够在生产环境长期稳定运行的 Compactor 必须死守四条硬不变量（违反任意一条都极易诱发 [PM-08：Compaction 抹除硬约束与孤立 `tool_call_id` 400 死锁](/cases/postmortems/#pm-08)）：
 
-1. **严禁拆散 `tool_use` 与 `tool_result` 原子对**：许多模型 API 会严格校验每条 assistant 的 `tool_use` ID 在紧随其后的消息中拥有对应的 `tool_result`。如果压缩切片恰好把 `tool_use` 留在摘要前、把 `tool_result` 留在尾部（或反之），轻则立刻触发 `400 Bad Request` 中断任务，重则导致模型状态错乱。切分点必须对齐到**完整的交互原子组边界**。
+1. **严禁拆散 `tool_use` 与 `tool_result` 原子对（含 OpenAI 多条连续 `role: 'tool'` 分组）**：Anthropic 协议把单轮并行工具结果装在同一条 `user` 消息里，而 OpenAI Chat Completions 协议会为并行调用的 $k$ 个工具输出 **$k$ 条连续的 `role: 'tool'` 消息**。切分器必须把一条 `assistant(tool_calls)` 及其后全部配对的 `tool` / `user(tool_result)` 打包成**同一个不可分割的原子组**，绝不能从中间拦腰切断。
 2. **保护尾部近期窗口（Protected Recent Tail）**：永远保留最近 $K$ 个完整交互组（常见为最近 2–4 轮工具调用，或按预算保留最近 15%–20% 的原始消息）不参与压缩，防止正在进行的单步调试失去精确上下文。
-3. **精确标识符逐字保留（Exact Identifier Preservation）**：普通自然语言摘要会顺手把报错细节“概括”掉，比如把 `src/auth/jwt.ts:142 ERR_TOKEN_SKEW` 写成“修复了一个鉴权时间问题”。安全压缩必须要求输出**结构化状态快照**，强制逐字保留文件路径、Git SHA、错误码、端口/环境变量名、已完成清单与用户硬性禁止约束。
+3. **精确标识符与否定硬约束逐字保留（Exact Identifier & Constraint Preservation）**：普通自然语言摘要会顺手把报错细节和禁令“概括”掉（例如丢掉“严禁修改生产数据库 schema”或把 `src/auth/jwt.ts:142 ERR_TOKEN_SKEW` 写成“修复了一个鉴权时间问题”）。安全压缩必须要求输出**结构化状态快照**，强制逐字保留文件路径、Git SHA、错误码、端口/环境变量名、已完成清单与用户硬性禁止约束。
 4. **原始轨迹外部归档**：压缩前先将完整原始消息段归档到工作区或持久化存储，确保必要时可回查，也便于离线回放评测。
 
-下面给出核心边界切分与入窗前落盘的最小生产骨架（TypeScript）：
+下面给出核心边界切分与入窗前落盘的最小生产骨架（TypeScript，同时兼容 Anthropic 聚合块与 OpenAI 连续 `role: 'tool'` 消息）：
 
 ```ts
 export interface ToolCallBlock {
@@ -175,7 +182,7 @@ export interface TextBlock {
 export type ContentBlock = TextBlock | ToolCallBlock | ToolResultBlock;
 
 export interface Message {
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'tool';
   content: ContentBlock[];
   estimatedTokens: number;
 }
@@ -190,21 +197,22 @@ export interface CompactionSnapshot {
 
 /**
  * 阶段一：大工具输出在追加进 messages 之前落盘，避免污染窗口并保持前缀不可变
- * 同时按行数与字符数双重截断，防止单行 100KB 压缩 JSON 被头尾各拷一份反而膨胀翻倍
+ * 使用 UTF-8 字节长度与行数双重约束（兼顾中文 3 bytes/char 的高 Token 密度，防单行巨型 JSON）
  */
 export async function offloadLargeObservation(
   rawOutput: string,
   artifactName: string,
   writeScratchFile: (name: string, body: string) => Promise<string>,
-  maxInlineChars = 4000
+  maxInlineUtf8Bytes = 6000
 ): Promise<string> {
-  if (rawOutput.length <= maxInlineChars) {
+  const byteLen = Buffer.byteLength(rawOutput, 'utf8');
+  if (byteLen <= maxInlineUtf8Bytes) {
     return rawOutput;
   }
 
   const refPath = await writeScratchFile(artifactName, rawOutput);
   const lines = rawOutput.split(/\r?\n/);
-  const maxSliceChars = Math.max(400, Math.floor(maxInlineChars / 3));
+  const maxSliceChars = Math.max(300, Math.floor(maxInlineUtf8Bytes / 6));
 
   const headLines = lines.slice(0, Math.min(15, Math.ceil(lines.length / 2)));
   const head = headLines.join('\n').slice(0, maxSliceChars);
@@ -216,7 +224,7 @@ export async function offloadLargeObservation(
       : rawOutput.slice(-maxSliceChars);
 
   return [
-    `[OBSERVATION_OFFLOADED] 原始输出共 ${rawOutput.length} 字符 / ${lines.length} 行，已完整写入 ${refPath}`,
+    `[OBSERVATION_OFFLOADED] 原始输出共 ${byteLen} bytes / ${lines.length} 行，已完整写入 ${refPath}`,
     '--- HEAD (截取片段) ---',
     head,
     '--- TAIL (尾部片段) ---',
@@ -228,13 +236,12 @@ export async function offloadLargeObservation(
 /**
  * 阶段二：寻找安全的压缩切分索引，保证：
  * 1) 保留尾部至少 protectedTailTokens 的近期上下文；
- * 2) 绝不把 assistant(tool_use) 与随后的 user(tool_result) 拆在切分线两侧。
+ * 2) 兼容 Anthropic 单条 user(tool_result) 与 OpenAI 多条连续 role:'tool'，绝不拆散原子配对组。
  */
 export function findSafeCompactionSplitIndex(
   messages: Message[],
   protectedTailTokens: number
 ): number {
-  // 第一步：将消息聚合成不可分割的原子组
   const groups: number[][] = [];
   let i = 0;
   while (i < messages.length) {
@@ -243,22 +250,27 @@ export function findSafeCompactionSplitIndex(
       msg.role === 'assistant' &&
       msg.content.some((b) => b.type === 'tool_use');
 
-    if (hasToolUse && i + 1 < messages.length) {
-      const next = messages[i + 1];
-      const hasToolResult =
-        next.role === 'user' &&
-        next.content.some((b) => b.type === 'tool_result');
-      if (hasToolResult) {
-        groups.push([i, i + 1]);
-        i += 2;
-        continue;
+    if (hasToolUse) {
+      const group = [i];
+      let j = i + 1;
+      // 吞并紧随其后的所有 OpenAI 连续 role:'tool' 消息或 Anthropic user(tool_result) 消息
+      while (j < messages.length) {
+        const next = messages[j];
+        const isToolFollowUp =
+          next.role === 'tool' ||
+          (next.role === 'user' && next.content.some((b) => b.type === 'tool_result'));
+        if (!isToolFollowUp) break;
+        group.push(j);
+        j += 1;
       }
+      groups.push(group);
+      i = j;
+      continue;
     }
     groups.push([i]);
     i += 1;
   }
 
-  // 第二步：从尾部反向累计受保护 Token，至少保留最后 1 个原子组
   let keptTokens = 0;
   let splitGroupIdx = groups.length - 1;
   for (let g = groups.length - 1; g >= 1; g--) {
@@ -273,7 +285,6 @@ export function findSafeCompactionSplitIndex(
     }
   }
 
-  // 返回安全切分的消息下标：messages[0..splitIdx-1] 被压缩，messages[splitIdx..] 原样保留
   return groups[splitGroupIdx]?.[0] ?? 0;
 }
 ```
@@ -326,10 +337,30 @@ export function findSafeCompactionSplitIndex(
   ]}
 />
 
-<PriorityBlock level="P2" label="多断点 Cache Control、规范化序列化与线上可观测指标">
-  在需要把 KV Cache 命中率从 60% 推向 85% 以上的高吞吐系统里，还有三个容易被忽略的底层细节：
+## 多断点 Cache Control、规范化序列化与线上可观测指标
 
-  1. **显式缓存断点（Cache Breakpoints）分层摆放**：在支持显式标记缓存断点的推理平台上，通常设置 2–3 个层级断点——第一处放在 `System Prompt + Stable Tools` 末尾（跨所有会话共享命中），第二处放在最近一次 Compaction 快照末尾，第三处随当前会话尾部滚动前进（复用上一轮完整对话前缀）。
-  2. **跨语言 JSON 键序规范化**：动态拼装工具 Schema 或结构化参数时，不同运行时序列化出的 JSON 键顺序、缩进空格差异都会导致 Tokenizer 切分出不同 Token ID。对进入前缀的结构化定义统一执行 canonical JSON 序列化，并在 CI 中加一条前缀字节快照回归测试。
-  3. **把 Cache Hit Ratio 纳入核心 OTel 观测指标**：在每次 LLM Span 中持续上报 `cache_read_input_tokens / (input_tokens + cache_read_input_tokens + cache_creation_input_tokens)`（见 [可观测性与追踪体系](/knowledge/07-observability-ops/observability-and-tracing/)）。多步工具 Agent 正常运行区间通常应稳定在 70%–90%；一旦新版本发布后该指标骤降超过 15 个百分点，基本可以立即锁定某处代码破坏了前缀稳定性。
-</PriorityBlock>
+在需要把 KV Cache 命中率从 60% 推向 85% 以上的高吞吐系统里，还有三个容易被忽略的底层细节：
+
+1. **显式多断点（Cache Breakpoints）分层摆放**：在支持显式标记缓存断点的推理平台（如 Anthropic Messages API）上，通常设置 2–3 个层级断点——第一处放在 `tools` + `system` 末尾（跨所有会话共享命中），第二处放在最新 Compaction 快照末尾，第三处随当前会话最后一条历史消息滚动前进：
+
+```json
+{
+  "tools": [
+    { "name": "read_file", "input_schema": { "type": "object" }, "cache_control": { "type": "ephemeral" } }
+  ],
+  "system": [
+    { "type": "text", "text": "你是生产级代码排障 Agent...", "cache_control": { "type": "ephemeral" } }
+  ],
+  "messages": [
+    { "role": "user", "content": [{ "type": "text", "text": "[CompactionSnapshot v1]..." }] },
+    { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "tu_9", "content": "...", "cache_control": { "type": "ephemeral" } }] }
+  ]
+}
+```
+
+2. **跨语言 JSON 键序规范化**：动态拼装工具 Schema 或结构化参数时，不同运行时序列化出的 JSON 键顺序、缩进空格差异都会导致 Tokenizer 切分出不同 Token ID。对进入前缀的结构化定义统一执行 canonical JSON 序列化，并在 CI 中加一条前缀字节快照回归测试。
+3. **统一不同厂商的 Cache Hit Ratio 口径**：在接入多模型网关时，**Anthropic 与 OpenAI 的 `input_tokens` 语义完全不同**，切勿直接套同一条公式：
+   - **Anthropic 口径**：`usage.input_tokens` 仅统计**未命中缓存的新增 Token**（不包含读缓存与写缓存），因此总输入为 $I_{\text{total}} = \text{input\_tokens} + \text{cache\_read\_input\_tokens} + \text{cache\_creation\_input\_tokens}$，命中率 $= \frac{\text{cache\_read\_input\_tokens}}{I_{\text{total}}}$。
+   - **OpenAI 口径**：`usage.prompt_tokens`（Responses API 为 `input_tokens`）**已经包含了缓存命中的部分**（`prompt_tokens_details.cached_tokens`），因此命中率直接为 $\frac{\text{cached\_tokens}}{\text{prompt\_tokens}}$（若错把两者再相加会算出严重失真的偏低命中率）。
+
+   在 OTel 观测层统一归一化指标（见 [可观测性与追踪体系](/knowledge/07-observability-ops/observability-and-tracing/)）后，多步工具 Agent 正常运行区间应稳定在 70%–90%；一旦新版本发布后该指标骤降超过 15 个百分点，基本可以立即锁定某处代码破坏了前缀稳定性。

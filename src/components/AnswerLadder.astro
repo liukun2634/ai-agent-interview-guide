@@ -10,47 +10,64 @@ const hasS180 = Astro.slots.has('s180');
 const hasProd = Astro.slots.has('prod');
 ---
 
-<section class="answer-ladder my-6 space-y-3.5" aria-label="分层答题阶梯">
+<section class="answer-ladder my-6" aria-label="分层答题阶梯">
   {hasS30 && (
-    <div class="al-stage surface-card overflow-hidden">
-      <div class="al-head al-head--s30">
-        <span class="al-step">01</span>
-        <span class="al-title">{tldrLabel}</span>
-        <span class="al-hint">先给结论与核心边界，建立第一印象</span>
+    <div class="al-row">
+      <div class="al-rail-col" aria-hidden="true">
+        <span class="al-node al-node--s30">01</span>
+        {(hasS180 || hasProd) && <span class="al-line"></span>}
       </div>
-      <div class="al-body" data-recall-target>
-        <div class="al-content">
-          <slot name="s30" />
+      <div class="al-stage al-stage--s30 surface-card overflow-hidden">
+        <div class="al-head al-head--s30">
+          <span class="al-step-inline al-step-inline--s30">01</span>
+          <span class="al-title">{tldrLabel}</span>
+          <span class="al-hint">先给结论与核心边界，建立第一印象</span>
+        </div>
+        <div class="al-body" data-recall-target>
+          <div class="al-content">
+            <slot name="s30" />
+          </div>
         </div>
       </div>
     </div>
   )}
 
   {hasS180 && (
-    <div class="al-stage surface-card overflow-hidden">
-      <div class="al-head al-head--s180">
-        <span class="al-step">02</span>
-        <span class="al-title">3 分钟深度展开</span>
-        <span class="al-hint">拆解机制、关键取舍与工程实现细节</span>
+    <div class="al-row">
+      <div class="al-rail-col" aria-hidden="true">
+        <span class="al-node al-node--s180">02</span>
+        {hasProd && <span class="al-line"></span>}
       </div>
-      <div class="al-body" data-recall-target>
-        <div class="al-content">
-          <slot name="s180" />
+      <div class="al-stage surface-card overflow-hidden">
+        <div class="al-head al-head--s180">
+          <span class="al-step-inline">02</span>
+          <span class="al-title">3 分钟深度展开</span>
+          <span class="al-hint">拆解机制、关键取舍与工程实现细节</span>
+        </div>
+        <div class="al-body" data-recall-target>
+          <div class="al-content">
+            <slot name="s180" />
+          </div>
         </div>
       </div>
     </div>
   )}
 
   {hasProd && (
-    <div class="al-stage surface-card overflow-hidden">
-      <div class="al-head al-head--prod">
-        <span class="al-step">03</span>
-        <span class="al-title">生产边界与反例</span>
-        <span class="al-hint">亮出线上踩坑、量级边界与不适用场景</span>
+    <div class="al-row">
+      <div class="al-rail-col" aria-hidden="true">
+        <span class="al-node al-node--prod">03</span>
       </div>
-      <div class="al-body" data-recall-target>
-        <div class="al-content">
-          <slot name="prod" />
+      <div class="al-stage surface-card overflow-hidden">
+        <div class="al-head al-head--prod">
+          <span class="al-step-inline al-step-inline--prod">03</span>
+          <span class="al-title">生产边界与反例</span>
+          <span class="al-hint">亮出线上踩坑、量级边界与不适用场景</span>
+        </div>
+        <div class="al-body" data-recall-target>
+          <div class="al-content">
+            <slot name="prod" />
+          </div>
         </div>
       </div>
     </div>
@@ -58,29 +75,113 @@ const hasProd = Astro.slots.has('prod');
 </section>
 
 <style>
+  .answer-ladder {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  .al-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .al-rail-col {
+    display: none;
+  }
+
+  .al-step-inline {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.14rem 0.44rem;
+    border-radius: 5px;
+    background-color: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+
+  .al-step-inline--s30 {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .al-step-inline--prod {
+    background-color: var(--warn-bg);
+    color: var(--warn-fg);
+  }
+
+  @media (min-width: 768px) {
+    .al-row {
+      grid-template-columns: 34px minmax(0, 1fr);
+      gap: 0.75rem;
+    }
+
+    .al-rail-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding-top: 0.55rem;
+    }
+
+    .al-step-inline {
+      display: none;
+    }
+  }
+
+  .al-node {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    border: 1.5px solid var(--border-strong);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .al-node--s30 {
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .al-node--prod {
+    border-color: var(--warn-border);
+    background-color: var(--warn-bg);
+    color: var(--warn-fg);
+  }
+
+  .al-line {
+    width: 1.5px;
+    flex: 1 1 auto;
+    margin-top: 0.35rem;
+    margin-bottom: -1.45rem;
+    background-color: var(--border-subtle);
+  }
+
+  .al-stage--s30 {
+    border-color: var(--accent-border);
+  }
+
   .al-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.55rem;
-    padding: 0.65rem 1rem;
+    padding: 0.62rem 1rem;
     border-bottom: 1px solid var(--border-subtle);
     background-color: var(--bg-subtle);
   }
 
-  .al-step {
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    font-weight: 700;
-    padding: 0.14rem 0.45rem;
-    border-radius: 5px;
-    background-color: var(--accent-soft);
-    color: var(--accent);
-  }
-
-  .al-head--prod .al-step {
-    background-color: var(--p1-bg);
-    color: var(--p1-fg);
+  .al-head--s30 {
+    background-color: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-surface));
+    border-bottom-color: var(--accent-border);
   }
 
   .al-title {
@@ -89,14 +190,22 @@ const hasProd = Astro.slots.has('prod');
     color: var(--text-primary);
   }
 
+  .al-head--s30 .al-title {
+    color: var(--accent);
+  }
+
+  .al-head--prod .al-title {
+    color: var(--warn-fg);
+  }
+
   .al-hint {
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     color: var(--text-muted);
     margin-left: auto;
   }
 
   .al-body {
-    padding: 1rem 1.15rem;
+    padding: 0.95rem 1.15rem;
   }
 
   .al-content :global(> :first-child) {

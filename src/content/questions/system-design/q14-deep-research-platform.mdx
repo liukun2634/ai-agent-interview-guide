@@ -2,7 +2,6 @@
 title: "系统设计：设计支持长程异步执行与证据可溯源的 Deep Research 平台"
 shortTitle: "系统设计：长程 Deep Research 平台"
 summary: "设计 5–10 分钟级长程异步 Deep Research 平台：涵盖主编排器与并行隔离检索子代理、去重查询前沿、不可变哈希证据池与声明级忠实度核验、断点续传 SSE、边际收益早停与网页防注入。"
-priority: P1
 order: 14
 estimatedMinutes: 19
 tags:
@@ -123,7 +122,7 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
 
 <TradeoffMatrix
   caption="Deep Research 编排层核心机制与防失效契约"
-  columns={['工程机制', '解决的线上痛点', '关键实现细节']}
+  columns={['解决的线上痛点', '关键实现细节']}
   rows={[
     {
       label: '两阶段动态探索',
@@ -156,7 +155,21 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
 
 深度报告最危险的幻觉不是“编出一个 404 链接”，而是**“贴着真实的官方文档链接，正文里却把两篇来源的数字张冠李戴”**。必须用确定性数据层硬隔离“证据存储”与“报告写作”：
 
-1. **抓取即不可变落盘**：爬虫清洗后的文本按语义段落切块，由确定性代码写入会话工作区 **Evidence Pool**（基于对象存储 + 元数据表），赋予不可伪造的递增 `evidence_id`（如 `E-024`）、内容 SHA-256 `snippet_hash`、抓取时间与 **信源权威等级**（Tier A：官方一手文档/财报/论文 > Tier B：权威第三方评测 > Tier C：二手媒体/论坛）。
+1. **抓取即不可变落盘**：爬虫清洗后的文本按语义段落切块，由确定性代码写入会话工作区 **Evidence Pool**（基于对象存储 + 元数据表），赋予不可伪造的递增 `evidence_id`（如 `E-024`）、内容 SHA-256 `snippet_hash`、抓取时间与 **信源权威等级**（Tier A：官方一手文档/财报/论文 > Tier B：权威第三方评测 > Tier C：二手媒体/论坛）：
+
+```json
+{
+  "evidence_id": "E-024",
+  "snippet_hash": "sha256:8f41c2e9...",
+  "source_url": "https://cloud-a.example/pricing/inference",
+  "source_authority_tier": "A",
+  "published_date": "2026-10-01",
+  "fetched_at": "2026-12-05T09:12:04Z",
+  "scope_conditions": "us-east-1, FP8 batch=32, on-demand pricing",
+  "verbatim_quote": "H200 on-demand inference tier starts at $2.40 per million cached input tokens..."
+}
+```
+
 2. **ID 绑定生成与 URL 零手写**：报告合成器在正文里只能输出 `[E-024]` 引用标记，严禁自己生成或改写 URL；最终渲染阶段由确定性代码根据 `evidence_id` 查表替换成真实 URL、标题与悬停原文摘录卡片。
 3. **后置声明级核验通道（Claim-Level Verification Pass）**：初稿完成后，由独立轻量核验器逐条抽取含具体数字、发布时间、价格或强因果断言的句子，拉取所引用 `snippet_hash` 对应的原始 `verbatim_quote` 执行**蕴含校验（Entailment Check）**——凡无法被原文直接推导、或遗漏了 `scope_conditions` 限定条件的句子，自动打回局部改写或降级标注“缺乏一手来源直接佐证”。
 
@@ -165,7 +178,19 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
 5–10 分钟的长程作业绝不能绑定在单条 HTTP 连接或无状态 Web Pod 内存上（移动端切 Wi-Fi、用户刷新页面或服务端滚动发版都会直接中断）：
 
 - **事件溯源持久化（Durable Event Log）**：任务拆解计划、每个 Subagent 的启动/回收证据包、进入核验阶段及流式正文分块，均以只追加事件写入持久化日志（如 Postgres Event Table / Redis Streams + 对象存储大工件），每条事件分配单调递增的 **`seq_id`**。
-- **断线无感续传（Resumable SSE / WebSocket）**：客户端订阅 `/jobs/{job_id}/stream` 时持续记录最新收到的 `seq_id`；网络闪断或刷新页面重连时通过 HTTP 标准 `Last-Event-ID`（或查询参数 `after_seq`）从断点无缝回补全部遗漏进度卡片与正文分块，后端计算零重复。
+- **断线无感续传（Resumable SSE / WebSocket）**：客户端订阅 `/jobs/{job_id}/stream` 时持续记录最新收到的 `seq_id`，标准 Wire 格式如下：
+
+```text
+id: 42
+event: evidence_added
+data: {"job_id":"job_9a1","seq":42,"worker":"sub_2","evidence_id":"E-024","tier":"A"}
+
+id: 43
+event: report_delta
+data: {"job_id":"job_9a1","seq":43,"section":"pricing","delta":"据官方文档 [E-024]..."}
+```
+
+网络闪断或刷新页面重连时携带 `Last-Event-ID: 43` 从断点无缝回补遗漏事件，后端零重算。**生产鉴权细节**：浏览器原生 `EventSource` 不支持自定义 `Authorization: Bearer` 请求头（也不宜把长期 JWT 拼进 URL Query 留在代理日志里），企业应用应改用 **`fetch()` ReadableStream** 自行解析 SSE（支持标准 Bearer Header 与 `Last-Event-ID`），或在必须使用 `EventSource` 时先由已认证接口换取 30 秒一次性短票据（Short-Lived Stream Ticket）。
 - **运行中双向控制（Steer & Cancel）**：开放 `POST /jobs/{job_id}/control` 接收用户中途纠偏指令（例如“跳过 2024 年前的旧评测，重点补充合规认证”）或取消信号，编排器在下一轮 Checkpoint 边界消费控制事件并立刻调整预算或提前结算已有证据输出精简版报告。
 
 ### 5. 成本早停准则与外部网页防注入防线
@@ -189,7 +214,7 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
 </div>
 </AnswerLadder>
 
-<Callout type="must-know" title="架构权衡核心：Deep Research 的多 Agent 价值来自“上下文噪音隔离”，而非“假装拟人角色分工”" priority="P1">
+<Callout type="must-know" title="架构权衡核心：Deep Research 的多 Agent 价值来自“上下文噪音隔离”，而非“假装拟人角色分工”">
 面试中千万不要把多 Agent 画成“产品经理 + 记者 + 编辑 + 校对”四个互相闲聊的角色群。真正高收益的拆分原则只有一条：**把吞吐几十万 Token 原始噪音的“抓取提取上下文”与只处理高密度证据的“综合推理上下文”物理隔离**，并用强类型 Evidence Schema 锁死交接边界。
 </Callout>
 

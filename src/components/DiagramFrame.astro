@@ -19,12 +19,10 @@ const figId = id.startsWith('fig-') ? id : `fig-${id}`;
 >
   <div
     class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
-    style="border-color: var(--border-subtle); background-color: var(--bg-subtle)"
+    style="border-color: var(--border-subtle); background-color: var(--bg-surface)"
   >
     <div class="flex items-center gap-2 min-w-0">
-      <span class="text-xs font-mono font-bold px-1.5 py-0.5 rounded" style="background-color: var(--accent-soft); color: var(--accent)">
-        FIG
-      </span>
+      <span class="meta-chip meta-chip--code">FIG</span>
       <span class="text-sm font-semibold truncate" style="color: var(--text-primary)">
         {title}
       </span>
@@ -37,7 +35,11 @@ const figId = id.startsWith('fig-') ? id : `fig-${id}`;
         data-copy-permalink={`#${figId}`}
         title="复制本图锚点链接"
       >
-        # 锚点
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        </svg>
+        <span data-copy-label>复制锚点</span>
       </button>
       <button
         type="button"
@@ -45,7 +47,10 @@ const figId = id.startsWith('fig-') ? id : `fig-${id}`;
         data-diagram-zoom
         aria-label={`放大查看 ${title}`}
       >
-        ⤢ 放大查看
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+        </svg>
+        <span>放大查看</span>
       </button>
     </div>
   </div>
@@ -55,24 +60,28 @@ const figId = id.startsWith('fig-') ? id : `fig-${id}`;
   </div>
 
   <figcaption
-    class="border-t px-4 py-2.5 text-xs leading-relaxed"
+    class="df-caption border-t px-4 py-2.5 text-xs leading-relaxed"
     style="border-color: var(--border-subtle); color: var(--text-muted); background-color: var(--bg-surface)"
   >
-    {caption}
+    <span class="df-caption-tag">图注</span>
+    <span>{caption}</span>
   </figcaption>
 </figure>
 
 <style>
   .df-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.34rem;
     font-size: 0.72rem;
     font-weight: 600;
-    padding: 0.24rem 0.58rem;
+    padding: 0.26rem 0.58rem;
     border-radius: 6px;
-    border: 1px solid var(--border-strong);
-    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-page);
     color: var(--text-secondary);
     cursor: pointer;
-    transition: border-color 0.15s ease, color 0.15s ease;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
   }
 
   .df-btn:hover {
@@ -80,9 +89,38 @@ const figId = id.startsWith('fig-') ? id : `fig-${id}`;
     color: var(--accent);
   }
 
+  .df-btn.is-copied {
+    background-color: var(--pass-bg);
+    border-color: var(--pass-border);
+    color: var(--pass-fg);
+  }
+
   .df-btn--primary {
     border-color: var(--accent-border);
     background-color: var(--accent-soft);
     color: var(--accent);
+  }
+
+  .df-btn--primary:hover {
+    background-color: var(--accent-solid-bg);
+    border-color: var(--accent-solid-bg);
+    color: var(--accent-solid-fg);
+  }
+
+  .df-caption {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+
+  .df-caption-tag {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.08rem 0.4rem;
+    border-radius: 4px;
+    background-color: var(--bg-subtle);
+    color: var(--text-secondary);
+    flex-shrink: 0;
   }
 </style>

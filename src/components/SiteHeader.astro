@@ -13,7 +13,11 @@ const NAV_LINKS = [
   { label: '知识体系', href: withBase('/knowledge/'), match: (p: string) => p.startsWith('/knowledge') },
   { label: '实战真题', href: withBase('/questions/'), match: (p: string) => p.startsWith('/questions') },
   { label: '生产案例', href: withBase('/cases/'), match: (p: string) => p.startsWith('/cases') },
-  { label: '考点检索', href: withBase('/priority-index/'), match: (p: string) => p.startsWith('/priority-index') },
+  {
+    label: '全站索引',
+    href: withBase('/explorer/'),
+    match: (p: string) => p.startsWith('/explorer') || p.startsWith('/priority-index'),
+  },
 ];
 ---
 
@@ -36,11 +40,11 @@ const NAV_LINKS = [
 
       <a href={withBase('/')} class="brand-link flex items-center gap-2.5 min-w-0">
         <svg class="shrink-0" width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-          <rect width="64" height="64" rx="14" fill="var(--accent)" />
-          <circle cx="32" cy="18" r="5" fill="var(--bg-page)" />
-          <circle cx="19" cy="44" r="5" fill="#5eead4" />
-          <circle cx="45" cy="44" r="5" fill="var(--bg-page)" />
-          <path d="M29.4 22.4L21.6 39.6M34.6 22.4L42.4 39.6M24 44H40" stroke="var(--bg-page)" stroke-width="2.6" stroke-linecap="round" />
+          <rect width="64" height="64" rx="14" fill="var(--brand-mark-bg)" />
+          <circle cx="32" cy="18" r="5" fill="var(--brand-mark-fg)" />
+          <circle cx="19" cy="44" r="5" fill="var(--brand-mark-accent)" />
+          <circle cx="45" cy="44" r="5" fill="var(--brand-mark-fg)" />
+          <path d="M29.4 22.4L21.6 39.6M34.6 22.4L42.4 39.6M24 44H40" stroke="var(--brand-mark-fg)" stroke-width="2.6" stroke-linecap="round" />
         </svg>
         <span class="truncate text-sm sm:text-[15px] font-bold tracking-tight" style="color: var(--text-primary)">
           AI Agent 面试指南
@@ -49,7 +53,7 @@ const NAV_LINKS = [
     </div>
 
     <!-- Center: 5 primary navigation links -->
-    <nav class="hidden lg:flex items-center gap-1" aria-label="主导航">
+    <nav class="hidden lg:flex h-full items-stretch gap-1" aria-label="主导航">
       {NAV_LINKS.map((item) => {
         const active = item.match(currentPath);
         return (
@@ -64,7 +68,7 @@ const NAV_LINKS = [
       })}
     </nav>
 
-    <!-- Right: Search + Global P0 Toggle + Theme Toggle -->
+    <!-- Right: Search + GitHub Repo + Theme Toggle -->
     <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
       <button
         type="button"
@@ -76,22 +80,24 @@ const NAV_LINKS = [
           <circle cx="11" cy="11" r="7" />
           <path d="m20 20-3.5-3.5" />
         </svg>
-        <span class="hidden sm:inline text-xs">搜索考点</span>
+        <span class="hidden sm:inline text-xs">搜索文档或真题…</span>
         <kbd class="hidden md:inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-mono">
           ⌘K
         </kbd>
       </button>
 
-      <button
-        type="button"
-        class="header-p0-btn"
-        data-p0-toggle
-        aria-pressed="false"
-        title="开启后全局聚焦 P0 核心必考内容"
+      <a
+        href="https://github.com/liukun2634/ai-agent-interview-guide"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="header-icon-btn hidden sm:inline-flex"
+        aria-label="访问 GitHub 仓库"
+        title="GitHub 仓库"
       >
-        <span class="p0-indicator" aria-hidden="true">●</span>
-        <span>仅看 P0</span>
-      </button>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+        </svg>
+      </a>
 
       <button
         type="button"
@@ -176,37 +182,48 @@ const NAV_LINKS = [
   }
 
   .header-nav-link {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
     font-size: 0.875rem;
     font-weight: 500;
     color: var(--text-secondary);
-    padding: 0.42rem 0.78rem;
-    border-radius: 7px;
-    transition: background-color 0.15s ease, color 0.15s ease;
+    padding: 0 0.85rem;
+    transition: color 0.15s ease;
   }
 
   .header-nav-link:hover {
     color: var(--text-primary);
-    background-color: var(--bg-subtle);
   }
 
   .header-nav-link.is-active {
     color: var(--accent);
-    background-color: var(--accent-soft);
     font-weight: 600;
+  }
+
+  .header-nav-link.is-active::after {
+    content: "";
+    position: absolute;
+    left: 0.65rem;
+    right: 0.65rem;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background-color: var(--accent);
   }
 
   .header-search-btn {
     display: inline-flex;
     align-items: center;
-    gap: 0.45rem;
-    height: 34px;
-    padding: 0 0.65rem;
+    gap: 0.48rem;
+    height: 36px;
+    padding: 0 0.72rem;
     border-radius: 8px;
     border: 1px solid var(--border-strong);
     background-color: var(--bg-surface);
     color: var(--text-muted);
     cursor: pointer;
-    transition: border-color 0.15s ease, color 0.15s ease;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
   }
 
   .header-search-btn:hover {
@@ -220,45 +237,12 @@ const NAV_LINKS = [
     color: var(--text-muted);
   }
 
-  .header-p0-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    height: 34px;
-    padding: 0 0.72rem;
-    border-radius: 8px;
-    border: 1px solid var(--border-strong);
-    background-color: var(--bg-surface);
-    color: var(--text-secondary);
-    font-size: 0.78rem;
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: all 0.15s ease;
-  }
-
-  .header-p0-btn:hover {
-    border-color: var(--p0-border);
-    color: var(--p0-fg);
-  }
-
-  .header-p0-btn .p0-indicator {
-    color: var(--p0-fg);
-    font-size: 0.7rem;
-  }
-
-  .header-p0-btn.is-active {
-    background-color: var(--p0-bg);
-    border-color: var(--p0-border);
-    color: var(--p0-fg);
-  }
-
   .header-icon-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     border-radius: 8px;
     border: 1px solid var(--border-subtle);
     background-color: var(--bg-surface);

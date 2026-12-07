@@ -52,6 +52,7 @@
 
   <!-- Canvas -->
   <rect
+    class="diag-canvas-bg"
     x="1"
     y="1"
     width="918"
@@ -62,11 +63,11 @@
     stroke-width="1"
   />
 
-  <!-- Title Bar -->
-  <text x="26" y="31" font-size="15.5" font-weight="700" fill="var(--text-primary)">
-    上下文内存布局与 KV Cache 前缀稳定性
+  <!-- Blueprint Header -->
+  <text x="26" y="30" font-size="11.5" font-weight="700" letter-spacing="0.06em" class="diag-mono" fill="var(--accent)">
+    BLUEPRINT 02 · CONTEXT MEMORY &amp; KV CACHE
   </text>
-  <text x="894" y="31" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
+  <text x="894" y="30" text-anchor="end" font-size="11.5" fill="var(--text-muted)">
     Prefix-Stable Append-Only 布局 vs 头部扰动全量 Cache Miss
   </text>
   <line x1="24" y1="44" x2="896" y2="44" stroke="var(--border-subtle)" stroke-width="1" />
@@ -174,12 +175,12 @@
     Thinking + Output
   </text>
 
-  <!-- Compaction Threshold Vertical Dashed Line -->
+  <!-- Compaction Threshold Vertical Dashed Line (stops cleanly at y2=188 above card at y=194) -->
   <line
     x1="736"
     y1="90"
     x2="736"
-    y2="206"
+    y2="188"
     stroke="var(--diag-exec-stroke)"
     stroke-width="2"
     stroke-dasharray="5 3"
@@ -277,8 +278,8 @@
     每轮对话都被迫重新执行全量 Prefill 计算 · 延迟暴涨 · Input 账单翻倍
   </text>
 
-  <!-- Fix Rules Strip -->
-  <rect x="44" y="390" width="832" height="34" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-guard-stroke)" stroke-width="1.2" stroke-dasharray="4 3" />
+  <!-- Fix Rules Strip (neutral teal engineering bar, not purple guard-dashed) -->
+  <rect x="44" y="390" width="832" height="34" rx="7" fill="var(--diag-node-fill)" stroke="var(--diag-control-stroke)" stroke-opacity="0.65" stroke-width="1.3" />
   <text x="460" y="411" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-primary)">
     工程修正：① 动态时间戳/会话元数据放到最新 User 消息尾部   ② 锁定 Tools 排序   ③ 禁用工具改用状态掩码而非删除定义
   </text>
@@ -311,12 +312,3 @@
     <text x="488" y="11" font-size="11" fill="var(--text-muted)">预留缓冲 / 治理规范</text>
   </g>
 </svg>
-
-<style>
-  .kv-cache-svg {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-  .diag-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-</style>

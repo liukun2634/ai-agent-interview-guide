@@ -1,0 +1,781 @@
+---
+title: "手写题：实现流式 SSE 增量拼接、并行 Tool Call 分片重组与截断容错的协议解析器"
+shortTitle: "手写流式并行 Tool Call 解析器"
+summary: "不依赖任何 SDK 黑盒，先以 5 个关键澄清问题对齐 TCP 粘包拆包、交错索引重组与截断安全边界，再用 TypeScript 与 Python 手写支持任意分块切分、多工具交错分片重组、截断拒发与只读早派发的流式协议解析器。"
+order: 17
+estimatedMinutes: 22
+tags:
+  - SSE协议解析
+  - 流式Tool Call
+  - 粘包拆包
+  - 截断容错
+  - TypeScript & Python
+questionType: coding
+domain: 01-runtime
+targetLevels:
+  - L4
+  - L5
+interviewerSignal: "考察候选人是否真正处理过生产级流式大模型响应的底层协议边界：UTF-8 多字节跨块拆分、SSE 多行与注释帧、交错并行 tool_calls 分片重组、length 截断防脏写以及只读早派发优化。"
+codeLanguages:
+  - ts
+  - python
+relatedKnowledge:
+  - 01-runtime/agent-loop
+  - 01-runtime/structured-output-and-control
+  - 07-observability-ops/latency-cost-reliability
+relatedQuestions:
+  - coding/q06-bare-metal-agent-loop
+  - conceptual/q15-reasoning-models-and-schema-tax
+  - debugging/q19-long-session-constraint-drift
+relatedCases:
+  - coding-agent
+  - postmortems
+postmortems:
+  - PM-08
+---
+
+import SignalCard from '@components/SignalCard.astro';
+import AnswerLadder from '@components/AnswerLadder.astro';
+import WeakStrongCompare from '@components/WeakStrongCompare.astro';
+import FollowupChain from '@components/FollowupChain.astro';
+import FollowupItem from '@components/FollowupItem.astro';
+
+## 面试官评估信号
+
+<SignalCard
+  passBar={[
+    '写代码前主动澄清任意 TCP 字节边界（UTF-8 多字节切分与 \\r\\n\\r\\n 粘包拆包）、SSE 注释心跳、交错并行 index 重组与截断处理语义',
+    '使用增量 UTF-8 解码器 + 缓冲行拼接正确解析 SSE 事件，支持 : keep-alive 注释、多行 data: 合并与 [DONE] 终止帧',
+    '按 tool_calls[i].index 独立累积交错到达的 id/name/arguments 字符串片段，并在 finish_reason === length 时严禁派发任何半截工具调用'
+  ]}
+  differentiators={[
+    '正确处理无参工具（arguments 为空串时仅在非截断终态下安全兜底为 {}）以及非法非对象 JSON 参数拦截',
+    '在保证安全前提下提供只读工具早派发钩子（onToolCallReady），同时明确阐述为何写副作用工具绝不能在 finish_reason 确认前提前执行',
+    '能处理流在未收到 [DONE] 或 finish_reason 时异常中断（premature EOF），绝不把半成品消息提交进对话历史制造 PM-08 悬空 tool_call_id 死锁'
+  ]}
+  redFlags={[
+    '直接对每个网络 chunk 做 chunk.toString().split("\\n\\n") 并 JSON.parse(line.slice(6))，遇到中文 UTF-8 跨块拆包或事件被切成两个 TCP 包当场崩溃',
+    '假设多个并行 tool_calls 总是串行按顺序发完第 0 个再发第 1 个，用单个变量拼接 arguments 导致不同工具参数彻底串台',
+    '看到 finish_reason === "length" 后仍强行修复半截 JSON 去执行写操作（例如退款金额被截断成部分数字），酿成严重生产事故'
+  ]}
+/>
+
+## 分层答题阶梯
+
+<AnswerLadder>
+<div slot="s30">
+
+脱离官方 SDK 手写生产级流式 Tool Call 解析器，真正的考场难点不在 `JSON.parse`，而在**把不可靠的网络字节流安全地变成强一致的协议对象**：
+
+1. **字节流与 SSE 帧解析层**：用增量 UTF-8 解码器（`TextDecoder(..., { stream: true })` / `codecs.getincrementaldecoder`）接住跨 TCP 包的多字节汉字，用持久化 `buffer` 兼容 `\r\n` 与 `\n` 拆帧，跳过 `: keep-alive` 心跳注释，用 `\n` 拼合同一事件的多行 `data:`；
+2. **交错并行 Tool Call 重组层**：按 `delta.tool_calls[k].index` 在哈希表里独立拼接 `id`、`name` 与 `arguments` 增量分片，最终按 `index` 升序组装；
+3. **截断与断流硬闸门（防 [PM-08](/cases/postmortems/#pm-08)）**：凡遇到 `finish_reason === 'length'`（或 `'max_tokens'`）或流未收到终态就异常 EOF，**无条件拒绝派发全部工具调用**（绝不执行半截写参数，也不把未配对 `tool_calls` 写入历史）；仅对明确标记完结且只读的工具开放 **Early Dispatch** 抢跑提速。
+
+</div>
+
+<div slot="s180">
+
+### 第一步：动键盘前必须向面试官确认的 5 个澄清问题
+
+1. **字节分块与 SSE 规范边界**：上游输入是原始 TCP `Uint8Array`/`bytes` 还是已切分字符串？需不需要兼容 `\r\n\r\n` 分隔、`: keep-alive` 代理保活注释行、同一事件多行 `data:` 以及多字节 UTF-8 字符被切在两个 chunk 边界的情况？
+2. **多工具交错分片格式**：并行多个工具调用时，分片是否可能以交错 `index`（例如 `0 -> 1 -> 0 -> 1`）到达，且 `id` 与 `name` 只在对应 `index` 的首个分片出现，后续分片仅带 `arguments` 增量？
+3. **截断与异常断流语义**：当 `finish_reason === "length"`（超 `max_tokens`）或 HTTP 连接中途断流无终态时，是否必须全量拒发本轮所有工具调用并向调用方返回 `truncated` / `incomplete_stream` 状态？
+4. **零参工具与非法 JSON 兜底**：某些无参工具（如 `list_tables()`）流式返回 `arguments: ""`，在正常结束时应规范化为 `{}` 还是报错？若模型吐出损坏 JSON 或非对象 JSON（如数组 `[1,2]`），如何回传结构化错误？
+5. **只读工具早派发（Early Dispatch）**：如果模型并行输出 3 个工具，第 0 个只读工具已显式收到块结束标记（或下一个 `index` 开始且参数已是完整闭合 JSON 对象），是否希望在整条流尚未结束前先通过回调触发预执行，从而把工具 RTT 隐藏在剩余流式生成时间里？
+
+### 第二步：TypeScript 无框架完整实现
+
+以下实现零外部依赖，将「字节流 SSE 拆帧」「交错并行 Tool Call 重组」「截断/断流拒发」与「只读工具安全早派发钩子」解耦为清晰可单测的状态机：
+
+```ts
+export interface ParsedToolCall {
+  index: number;
+  id: string;
+  name: string;
+  rawArguments: string;
+  args: Record<string, unknown>;
+}
+
+export interface StreamChunkDelta {
+  content?: string | null;
+  tool_calls?: Array<{
+    index: number;
+    id?: string;
+    function?: { name?: string; arguments?: string };
+    block_stop?: boolean; // 兼容显式块结束事件（如 Anthropic content_block_stop 适配层）
+  }>;
+}
+
+export interface SseChatEvent {
+  choices?: Array<{
+    delta?: StreamChunkDelta;
+    finish_reason?: string | null;
+  }>;
+}
+
+export interface AssembleOptions {
+  /** 判断工具是否只读且允许安全早派发；写工具必须返回 false */
+  isReadOnlyTool?: (toolName: string) => boolean;
+  /** 文本流式增量回调 */
+  onTextDelta?: (text: string) => void;
+  /** 只读工具就绪早派发钩子（仅当参数已完整闭合且标记只读时最多触发一次） */
+  onToolCallReady?: (call: ParsedToolCall) => void;
+}
+
+export interface AssembleResult {
+  status: 'completed' | 'tool_calls' | 'truncated' | 'incomplete_stream' | 'invalid_arguments';
+  content: string;
+  toolCalls: ParsedToolCall[];
+  finishReason: string | null;
+  invalidCalls: Array<{ index: number; id: string; name: string; rawArguments: string; error: string }>;
+}
+
+interface ToolAccumulator {
+  index: number;
+  id: string;
+  name: string;
+  rawArguments: string;
+  earlyDispatched: boolean;
+}
+
+function parseToolArgsObject(raw: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  // 仅在流正常终结后调用：空参数字符串安全兜底为零参对象 {}
+  if (trimmed === '') return { ok: true, value: {} };
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Tool arguments must decode to a JSON object' };
+    }
+    return { ok: true, value: parsed as Record<string, unknown> };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * 健壮的字节级 SSE 帧解析器：
+ * - 使用 TextDecoder({ stream: true }) 处理跨 TCP 块的多字节 UTF-8 字符
+ * - 统一规范化 \r\n 为 \n，按空行 \n\n 切分完整事件帧
+ * - 忽略 : 开头的注释心跳，支持同一事件多行 data: 用 \n 拼接
+ */
+export async function* parseSseByteStream(
+  byteStream: AsyncIterable<Uint8Array>
+): AsyncGenerator<string, void, void> {
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  const flushFrames = (): string[] => {
+    const payloads: string[] = [];
+    // 统一 CRLF 与裸 CR，确保 \r\n\r\n 与 \n\n 一致切帧
+    buffer = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+    let boundaryIdx = buffer.indexOf('\n\n');
+    while (boundaryIdx !== -1) {
+      const rawEvent = buffer.slice(0, boundaryIdx);
+      buffer = buffer.slice(boundaryIdx + 2);
+
+      const dataLines: string[] = [];
+      for (const line of rawEvent.split('\n')) {
+        if (!line || line.startsWith(':')) continue; // 忽略空行与 : keep-alive 注释
+        if (line.startsWith('data:')) {
+          const content = line.slice(5);
+          dataLines.push(content.startsWith(' ') ? content.slice(1) : content);
+        }
+      }
+      if (dataLines.length > 0) {
+        payloads.push(dataLines.join('\n'));
+      }
+      boundaryIdx = buffer.indexOf('\n\n');
+    }
+    return payloads;
+  };
+
+  for await (const chunk of byteStream) {
+    buffer += decoder.decode(chunk, { stream: true });
+    for (const payload of flushFrames()) {
+      yield payload;
+    }
+  }
+
+  // 冲刷解码器尾部残留字节与未以双换行结束的末帧
+  buffer += decoder.decode();
+  if (buffer.trim().length > 0) {
+    buffer += '\n\n';
+    for (const payload of flushFrames()) {
+      yield payload;
+    }
+  }
+}
+
+export class StreamingToolCallAssembler {
+  private contentParts: string[] = [];
+  private readonly accMap = new Map<number, ToolAccumulator>();
+  private finishReason: string | null = null;
+  private sawDone = false;
+  private lastTouchedIndex: number | null = null;
+
+  constructor(private readonly opts: AssembleOptions = {}) {}
+
+  private tryEarlyDispatch(acc: ToolAccumulator): void {
+    if (acc.earlyDispatched || !this.opts.onToolCallReady || !this.opts.isReadOnlyTool) return;
+    if (!acc.id || !acc.name || !this.opts.isReadOnlyTool(acc.name)) return;
+
+    // 仅对显式完结或已闭合的合法非空对象参数早派发；写工具因 isReadOnlyTool=false 绝不早派发
+    const trimmed = acc.rawArguments.trim();
+    if (trimmed === '' || (!trimmed.startsWith('{') || !trimmed.endsWith('}'))) return;
+    const parsed = parseToolArgsObject(trimmed);
+    if (!parsed.ok) return;
+
+    acc.earlyDispatched = true;
+    this.opts.onToolCallReady({
+      index: acc.index,
+      id: acc.id,
+      name: acc.name,
+      rawArguments: acc.rawArguments,
+      args: parsed.value,
+    });
+  }
+
+  feedSseData(data: string): void {
+    const trimmed = data.trim();
+    if (!trimmed) return;
+    if (trimmed === '[DONE]') {
+      this.sawDone = true;
+      return;
+    }
+
+    const event = JSON.parse(trimmed) as SseChatEvent;
+    const choice = event.choices?.[0];
+    if (!choice) return;
+
+    const delta = choice.delta;
+    if (delta?.content) {
+      this.contentParts.push(delta.content);
+      this.opts.onTextDelta?.(delta.content);
+    }
+
+    if (delta?.tool_calls?.length) {
+      for (const frag of delta.tool_calls) {
+        // 若新索引开启，顺势尝试对上一已闭合只读索引执行早派发
+        if (this.lastTouchedIndex !== null && this.lastTouchedIndex !== frag.index) {
+          const prev = this.accMap.get(this.lastTouchedIndex);
+          if (prev) this.tryEarlyDispatch(prev);
+        }
+
+        let acc = this.accMap.get(frag.index);
+        if (!acc) {
+          acc = {
+            index: frag.index,
+            id: frag.id ?? '',
+            name: frag.function?.name ?? '',
+            rawArguments: '',
+            earlyDispatched: false,
+          };
+          this.accMap.set(frag.index, acc);
+        } else {
+          if (frag.id) acc.id = frag.id;
+          if (frag.function?.name) acc.name += frag.function.name;
+        }
+
+        if (frag.function?.arguments) {
+          acc.rawArguments += frag.function.arguments;
+        }
+        if (frag.block_stop) {
+          this.tryEarlyDispatch(acc);
+        }
+        this.lastTouchedIndex = frag.index;
+      }
+    }
+
+    if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
+      this.finishReason = choice.finish_reason;
+    }
+  }
+
+  finalize(): AssembleResult {
+    const content = this.contentParts.join('');
+    const ordered = Array.from(this.accMap.values()).sort((a, b) => a.index - b.index);
+
+    // 铁律 1：被 max_tokens 截断时，无论是否已拼出部分工具调用，全部拒发防半截脏写！
+    if (this.finishReason === 'length' || this.finishReason === 'max_tokens') {
+      return {
+        status: 'truncated',
+        content,
+        toolCalls: [],
+        finishReason: this.finishReason,
+        invalidCalls: [],
+      };
+    }
+
+    // 铁律 2：既无 finish_reason 也无 [DONE]，属于半途网络断流，严禁派发未确认工具调用
+    if (this.finishReason === null && !this.sawDone) {
+      return {
+        status: 'incomplete_stream',
+        content,
+        toolCalls: [],
+        finishReason: null,
+        invalidCalls: [],
+      };
+    }
+
+    if (ordered.length === 0) {
+      return {
+        status: 'completed',
+        content,
+        toolCalls: [],
+        finishReason: this.finishReason,
+        invalidCalls: [],
+      };
+    }
+
+    const toolCalls: ParsedToolCall[] = [];
+    const invalidCalls: AssembleResult['invalidCalls'] = [];
+
+    for (const acc of ordered) {
+      if (!acc.id || !acc.name) {
+        invalidCalls.push({
+          index: acc.index,
+          id: acc.id,
+          name: acc.name,
+          rawArguments: acc.rawArguments,
+          error: 'Missing tool call id or function name',
+        });
+        continue;
+      }
+      const parsed = parseToolArgsObject(acc.rawArguments);
+      if (!parsed.ok) {
+        invalidCalls.push({
+          index: acc.index,
+          id: acc.id,
+          name: acc.name,
+          rawArguments: acc.rawArguments,
+          error: parsed.error,
+        });
+        continue;
+      }
+      toolCalls.push({
+        index: acc.index,
+        id: acc.id,
+        name: acc.name,
+        rawArguments: acc.rawArguments,
+        args: parsed.value,
+      });
+    }
+
+    if (invalidCalls.length > 0) {
+      return {
+        status: 'invalid_arguments',
+        content,
+        toolCalls,
+        finishReason: this.finishReason,
+        invalidCalls,
+      };
+    }
+
+    return {
+      status: 'tool_calls',
+      content,
+      toolCalls,
+      finishReason: this.finishReason,
+      invalidCalls: [],
+    };
+  }
+}
+
+export async function assembleStreamingResponse(
+  byteStream: AsyncIterable<Uint8Array>,
+  opts?: AssembleOptions
+): Promise<AssembleResult> {
+  const assembler = new StreamingToolCallAssembler(opts);
+  for await (const data of parseSseByteStream(byteStream)) {
+    assembler.feedSseData(data);
+  }
+  return assembler.finalize();
+}
+```
+
+### 第三步：Python (`asyncio`) 无框架完整实现
+
+Python 版使用标准库 `codecs.getincrementaldecoder("utf-8")()` 完美处理跨 chunk 的 UTF-8 多字节字符，其余状态机语义与 TypeScript 版严格一一对齐：
+
+```python
+from __future__ import annotations
+
+import codecs
+import json
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterable, AsyncIterator, Callable, Literal
+
+
+@dataclass(frozen=True)
+class ParsedToolCall:
+    index: int
+    id: str
+    name: str
+    raw_arguments: str
+    args: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class InvalidToolCall:
+    index: int
+    id: str
+    name: str
+    raw_arguments: str
+    error: str
+
+
+@dataclass(frozen=True)
+class AssembleResult:
+    status: Literal[
+        "completed",
+        "tool_calls",
+        "truncated",
+        "incomplete_stream",
+        "invalid_arguments",
+    ]
+    content: str
+    tool_calls: list[ParsedToolCall] = field(default_factory=list)
+    finish_reason: str | None = None
+    invalid_calls: list[InvalidToolCall] = field(default_factory=list)
+
+
+@dataclass
+class _ToolAccumulator:
+    index: int
+    id: str = ""
+    name: str = ""
+    raw_arguments: str = ""
+    early_dispatched: bool = False
+
+
+def _parse_tool_args_object(raw: str) -> tuple[dict[str, Any] | None, str | None]:
+    trimmed = raw.strip()
+    if trimmed == "":
+        return {}, None
+    try:
+        parsed = json.loads(trimmed)
+    except json.JSONDecodeError as exc:
+        return None, str(exc)
+    if not isinstance(parsed, dict):
+        return None, "Tool arguments must decode to a JSON object"
+    return parsed, None
+
+
+async def parse_sse_byte_stream(byte_stream: AsyncIterable[bytes]) -> AsyncIterator[str]:
+    """增量 UTF-8 解码 + 任意分块 SSE 事件拆帧，兼容 CRLF、多行 data: 与注释心跳。"""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    buf = ""
+
+    def extract_frames() -> list[str]:
+        nonlocal buf
+        buf = buf.replace("\r\n", "\n").replace("\r", "\n")
+        frames: list[str] = []
+        while (idx := buf.find("\n\n")) != -1:
+            raw_event = buf[:idx]
+            buf = buf[idx + 2 :]
+            data_lines: list[str] = []
+            for line in raw_event.split("\n"):
+                if not line or line.startswith(":"):
+                    continue
+                if line.startswith("data:"):
+                    val = line[5:]
+                    data_lines.append(val[1:] if val.startswith(" ") else val)
+            if data_lines:
+                frames.append("\n".join(data_lines))
+        return frames
+
+    async for chunk in byte_stream:
+        buf += decoder.decode(chunk, final=False)
+        for frame in extract_frames():
+            yield frame
+
+    buf += decoder.decode(b"", final=True)
+    if buf.strip():
+        buf += "\n\n"
+        for frame in extract_frames():
+            yield frame
+
+
+class StreamingToolCallAssembler:
+    def __init__(
+        self,
+        *,
+        is_read_only_tool: Callable[[str], bool] | None = None,
+        on_text_delta: Callable[[str], None] | None = None,
+        on_tool_call_ready: Callable[[ParsedToolCall], None] | None = None,
+    ) -> None:
+        self._is_read_only_tool = is_read_only_tool
+        self._on_text_delta = on_text_delta
+        self._on_tool_call_ready = on_tool_call_ready
+        self._content_parts: list[str] = []
+        self._acc: dict[int, _ToolAccumulator] = {}
+        self._finish_reason: str | None = None
+        self._saw_done = False
+        self._last_index: int | None = None
+
+    def _try_early_dispatch(self, acc: _ToolAccumulator) -> None:
+        if (
+            acc.early_dispatched
+            or self._on_tool_call_ready is None
+            or self._is_read_only_tool is None
+            or not acc.id
+            or not acc.name
+            or not self._is_read_only_tool(acc.name)
+        ):
+            return
+        trimmed = acc.raw_arguments.strip()
+        if not (trimmed.startswith("{") and trimmed.endswith("}")):
+            return
+        args, err = _parse_tool_args_object(trimmed)
+        if err is not None or args is None:
+            return
+        acc.early_dispatched = True
+        self._on_tool_call_ready(
+            ParsedToolCall(
+                index=acc.index,
+                id=acc.id,
+                name=acc.name,
+                raw_arguments=acc.raw_arguments,
+                args=args,
+            )
+        )
+
+    def feed_sse_data(self, data: str) -> None:
+        trimmed = data.strip()
+        if not trimmed:
+            return
+        if trimmed == "[DONE]":
+            self._saw_done = True
+            return
+
+        payload = json.loads(trimmed)
+        choices = payload.get("choices") or []
+        if not choices:
+            return
+        choice = choices[0]
+        delta = choice.get("delta") or {}
+
+        text = delta.get("content")
+        if text:
+            self._content_parts.append(text)
+            if self._on_text_delta is not None:
+                self._on_text_delta(text)
+
+        for frag in delta.get("tool_calls") or []:
+            idx = int(frag["index"])
+            if self._last_index is not None and self._last_index != idx:
+                prev = self._acc.get(self._last_index)
+                if prev is not None:
+                    self._try_early_dispatch(prev)
+
+            acc = self._acc.get(idx)
+            if acc is None:
+                acc = _ToolAccumulator(index=idx)
+                self._acc[idx] = acc
+
+            if frag.get("id"):
+                acc.id = frag["id"]
+            fn = frag.get("function") or {}
+            if fn.get("name"):
+                acc.name += fn["name"]
+            if fn.get("arguments"):
+                acc.raw_arguments += fn["arguments"]
+            if frag.get("block_stop"):
+                self._try_early_dispatch(acc)
+            self._last_index = idx
+
+        fr = choice.get("finish_reason")
+        if fr is not None:
+            self._finish_reason = str(fr)
+
+    def finalize(self) -> AssembleResult:
+        content = "".join(self._content_parts)
+        ordered = [self._acc[i] for i in sorted(self._acc)]
+
+        if self._finish_reason in ("length", "max_tokens"):
+            return AssembleResult(
+                status="truncated",
+                content=content,
+                finish_reason=self._finish_reason,
+            )
+
+        if self._finish_reason is None and not self._saw_done:
+            return AssembleResult(
+                status="incomplete_stream",
+                content=content,
+                finish_reason=None,
+            )
+
+        if not ordered:
+            return AssembleResult(
+                status="completed",
+                content=content,
+                finish_reason=self._finish_reason,
+            )
+
+        parsed_calls: list[ParsedToolCall] = []
+        invalid_calls: list[InvalidToolCall] = []
+        for acc in ordered:
+            if not acc.id or not acc.name:
+                invalid_calls.append(
+                    InvalidToolCall(
+                        acc.index, acc.id, acc.name, acc.raw_arguments, "Missing id or name"
+                    )
+                )
+                continue
+            args, err = _parse_tool_args_object(acc.raw_arguments)
+            if err is not None or args is None:
+                invalid_calls.append(
+                    InvalidToolCall(acc.index, acc.id, acc.name, acc.raw_arguments, err or "Invalid JSON")
+                )
+                continue
+            parsed_calls.append(
+                ParsedToolCall(acc.index, acc.id, acc.name, acc.raw_arguments, args)
+            )
+
+        if invalid_calls:
+            return AssembleResult(
+                status="invalid_arguments",
+                content=content,
+                tool_calls=parsed_calls,
+                finish_reason=self._finish_reason,
+                invalid_calls=invalid_calls,
+            )
+
+        return AssembleResult(
+            status="tool_calls",
+            content=content,
+            tool_calls=parsed_calls,
+            finish_reason=self._finish_reason,
+        )
+
+
+async def assemble_streaming_response(
+    byte_stream: AsyncIterable[bytes],
+    *,
+    is_read_only_tool: Callable[[str], bool] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_tool_call_ready: Callable[[ParsedToolCall], None] | None = None,
+) -> AssembleResult:
+    assembler = StreamingToolCallAssembler(
+        is_read_only_tool=is_read_only_tool,
+        on_text_delta=on_text_delta,
+        on_tool_call_ready=on_tool_call_ready,
+    )
+    async for data in parse_sse_byte_stream(byte_stream):
+        assembler.feed_sse_data(data)
+    return assembler.finalize()
+```
+
+### 第四步：复杂度与 6 条核心边界测试断言
+
+- **时间与空间复杂度**：单次流式消费总体为 $O(B)$ 线性扫描（$B$ 为总字节数）；若把大 chunk 改为增量累加列表最后 `join`，彻底避免高频字符串拼接退化；内存仅持有未切帧尾部缓冲与当前轮工具参数。
+- **面试收尾必写 6 条边界单测断言**：
+  1. **UTF-8 汉字跨 TCP 块撕裂**：把含中文参数的 SSE 字节流在 3 字节汉字第 2 字节处硬切两块 -> 断言还原零乱码（无 `\uFFFD`）；
+  2. **CRLF + `: keep-alive` 心跳 + 多行 `data:` 粘包拆包**：单个 TCP 块内混入 `: keep-alive\r\n\r\n` 与拆成两行 `data:` 的 JSON -> 断言正确拼接零误报；
+  3. **交错并行 `index` 重组**：分片按 `index = 0 -> 1 -> 0 -> 1` 交错到达且仅首片携带 `id`/`name` -> 断言最终按 `[0, 1]` 升序输出两个完全独立的参数对象；
+  4. **`finish_reason === 'length'` 严格拒发**：即便第 0 个写工具 `issue_refund` 的 JSON 恰好已完整闭合、第 1 个工具被截断 -> 断言返回 `status === 'truncated'` 且 `toolCalls === []`，绝不执行半截回合的写副作用；
+  5. **零参工具空串 `{}` 兜底 vs 非对象 JSON 拒绝**：正常 `finish_reason: "tool_calls"` 下 `arguments: ""` 规范化为 `{}`；若模型吐出 `arguments: "[1,2,3]"` 或截断串 -> 断言进入 `invalid_arguments` 收集到 `invalidCalls`；
+  6. **只读早派发隔离写工具**：配置 `isReadOnlyTool = (n) => n.startsWith('get_')`，流式依次生成 `get_order`（index 0）与 `issue_refund`（index 1）-> 断言 `onToolCallReady` 仅提前触发 `get_order` 一次，对 `issue_refund` 零提前调用。
+
+</div>
+
+<div slot="prod">
+
+### 生产上线必须补齐的 3 道协议安全防线
+
+1. **防 [PM-08](/cases/postmortems/#pm-08) 孤立 `tool_call_id` 死锁**：外层 Agent Loop 收到 `truncated`、`incomplete_stream` 或 `invalid_arguments` 时，**严禁将原始半截 `tool_calls` 写入对话历史**；若为 `invalid_arguments` 且处于可自愈回合，应按模型协议要求为每个已落盘的 `tool_call_id` 补齐结构化校验报错回执，或直接丢弃未提交回合重采样。
+2. **早派发结果去重与取消联动**：若对只读工具启用了 `onToolCallReady` 抢跑，外层执行器需把预启动的 `Promise` 缓存到 `earlyTasks.get(call.id)` 中——当整条流最终正常返回 `tool_calls` 时直接 `await` 复用结果（省掉整个只读 RTT）；如果流最终触发了 `truncated` 或网络断流，必须立即对所有已抢跑的 `earlyTasks` 触发 `AbortController.abort()` 回收下游连接。
+3. **单帧大小与非法事件上限防护**：在 SSE 缓冲区设置单事件最大字节数（例如 `maxEventBytes = 2 MiB`）与最大并行工具数上限（如 `maxToolCallsPerTurn = 32`），防止上游异常无限吐字撑爆网关 Pod 内存。
+
+</div>
+</AnswerLadder>
+
+## 平庸答法 vs 高分答法
+
+<WeakStrongCompare why="平庸答法把流式接口当普通按行切分文本处理，一遇跨块多字节 UTF-8、交错多工具或 length 截断就会在生产引发解析崩溃和脏写；高分答法从增量 UTF-8 解码、SSE 帧状态机、多索引重组、截断硬拒发到只读早派发写出完整工业级协议层。">
+<div slot="weak">
+
+```ts
+// 常见玩具写法：多字节乱码、粘包报错、并行工具串台、截断照常执行
+for await (const chunk of res.body) {
+  for (const line of new TextDecoder().decode(chunk).split('\n')) {
+    if (!line.startsWith('data: ')) continue;
+    const json = JSON.parse(line.slice(6));
+    toolArgs += json.choices[0].delta.tool_calls?.[0]?.function?.arguments ?? '';
+  }
+}
+await executeTool(JSON.parse(toolArgs));
+```
+
+*面试官扣分点*：每次循环新建无状态 `TextDecoder` 切碎中文；按单换行切分扛不住 TCP 拆包和多行 `data:`；写死 `tool_calls[0]` 彻底破坏并行多工具；不检查 `finish_reason === 'length'` 也不处理断流 EOF。
+
+</div>
+
+<div slot="strong">
+
+我会先对齐 TCP 拆包与 UTF-8 跨块、SSE 注释与多行 `data:`、交错并行 `index`、截断拒发和早派发五个协议边界，再分两层实现：底层 `parseSseByteStream` 持有持久化 `TextDecoder({ stream: true })` 与缓冲队列，统一 `\r\n` 后按 `\n\n` 严格出帧并跳过 `: keep-alive`；上层 `StreamingToolCallAssembler` 按 `index` 维护独立累加器支持交错到达，在 `finalize()` 中用 `finish_reason === 'length'` 与未见终态断流做硬闸门拒绝一切半成品工具派发，仅在正常终态下对零参工具做 `{}` 兜底，并通过 `isReadOnlyTool` 门控的 `onToolCallReady` 钩子安全释放只读早派发的延迟红利。
+
+</div>
+</WeakStrongCompare>
+
+## 多轮条件变化追问链
+
+<FollowupChain title="面试官连环追问：当约束条件变化时">
+<FollowupItem
+  round={1}
+  shift="工具返回单个超大 JSON 参数（如 write_file 写入 40KB 代码）被 max_tokens 截断"
+  question="在 Coding Agent 里，模型偶尔用 write_file 吐 40KB 代码，流式拼到 38KB 时命中 max_tokens 截断。你的解析器直接拒发了，接下来外层循环该怎么自愈，而不是让任务彻底失败？"
+>
+
+**绝不靠“自动补全右括号 `}`”强行落盘残缺代码**（那样会直接把半截损坏文件写进仓库）。正确自愈策略分三步：
+
+1. **工具层治本**：在 Coding 场景尽量用局部精准替换原语 `str_replace` 替代整文件 `write_file`，从源头把单次工具参数体积压低 80% 以上；
+2. **检测截断后自动纠偏续写**：外层 Loop 收到 `status === 'truncated'` 后，不把半截工具调用塞进历史，而是向尾部注入结构化系统提示（`上一轮因输出超长触发 max_tokens 截断，工具未执行；请将修改拆分为更小粒度的增量补丁，或分块写入`），并在预算允许时调高单轮 `max_tokens` 重试 1 次；
+3. **监控截断率**：记录 `finish_reason_length_rate` 与触发截断的工具名，高频触发即推动拆分工具参数粒度。
+
+</FollowupItem>
+
+<FollowupItem
+  round={2}
+  shift="早派发误触发风险（流式 JSON 里字符串值恰好含 } 或尚未发完顶层字段）"
+  question="你用 `trimmed.startsWith('{') && trimmed.endsWith('}')` 加 `JSON.parse` 就能早派发只读工具吗？万一工具参数有外层嵌套，模型在发完第一个对象还没发下一个 `index` 前就触发 `block_stop` 还好，但如果靠“切换 index”触发，遇到流式交错 `0 -> 1 -> 0` 时，index 0 凑巧在中间时刻是个合法子对象但其实后面还有字段怎么办？"
+>
+
+**极其老辣的协议边界追问！** 当服务端真正支持同轮多工具**交错吐片**（`0 -> 1 -> 0`）时，在缺少显式 `content_block_stop` 帧的前提下，仅仅看到切换到 `index = 1` 并不能 100% 证明 `index = 0` 已彻底结束（尽管单个合法 JSON 对象后追加字段通常会导致语法非法，但理论上尾部可能仍有空白或非标准流行为）：
+
+1. **最高可靠信号**：优先依赖服务端原生块终结帧（如 Anthropic SSE 的 `content_block_stop` 事件或 OpenAI Responses 的 `response.function_call_arguments.done` 事件）作为早派发唯一触发源——100% 确定性零误判；
+2. **无显式结束帧时的强约束兜底**：如果所用端点不吐块结束帧，只允许在满足 **① 确认只读且无副作用（幂等可安全抛弃）+ ② 满足目标工具完整必填字段 Schema 校验（所有 `required` 字段均已齐备）** 时才做乐观预取；并在最终 `finalize()` 时比对 `rawArguments` 是否发生变化——若有变化则丢弃旧预取结果重新执行。
+
+</FollowupItem>
+
+<FollowupItem
+  round={3}
+  shift="多协议适配（同时对接 OpenAI Chat、OpenAI Responses 与 Anthropic Messages SSE）"
+  question="线上网关同时接了三家厂商：OpenAI Chat 用 `data: [DONE]` + `tool_calls[i].index`，Anthropic 用 `event: content_block_start / content_block_delta / content_block_stop` 且带 `thinking` 块。如何抽象解析层避免业务代码写满 if/else？"
+>
+
+采用 **「统一事件协议（Canonical Stream Event Union）+ 轻量厂商 Frame Adapter」** 分层架构：
+
+1. **底层共用**：所有厂商共用同一个字节级 `parseSseByteStream`（扩展同时吐出 `{ eventType, data }` 二元组）；
+2. **中层无状态适配器**：为每家厂商写 40 行纯函数适配器，把厂商专属帧归一成内部统一事件流：`text_delta`、`thinking_delta`、`thinking_signature`、`tool_start(index, id, name)`、`tool_args_delta(index, fragment)`、`tool_end(index)`、`turn_end(finishReason, usage)`；
+3. **上层核心汇编器零感知厂商**：`StreamingToolCallAssembler` 只消费统一事件流，截断保护、参数校验、只读早派发与 OTel Span 埋点全部复用同一套经过严格单测的代码。
+
+</FollowupItem>
+
+<FollowupItem
+  round={4}
+  shift="端到端背压与客户端中断（用户 2 秒后点停止生成）"
+  question="前端用户看到模型开始流式吐字 2 秒后点了“停止”，但如果你的解析器还在死等上游 HTTP 响应体慢慢推完 20 秒的残余分片，服务器连接池和下游账单都在白烧，怎么优雅取消？"
+>
+
+建立**从浏览器断连到上游 LLM TCP Socket 的全链路取消传播**：
+
+1. **绑定根 `AbortSignal`**：上游 `fetch(llmUrl, { signal })` 接收联动客户端连接状态的 `AbortController.signal`；前端关闭 SSE 连接时（Node 监听 `req.on('close')`，FastAPI/ASGI 监听 `request.is_disconnected()`）立刻触发 `abort()`；
+2. **显式关闭可读流释放连接**：在 `for await (const chunk of byteStream)` 的 `finally` 块里主动调用 `reader.cancel()` / `response.aclose()`，向模型服务端发送 TCP FIN/RST 立即中止后端 GPU 继续生成未吐出的 Token；
+3. **同步回收早派发只读子任务**：同时把同一个 `signal` 传入所有由 `onToolCallReady` 提前启动的只读工具，确保取消后零孤儿协程、零泄漏连接，且不提交残缺回合到持久历史。
+
+</FollowupItem>
+</FollowupChain>

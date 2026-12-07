@@ -2,14 +2,17 @@
 title: "Agent 数据飞轮与后训练边界（Harness vs SFT/RFT/RL）"
 shortTitle: "数据飞轮与后训练边界"
 summary: "打通线上 Trace 到失败聚类、脱敏黄金集的数据飞轮，用清晰 ROI 与前置条件边界判定何时继续优化 Prompt/Harness，何时投入 SFT、RFT 或 RLVR 后训练。"
-priority: P2
 order: 13
-estimatedMinutes: 14
+estimatedMinutes: 15
+targetLevels:
+  - 'L5'
+  - 'L6'
+studyTrack: 'deep-30d'
 tags: ["数据飞轮", "后训练", "SFT", "RFT", "RLVR", "Harness工程"]
 domain: "05-eval-posttraining"
 mentalHurdle: "遇到 Agent 效果瓶颈就盲目微调模型，或永远停留在手工修补 Prompt；真正的高阶壁垒在于用生产失败分布量化判断 Harness 优化与后训练的 ROI 拐点。"
-hasCode: false
-hasMath: false
+hasCode: true
+hasMath: true
 relatedKnowledge: ["05-eval-posttraining/agent-evaluation", "07-observability-ops/observability-and-tracing", "02-tools-mcp/tool-calling-and-codeact", "07-observability-ops/latency-cost-reliability"]
 relatedQuestions: ["conceptual/q04-eval-pass-at-k", "debugging/q11-flaky-agent-regression"]
 relatedCases: ["coding-agent", "deep-research-agent", "postmortems"]
@@ -19,7 +22,6 @@ postmortems: ["PM-06"]
 import Callout from '@components/Callout.astro';
 import DecisionFlow from '@components/DecisionFlow.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
-import PriorityBlock from '@components/PriorityBlock.astro';
 
 “你们的 Agent 上线后遇到效果瓶颈，什么时候停止调 Prompt 和 Harness，什么时候决定投入 SFT 或 RL 后训练？”——这是 Staff / L6 级 AI Agent 架构面试中最经典的区分题。
 
@@ -34,7 +36,7 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 3. **PII 脱敏与环境快照固化（Anonymized Golden Set）**：剔除客户姓名、手机号、密钥、内网域名等敏感信息，同时固化执行当时的等价环境快照（Mock DB 状态、Repo Commit、冻结的检索片段）。**脱敏不能破坏语义等价性**——如果把所有订单 ID 全替换成同一个固定脱敏代号，原本测试“多订单消歧”的用例就会失去回归价值。
 4. **双轨严格隔离（Eval-First, Train-Second）**：新沉淀的黄金样本必须优先补充**只读回归评测集（Holdout Eval Set）**，其次才进入**候选训练池（Training Pool）**。切分维度必须按租户、代码仓库或时间窗口严格隔离，防止同一会话或同一业务工单的变体同时出现在训练集与测试集。
 
-<Callout type="must-know" priority="P2" title="架构铁律：先建黄金评测集，才有资格谈后训练">
+<Callout type="must-know" title="架构铁律：先建黄金评测集，才有资格谈后训练">
 如果你还无法用自动化评测准确回答“新版 Prompt 相比旧版在 `pass^k` 上涨了几个百分点、哪类失败桶降了多少”，那么投入微调只会让你失去对照组，根本无从区分模型到底是变强了还是仅仅过拟合了少数样本。
 </Callout>
 
@@ -127,7 +129,69 @@ import PriorityBlock from '@components/PriorityBlock.astro';
   ]}
 />
 
-<PriorityBlock level="P2" label="P2 架构师深水区：数据飞轮与后训练的四大高频翻车陷阱">
+## 后训练工程硬核细节：多轮 Loss Masking、盈亏平衡与异步 RLVR
+
+### 1. 多轮轨迹 SFT 必踩深坑：Observation Loss Masking
+
+在多轮 Agent 轨迹上做 SFT/RFT 时，一条样本依次交错着 `system`、`user`、`assistant(thought + tool_call)` 与 `tool_result`。如果直接拿普通单轮微调脚本对整条序列算交叉熵损失，模型不仅在学怎么调工具，还在**拼命拟合外部工具返回的 JSON 日志、报错栈和随机 UUID**——上线后会出现灾难性副作用：**模型学会在回复里直接脑补并伪造 `tool_result` 块**！
+
+正确做法是严格执行 **Observation Loss Masking**：仅对 `assistant` 产出的 token（思考、工具调用参数、最终回答及结束符）计算梯度，将 `system`、`user` 以及所有 `tool_result` 的标签全部掩码为 `-100`（PyTorch CrossEntropy 忽略值）：
+
+```python
+IGNORE_INDEX = -100
+
+def build_masked_trajectory_labels(
+    messages: list[dict], tokenizer
+) -> tuple[list[int], list[int]]:
+    """
+    多轮 Agent 轨迹预处理：仅对 assistant 决策与回复 token 计算 Loss，
+    将 system / user / tool_result 全部置为 IGNORE_INDEX，防止模型学会幻觉伪造工具输出。
+    """
+    input_ids: list[int] = []
+    labels: list[int] = []
+
+    for msg in messages:
+        role = msg["role"]
+        # 按模型实际 Chat Template 编码单条消息边界
+        turn_ids = tokenizer.encode_turn(role, msg["content"], msg.get("tool_calls"))
+        input_ids.extend(turn_ids)
+
+        if role == "assistant":
+            labels.extend(turn_ids)
+        else:
+            # system / user / tool 观测由外部环境产生，绝不纳入生成梯度
+            labels.extend([IGNORE_INDEX] * len(turn_ids))
+
+    return input_ids, labels
+```
+
+### 2. SFT 蒸馏盈亏平衡账本（Distillation Break-Even Economics）
+
+高阶面试常问：“业务上什么时候把旗舰 API 蒸馏成自托管 32B 模型才真正省钱？”不能只比单 Million Token 纸面价格，必须把**常驻 GPU 集群固定折旧**与**模型换代重蒸馏税**算进总拥有成本（TCO）。
+
+设月度请求量为 $Q$，采用高缓存命中（85% Prefix Cache）的前沿 API 单次任务成本为 $c_{\text{api}}$；自托管 32B 推理集群（含高可用双副本与峰值冗余）月度固定算力与运维成本为 $F_{\text{gpu}}$、单次边际电费/扩容费为 $c_{\text{self}}$，加上按季度重跑数据管线与重训摊销的月度模型迭代税 $T_{\text{upgrade}}$，则自托管蒸馏实现正向 ROI 的盈亏平衡门限为：
+
+$$
+Q \cdot c_{\text{api}} > F_{\text{gpu}} + T_{\text{upgrade}} + Q \cdot c_{\text{self}} \iff Q > \frac{F_{\text{gpu}} + T_{\text{upgrade}}}{c_{\text{api}} - c_{\text{self}}}
+$$
+
+代入一组真实企业量级估算：假设双机 8×H100/H200 高可用推理与监控月固定成本 $F_{\text{gpu}} \approx 22{,}000\text{ 美元}$、季度重训迭代摊销 $T_{\text{upgrade}} \approx 3{,}000\text{ 美元/月}$；开启 85% KV Cache 后，前沿 API 单任务均值已压到 $c_{\text{api}} = 0.025\text{ 美元}$，自托管边际接近 $c_{\text{self}} \approx 0.003\text{ 美元}$。则月度盈亏平衡点高达：
+
+$$
+Q_{\text{break-even}} \approx \frac{25{,}000}{0.025 - 0.003} \approx 1.14 \times 10^6 \text{ runs/month} \quad (\approx 3.8\text{ 万次/天})
+$$
+
+这意味着在**日活几千次的早中期产品上盲目自建 32B 蒸馏集群，往往比吃满 Prompt Cache 的前沿 API 更贵且效果更差**；只有当业务进入数万至数十万日请求、或受限于严格本地私有化部署与亚秒级硬 SLA 时，蒸馏才真正释放 5×–15× 的规模杠杆。
+
+### 3. RLVR 步数效率塑形奖励与异步 Rollout 架构
+
+在多轮 Agent 的 RLVR（如 GRPO）训练中，如果只给最终成败的二元结果奖励 $R_{\text{outcome}} \in \{0, 1\}$，模型很容易学出“不管三七二十一先调 15 次工具把仓库翻个底朝天”的冗长轨迹。工程上常加入温和的**步数效率塑形惩罚（Step-Efficiency Shaped Reward）**：
+
+$$
+R(\tau) = R_{\text{outcome}}(\tau) - \lambda \max\bigl(0,\; \text{steps}(\tau) - S_{\text{target}}\bigr)
+$$
+
+其中 $S_{\text{target}}$ 为该类任务的目标步数上限，$\lambda > 0$ 控制惩罚斜率（通常取远小于 $1$ 的小系数，确保“多花 2 步做对”永远优于“省步数但做错”）。同时在系统架构上，由于单次多轮工具/单测沙箱 Rollout 耗时从数秒到数分钟不等、方差极大，必须采用**解耦式异步 Rollout 架构**——推理采样池（vLLM/SGLang）+ 弹性沙箱集群异步并行产出轨迹写入回放缓冲池，Trainer GPU 持续拉取满批轨迹执行 GRPO 策略更新并周期性同步权重，彻底避免最慢的 1 个单测沙箱把整群训练卡拖入空转等待。
 
 ## 数据飞轮的四大高频翻车陷阱
 
@@ -157,8 +221,6 @@ import PriorityBlock from '@components/PriorityBlock.astro';
 
 **防控手段**：在 SFT/RFT 训练配比中保留 10%–20% 的通用指令遵循、工具拒调（Irrelevance / Abstention）与安全对抗回放数据；发布前不仅跑领域黄金集，必须同时过一遍安全红队集与通用格式遵循回归集。
 
-</PriorityBlock>
-
-<Callout type="pitfall" priority="P2" title="80% 的线上收益来自工具设计与 Harness，别把微调当成逃避工程苦活的捷径">
+<Callout type="pitfall" title="80% 的线上收益来自工具设计与 Harness，别把微调当成逃避工程苦活的捷径">
 如果一个 Agent 在前沿旗舰模型上都跑不稳，绝大多数时候问题出在模糊的业务规则、缺失的状态反馈或混乱的上下文管理，而不是缺一次 LoRA 微调。把 Harness 打磨到清晰、可观测、可回归之后，再让后训练作为成本、延迟或极端可靠性的倍增器进场。
 </Callout>
