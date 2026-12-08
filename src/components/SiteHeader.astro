@@ -68,7 +68,7 @@ const NAV_LINKS = [
       })}
     </nav>
 
-    <!-- Right: Search + GitHub Repo + Theme Toggle -->
+    <!-- Right: Search + Prominent GitHub Star Button + Theme Toggle -->
     <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
       <button
         type="button"
@@ -80,7 +80,7 @@ const NAV_LINKS = [
           <circle cx="11" cy="11" r="7" />
           <path d="m20 20-3.5-3.5" />
         </svg>
-        <span class="hidden sm:inline text-xs">搜索文档或真题…</span>
+        <span class="hidden sm:inline text-xs">搜索</span>
         <kbd class="hidden md:inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-mono">
           ⌘K
         </kbd>
@@ -90,13 +90,19 @@ const NAV_LINKS = [
         href="https://github.com/liukun2634/ai-agent-interview-guide"
         target="_blank"
         rel="noopener noreferrer"
-        class="header-icon-btn hidden sm:inline-flex"
-        aria-label="访问 GitHub 仓库"
-        title="GitHub 仓库"
+        class="header-star-btn"
+        data-github-star-btn
+        aria-label="在 GitHub 上为项目点 Star"
+        title="觉得有帮助？去 GitHub 点个 Star"
       >
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <svg class="hidden sm:block shrink-0" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
         </svg>
+        <svg class="star-glyph shrink-0" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2.4l2.92 5.92 6.53.95-4.72 4.6 1.11 6.51L12 17.3l-5.84 3.08 1.11-6.51-4.72-4.6 6.53-.95L12 2.4z" />
+        </svg>
+        <span class="hidden sm:inline">Star on GitHub</span>
+        <span class="sm:hidden">Star</span>
       </a>
 
       <button
@@ -158,6 +164,17 @@ const NAV_LINKS = [
         })}
         <a href={withBase('/guides/')} class:list={['mobile-top-link', currentPath.startsWith('/guides') && 'is-active']}>
           备考路线
+        </a>
+        <a
+          href="https://github.com/liukun2634/ai-agent-interview-guide"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="header-star-btn mt-2 w-full justify-center"
+        >
+          <svg class="star-glyph shrink-0" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2.4l2.92 5.92 6.53.95-4.72 4.6 1.11 6.51L12 17.3l-5.84 3.08 1.11-6.51-4.72-4.6 6.53-.95L12 2.4z" />
+          </svg>
+          <span>Star on GitHub</span>
         </a>
       </nav>
 
@@ -243,7 +260,52 @@ const NAV_LINKS = [
     justify-content: center;
     width: 36px;
     height: 36px;
+   
+
+  .header-star-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    height: 36px;
+    padding: 0 0.78rem;
     border-radius: 8px;
+    border: 1px solid #1a1816;
+    background-color: #1a1816;
+    color: #faf9f6;
+    font-size: 0.8rem;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    text-decoration: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  }
+
+  .header-star-btn:hover {
+    background-color: #2e2a26;
+    border-color: #2e2a26;
+    color: #ffffff;
+    transform: translateY(-0.5px);
+  }
+
+  .header-star-btn .star-glyph {
+    color: #fbbf24;
+  }
+
+  :global(:root[data-theme='dark']) .header-star-btn {
+    background-color: #f4f2ee;
+    border-color: #f4f2ee;
+    color: #161513;
+  }
+
+  :global(:root[data-theme='dark']) .header-star-btn:hover {
+    background-color: #ffffff;
+    border-color: #ffffff;
+    color: #111110;
+  }
+
+  :global(:root[data-theme='dark']) .header-star-btn .star-glyph {
+    color: #d97706;
+  } border-radius: 8px;
     border: 1px solid var(--border-subtle);
     background-color: var(--bg-surface);
     color: var(--text-secondary);

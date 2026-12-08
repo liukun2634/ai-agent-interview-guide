@@ -14,7 +14,7 @@ interface Props {
 
 const {
   title,
-  description = '面向工程实战的 AI Agent 面试知识库：8 大核心知识域、14 道高频真题与生产级故障复盘。',
+  description = '面向工程实战的 AI Agent 面试知识库：8 大核心知识域、20 道高频真题与生产级故障复盘。',
   hasSidebar = false,
   isHome = false,
 } = Astro.props;
@@ -86,8 +86,12 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
             href="https://github.com/liukun2634/ai-agent-interview-guide"
             target="_blank"
             rel="noopener noreferrer"
+            class="footer-star-pill inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold"
           >
-            GitHub 仓库 ↗
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="#d97706" aria-hidden="true">
+              <path d="M12 2.4l2.92 5.92 6.53.95-4.72 4.6 1.11 6.51L12 17.3l-5.84 3.08 1.11-6.51-4.72-4.6 6.53-.95L12 2.4z" />
+            </svg>
+            <span>Star on GitHub</span>
           </a>
         </div>
       </div>
@@ -209,5 +213,17 @@ const canonical = canonicalUrl(Astro.url.pathname, Astro.site);
     border-color: var(--accent);
     color: var(--accent);
     background-color: var(--bg-surface);
+  }
+
+  .footer-star-pill {
+    border-color: var(--border-strong);
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .footer-star-pill:hover {
+    border-color: var(--accent);
+    color: var(--accent);
   }
 </style>

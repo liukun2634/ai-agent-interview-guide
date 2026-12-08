@@ -146,12 +146,13 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     const darkBtnColors = await page.evaluate(() => {
       const heroCta = document.querySelector('.hero-cta-primary');
       const mapCta = document.querySelector('.map-preview-cta');
+      const starBtn = document.querySelector('[data-github-star-btn]');
       const read = (el) => {
         if (!el) return null;
         const st = getComputedStyle(el);
         return { bg: st.backgroundColor, fg: st.color };
       };
-      return { hero: read(heroCta), map: read(mapCta) };
+      return { hero: read(heroCta), map: read(mapCta), star: read(starBtn) };
     });
     for (const [label, pair] of Object.entries(darkBtnColors)) {
       assert.ok(pair, `${label} CTA should exist in DOM`);

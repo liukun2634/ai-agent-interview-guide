@@ -35,42 +35,39 @@ const clientDomains = domains.map((d) => ({
 const firstDomain = clientDomains[0];
 ---
 
-<section class="homepage-map surface-card p-4 sm:p-6" data-homepage-map data-active-mode="all">
-  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+<section class="homepage-map" data-homepage-map data-active-mode="all">
+  <div class="flex flex-wrap items-end justify-between gap-3 mb-4">
     <div>
-      <div class="font-mono text-[11px] font-semibold uppercase tracking-wider mb-1" style="color: var(--accent)">
-        SYSTEM ARCHITECTURE MAP · 8 DOMAINS
-      </div>
-      <h2 class="text-lg font-bold tracking-tight m-0" style="color: var(--text-primary)">
-        AI Agent 工程生命周期全景图
+      <h2 class="text-lg sm:text-xl font-bold tracking-tight m-0" style="color: var(--text-primary)">
+        工程生命周期全景图
       </h2>
-      <p class="text-xs sm:text-sm m-0 mt-0.5" style="color: var(--text-muted)">
-        顶行聚焦执行闭环（01–04），底行覆盖生产保障与反哺（05–08），按需切换视角定位复习面
+      <p class="text-xs sm:text-sm m-0 mt-1" style="color: var(--text-muted)">
+        点击任意模块直达专题，或按执行闭环 / 生产保障切换视角
       </p>
     </div>
 
-    <div class="map-mode-group inline-flex rounded-lg border p-1" role="group" aria-label="架构视角切换">
+    <div class="map-mode-group inline-flex rounded-lg border p-0.5" role="group" aria-label="架构视角切换">
       <button type="button" class="map-mode-btn is-active" data-map-mode="all" aria-pressed="true">
-        全景架构
+        全景
       </button>
       <button type="button" class="map-mode-btn" data-map-mode="execution" aria-pressed="false">
-        核心执行面 01–04
+        执行面 01–04
       </button>
       <button type="button" class="map-mode-btn" data-map-mode="assurance" aria-pressed="false">
-        生产保障面 05–08
+        保障面 05–08
       </button>
     </div>
   </div>
 
   <!-- Desktop Interactive SVG Map (>= 768px) -->
-  <div class="hidden md:block">
-    <div class="overflow-hidden rounded-xl border" style="border-color: var(--border-subtle); background-color: var(--diag-canvas)">
+  <div class="hidden md:block surface-card overflow-hidden">
+    <div style="background-color: var(--diag-canvas)">
       <HomepageLifecycleSvg domains={svgDomains} />
     </div>
 
-    <!-- Live Hover / Focus Preview Strip -->
+    <!-- Clean Single-Line Preview Bar -->
     {firstDomain && (
-      <div class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3" style="background-color: var(--bg-subtle); border-color: var(--border-subtle)">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-2.5" style="background-color: var(--bg-surface); border-color: var(--border-subtle)">
         <div class="flex flex-wrap items-center gap-2.5 min-w-0">
           <span class="meta-chip meta-chip--code" data-preview-plane>
             {firstDomain.num} · 执行面
@@ -78,7 +75,7 @@ const firstDomain = clientDomains[0];
           <strong class="text-sm font-semibold" style="color: var(--text-primary)" data-preview-title>
             {firstDomain.label}
           </strong>
-          <span class="text-xs sm:text-sm" style="color: var(--text-secondary)" data-preview-tagline>
+          <span class="text-xs" style="color: var(--text-muted)" data-preview-tagline>
             {firstDomain.tagline}
           </span>
         </div>
@@ -88,10 +85,10 @@ const firstDomain = clientDomains[0];
           </span>
           <a
             href={firstDomain.href}
-            class="map-preview-cta inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
+            class="map-preview-cta inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold"
             data-preview-link
           >
-            进入该域 →
+            进入 →
           </a>
         </div>
       </div>

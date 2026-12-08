@@ -8,15 +8,11 @@ const { itemId, showRecallToggle = false } = Astro.props;
 ---
 
 <div
-  class="recall-progress-bar flex flex-wrap items-center justify-between gap-2.5 py-2.5 my-4 border-y"
-  style="border-color: var(--border-subtle)"
+  class="recall-progress-bar flex flex-wrap items-center justify-between gap-2"
   data-progress-bar
   data-item-id={itemId}
 >
-  <div class="flex flex-wrap items-center gap-2">
-    <span class="hidden sm:inline text-xs font-medium" style="color: var(--text-muted)">
-      学习记录
-    </span>
+  <div class="flex flex-wrap items-center gap-1.5">
     <button
       type="button"
       class="rp-btn rp-btn--mastered"
@@ -33,25 +29,21 @@ const { itemId, showRecallToggle = false } = Astro.props;
       aria-pressed="false"
     >
       <span aria-hidden="true">⚑</span>
-      <span>重点标记</span>
+      <span>标记复习</span>
     </button>
   </div>
 
   {showRecallToggle && (
-    <div class="flex items-center gap-2.5">
-      <button
-        type="button"
-        class="rp-btn rp-btn--recall"
-        data-recall-toggle
-        aria-pressed="false"
-      >
-        <span class="rp-dot" aria-hidden="true"></span>
-        <span>自测遮罩</span>
-      </button>
-      <span class="hidden md:inline text-xs" style="color: var(--text-muted)">
-        开启后先口述再点击揭晓
-      </span>
-    </div>
+    <button
+      type="button"
+      class="rp-btn rp-btn--recall"
+      data-recall-toggle
+      aria-pressed="false"
+      title="开启后模糊答案，先口述再点击揭晓"
+    >
+      <span class="rp-dot" aria-hidden="true"></span>
+      <span>自测遮罩</span>
+    </button>
   )}
 </div>
 
@@ -59,17 +51,17 @@ const { itemId, showRecallToggle = false } = Astro.props;
   .rp-btn {
     display: inline-flex;
     align-items: center;
-    gap: 0.36rem;
-    min-height: 36px;
-    font-size: 0.78rem;
+    gap: 0.34rem;
+    min-height: 30px;
+    font-size: 0.75rem;
     font-weight: 600;
-    padding: 0.34rem 0.72rem;
-    border-radius: 7px;
+    padding: 0.22rem 0.62rem;
+    border-radius: 6px;
     border: 1px solid var(--border-subtle);
-    background-color: transparent;
+    background-color: var(--bg-surface);
     color: var(--text-secondary);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: all 0.14s ease;
   }
 
   .rp-btn:hover {

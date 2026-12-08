@@ -239,7 +239,6 @@ a:hover {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
 }
 
 .surface-subtle {
@@ -837,7 +836,7 @@ pre.astro-code {
 }
 
 /* ==========================================================================
-   Sidebar Mastery Dots
+   Sidebar Mastery Dots (Quiet: only visible when marked)
    ========================================================================== */
 
 .progress-dot {
@@ -846,8 +845,8 @@ pre.astro-code {
   border-radius: 999px;
   flex-shrink: 0;
   background-color: transparent;
-  border: 1.5px solid var(--border-strong);
-  opacity: 0.42;
+  border: 1.5px solid transparent;
+  opacity: 0;
   transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
 }
 

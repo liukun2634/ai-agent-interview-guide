@@ -69,6 +69,8 @@ const currentHref = withBase(`/${collection}/${entryId}/`);
 const parentBreadcrumbs = breadcrumbs.length > 1 ? breadcrumbs.slice(0, -1) : breadcrumbs;
 const levelText = formatLevels(targetLevels);
 const codeText = formatCodeLanguages(codeLanguages);
+const leadText = mentalHurdle || interviewerSignal || description;
+const leadPrefix = mentalHurdle ? '核心难点：' : interviewerSignal ? '考察重点：' : '';
 ---
 
 <BaseLayout title={title} description={description} hasSidebar={true}>
@@ -85,71 +87,56 @@ const codeText = formatCodeLanguages(codeLanguages);
     <!-- Center Editorial Column -->
     <div class="doc-main-col">
       <div class="doc-article-shell">
-        <!-- Parent-only Breadcrumb Trail -->
-        {parentBreadcrumbs.length > 0 && (
-          <nav class="doc-header mb-3 flex flex-wrap items-center gap-1.5 text-xs" style="color: var(--text-muted)" aria-label="面包屑导航">
-            {parentBreadcrumbs.map((crumb, idx) => (
-              <>
-                {idx > 0 && <span aria-hidden="true">/</span>}
-                {crumb.href ? (
-                  <a href={crumb.href} class="hover:underline" style="color: var(--text-muted)">
-                    {crumb.label}
-                  </a>
-                ) : (
-                  <span style="color: var(--text-secondary)">{crumb.label}</span>
-                )}
-              </>
-            ))}
-          </nav>
-        )}
+        <!-- Streamlined Top Header: Breadcrumb + Meta on 1 line, H1, 1-line focus, slim actions -->
+        <header class="doc-header pb-4 mb-5 border-b" style="border-color: var(--border-subtle)">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs mb-2.5" style="color: var(--text-muted)">
+            {parentBreadcrumbs.length > 0 && (
+              <nav class="flex flex-wrap items-center gap-1.5" aria-label="面包屑导航">
+                {parentBreadcrumbs.map((crumb, idx) => (
+                  <>
+                    {idx > 0 && <span aria-hidden="true">/</span>}
+                    {crumb.href ? (
+                      <a href={crumb.href} class="hover:underline" style="color: var(--text-muted)">
+                        {crumb.label}
+                      </a>
+                    ) : (
+                      <span style="color: var(--text-secondary)">{crumb.label}</span>
+                    )}
+                  </>
+                ))}
+              </nav>
+            )}
 
-        <!-- Document Header -->
-        <header class="doc-header pb-4">
-          <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs mb-2.5" style="color: var(--text-muted)">
-            {metaPill && (
-              <span class="font-semibold" style="color: var(--accent)">{metaPill}</span>
-            )}
-            {metaPill && levelText && <span aria-hidden="true">·</span>}
-            {levelText && (
-              <span class="font-mono font-semibold" style="color: var(--text-secondary)">{levelText}</span>
-            )}
-            {(metaPill || levelText) && <span aria-hidden="true">·</span>}
-            <span class="font-mono">约 {estimatedMinutes} 分钟</span>
-            {codeText && (
-              <span class="meta-chip meta-chip--code">{codeText}</span>
-            )}
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {metaPill && <span class="font-medium" style="color: var(--accent)">{metaPill}</span>}
+              {levelText && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span class="font-mono" style="color: var(--text-secondary)">{levelText}</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span class="font-mono">约 {estimatedMinutes} 分钟</span>
+              {codeText && <span class="meta-chip meta-chip--code">{codeText}</span>}
+            </div>
           </div>
 
-          <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight m-0 mb-2.5" style="color: var(--text-primary)">
+          <h1 class="text-2xl sm:text-[1.85rem] font-extrabold tracking-tight leading-snug m-0 mb-2" style="color: var(--text-primary)">
             {title}
           </h1>
 
-          <p class="text-sm sm:text-[15.5px] leading-relaxed m-0" style="color: var(--text-secondary)">
-            {description}
-          </p>
-
-          {(mentalHurdle || interviewerSignal) && (
-            <div class="doc-focus-note mt-4">
-              {mentalHurdle && (
-                <div>
-                  <span class="doc-focus-label">核心理解难点</span>
-                  <span style="color: var(--text-secondary)">{mentalHurdle}</span>
-                </div>
-              )}
-              {interviewerSignal && (
-                <div>
-                  <span class="doc-focus-label">面试官核心考察</span>
-                  <span style="color: var(--text-secondary)">{interviewerSignal}</span>
-                </div>
-              )}
-            </div>
+          {leadText && (
+            <p class="text-sm sm:text-[15px] leading-relaxed m-0 mb-3.5" style="color: var(--text-secondary)">
+              {leadPrefix && <strong class="font-semibold" style="color: var(--text-primary)">{leadPrefix}</strong>}
+              {leadText}
+            </p>
           )}
-        </header>
 
-        <!-- Mastery & Recall Controls -->
-        <div class="doc-recall-wrap">
-          <RecallAndProgressBar itemId={itemId} showRecallToggle={showRecallToggle} />
-        </div>
+          <!-- Compact inline Mastery & Recall controls -->
+          <div class="doc-recall-wrap">
+            <RecallAndProgressBar itemId={itemId} showRecallToggle={showRecallToggle} />
+          </div>
+        </header>
 
         <!-- Mobile Collapsible TOC -->
         <div class="doc-header">
@@ -225,22 +212,6 @@ const codeText = formatCodeLanguages(codeLanguages);
 </BaseLayout>
 
 <style>
-  .doc-focus-note {
-    border-left: 2.5px solid var(--accent);
-    padding: 0.25rem 0 0.25rem 0.9rem;
-    font-size: 0.855rem;
-    line-height: 1.6;
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-  }
-
-  .doc-focus-label {
-    font-weight: 700;
-    color: var(--accent);
-    margin-right: 0.45rem;
-  }
-
   .pn-card {
     text-decoration: none;
     transition: border-color 0.15s ease;

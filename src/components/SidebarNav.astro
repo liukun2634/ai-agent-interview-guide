@@ -15,9 +15,8 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
   {groups.map((group) => {
     if (group.items.length === 0) return null;
     const hasActive = group.items.some((i) => i.href === normalizedCurrent);
-    const defaultOpen = hasActive || group.collection === 'guides' || group.collection === 'knowledge';
     return (
-      <details class="sidebar-group" open={defaultOpen}>
+      <details class="sidebar-group" open={hasActive}>
         <summary class="sidebar-group-summary">
           <span class="truncate">{group.label}</span>
           <svg class="sidebar-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -37,8 +36,8 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
                   class:list={['sidebar-link', active && 'is-active']}
                   aria-current={active ? 'page' : undefined}
                 >
-                  <span class="progress-dot mt-[5px]" data-progress-dot={item.itemId}></span>
                   <span class="sidebar-link-label">{item.shortTitle}</span>
+                  <span class="progress-dot mt-[6px]" data-progress-dot={item.itemId}></span>
                 </a>
               </li>
             );
