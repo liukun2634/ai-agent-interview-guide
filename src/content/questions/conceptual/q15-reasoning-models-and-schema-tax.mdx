@@ -47,19 +47,19 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <SignalCard
   passBar={[
-    '能讲清多轮工具循环中 Interleaved Thinking 块（thinking + signature 或 encrypted_content）必须原样透传，严禁剥离或改写',
-    '能指出 reasoning_tokens 共享 max_output_tokens 预算，若配高 reasoning_effort 叠加偏小 max_tokens 会导致思考耗尽额度、返回空正文与截断工具参数',
-    '能解释 Strict JSON Schema（受限解码 FSM/CFG）的两重隐形税：首次编译 TTFT 延迟税 + 强迫模型先填结论字段导致的推理降智（Schema Tax）'
+    '讲清多轮工具循环中 Interleaved Thinking 签名块必须原样透传，严禁剥离改写',
+    '指出 reasoning_tokens 共享 max_output_tokens，高 effort 配窄上限会吐空正文或截断参数',
+    '点破 Strict JSON Schema 两重隐形税：首次文法编译延迟 + 结论前置引发推理降智'
   ]}
   differentiators={[
-    '能写出符合主流厂商协议的 Interleaved Thinking 多轮回传 Wire JSON，并说明跨压缩回合如何区分「当前未完结回合（禁删）」与「历史已完结回合（可丢弃）」',
-    '能从强化学习（RL）内化搜索轨迹解释为何传统手写长 CoT Few-Shot 模板反而会劣化推理模型表现',
-    '能给出「推理字段前置（reasoning-before-answer）」与「两阶段解耦（自由推理 -> 轻量模型 Strict Schema 提取）」的精确选型边界'
+    '写出主流厂商 Interleaved Thinking 回传格式，区分未完结回合（禁删）与旧回合（可折叠）',
+    '从 RLVR 内化搜索轨迹解释为何手写长 CoT Few-Shot 模板反而劣化推理模型',
+    '给出「推理字段前置」与「自由推理 → 轻量模型 Strict 提取」的精确选型边界'
   ]}
   redFlags={[
-    '把推理模型当普通对话模型接：只存 assistant.content 字符串、丢弃 thinking/reasoning 签名块，或者继续塞进 2,000 字“请按第一步/第二步/第三步思考”的长 CoT 模板',
-    '认为开启 Strict Structured Outputs 只会变稳、没有任何延迟和准确率代价',
-    '所有路由、字段抽取、简单查单全量开启最高档 reasoning_effort，把 TTFT 拖到 30 秒且输出账单暴涨 10 倍'
+    '只存 assistant.content 字符串丢弃 thinking 签名块，或继续硬塞 2,000 字长 CoT 模板',
+    '认为开启 Strict Structured Outputs 只有好处、零延迟与准确率代价',
+    '路由与简单查单全量拉满 reasoning_effort，拖垮 TTFT 且让输出账单暴涨'
   ]}
 />
 
@@ -68,18 +68,15 @@ import FollowupItem from '@components/FollowupItem.astro';
 <AnswerLadder>
 <div slot="s30">
 
-把推理模型（Reasoning / Extended Thinking）接进生产 Agent，最常翻车的不是“模型不够聪明”，而是**沿用了旧时代普通 Chat 模型的 Harness 习惯**：
+把推理模型接进生产 Agent 最常翻车，不是模型不够聪明，而是**沿用了旧 Chat 模型的 Harness 习惯**：多轮工具循环里丢掉带加密签名的 **Interleaved Thinking** 块会导致失忆或 API 400；高 `reasoning_effort` 配窄 `max_tokens` 会把额度全烧在思考上、吐出空正文或半截工具参数；硬塞冗长的手写长 CoT Few-Shot 反而会打断模型 RL 内化的探索能力。
 
-1. **丢弃或篡改交错思考签名（Interleaved Thinking）**：在工具调用未完结的多轮循环里，只保留 `content` 而丢掉带加密签名的 `thinking` / `encrypted_content` 块，轻则让模型在每次工具返回后“失忆重算”，重则直接触发厂商 API 400 签名校验拒绝；
-2. **思考预算与 `max_tokens` 倒挂**：推理 Token 会占用总输出上限，高 `reasoning_effort` 配窄 `max_tokens` 会让模型把额度全烧在内部思考上，最终吐出空内容或半截非法工具参数（`finish_reason: length`）；
-3. **长 CoT Few-Shot 负优化**：强行给经过 RL 深度训练的推理模型塞僵硬的分步思考模板，反而打断其内化的回溯与验算能力；
-4. **Strict JSON Schema 的双层隐形税**：受限解码（Constrained Decoding）虽然保证 100% 语法合法，却伴随**首次 Grammar FSM/CFG 编译延迟税**以及**强行约束字段顺序引发的推理降智税**——关键决策场景必须采用「推理字段前置」或「两阶段自由推理 + 轻量提取」。
+而 **Strict JSON Schema（受限解码）** 虽能保 100% 语法合法，却伴随两重隐形税：**动态枚举引发的文法编译延迟税**与**强迫先填结论导致的推理降智税**——关键决策必须改用「推理字段前置」或「自由推理 + 轻量模型 Strict 提取」两阶段解耦。
 
 </div>
 
 <div slot="s180">
 
-### 1. Interleaved Thinking 签名透传：多轮工具循环里的硬协议不变量
+### 1. Interleaved Thinking 签名透传
 
 支持交错思考（Interleaved Thinking）的推理模型，会在**发起工具调用前**和**收到 `tool_result` 后**连续展开隐藏推理。为了兼顾防篡改安全与无状态 API 续接，主流厂商在 Wire 层要求**在同一用户回合（Turn）的工具循环内部原样回传完整的思考块及加密签名**：
 
@@ -116,7 +113,7 @@ import FollowupItem from '@components/FollowupItem.astro';
 - **跨回合与压缩边界区分**：当用户发起全新一轮对话、或旧历史原子组进入批量压缩淘汰区（参见 [PM-08](/cases/postmortems/#pm-08) 与 [手写上下文压缩器](/questions/coding/q07-context-compactor/)）时，已完结历史回合的旧 `thinking` 块通常可由服务端自动忽略或随旧组折叠丢弃，以防历史思考块撑爆上下文；
 - **严禁同回合中途跨厂商切换模型**：不同厂商的签名与加密思考格式完全不兼容，故障转移只能切同厂商同族端点，或在新用户回合边界切换。
 
-### 2. `reasoning_effort` 与 `max_tokens` 预算倒挂、以及长 CoT Few-Shot 陷阱
+### 2. 思考预算倒挂与长 CoT 负优化
 
 - **输出预算倒挂（Budget Starvation）**：绝大多数推理 API 中，`max_completion_tokens` / `max_tokens` 是 **`reasoning_tokens + visible_output_tokens` 的总和**。例如把 `max_tokens` 沿用旧配置设成 `1024`，同时开了 `reasoning_effort: "high"`，模型内部思考烧完 1,024 个 Token 后还没吐出一个可见字符或只吐了半截工具 JSON 就触发 `finish_reason: "length"`。正确配置必须满足：
 
@@ -128,7 +125,7 @@ $$
 
 - **为什么长 CoT Few-Shot 会劣化推理模型**：早期非推理模型需要开发者在 Prompt 里写「请严格按 1. 分析意图 2. 列举假设 3. 核对结论 思考」并附带 5 段手写思维链示例；但现代推理模型已通过大规模可验证奖励强化学习（RLVR）习得了自适应的假设检验、分支探索与自我纠错策略。强塞冗长的手写 CoT 模板和强制步骤，既会与模型内部思考分布冲突导致准确率反而下降，又会无谓放大静态前缀成本。**正确写法是只清晰定义目标、硬约束边界、工具使用契约与最终验收标准，把「怎么想」交还给模型自身。**
 
-### 3. Strict JSON Schema（受限解码）的两重隐形税
+### 3. Strict Schema 的两重隐形税
 
 当调用方开启 `strict: true` / Structured Outputs 时，推理引擎会在每一步 Token 采样前，将 JSON Schema 编译为**确定性有限状态机（FSM）或上下文无关文法（CFG）词表掩码（Logit Masking）**，把所有违反语法的 Token 概率强行置零（详见 [结构化输出与控制边界](/knowledge/01-runtime/structured-output-and-control/)）。它换来 100% 语法合法的同时，也收了**两笔常被忽视的隐形税**：
 
@@ -201,12 +198,10 @@ $$
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法把推理模型和 Strict Schema 当成无副作用的“一键更强开关”，忽视签名透传、预算截断和受限解码降智；高分答法从协议 Wire 细节、输出预算公式、RL 训练特性和 FSM 掩码机理切入，给出可验证的工程落地模式。">
+<WeakStrongCompare why="平庸答法把推理模型和 Strict Schema 当无副作用的「一键变强开关」，漏掉 Interleaved Thinking 签名透传、预算倒挂截断、长 CoT 负优化与受限解码降智税；高分答法从协议 Wire 细节、预算公式与 FSM 掩码机理切入，落地推理前置与两阶段解耦。">
 <div slot="weak">
 
-推理模型接入 Agent 很简单，换个模型名字就行，为了防止它乱回答，我们可以把 `reasoning_effort` 开到最大，同时在 System Prompt 里多写几个详细的分步思考 Few-Shot 示例。至于 Strict JSON Schema，开启之后保证输出 100% 是合法 JSON，不会解析报错，所以我们所有工具和回复都应该强制开启 `strict: true`，没啥副作用。
-
-*面试官扣分点*：未提 Interleaved Thinking 签名回传；忽视思考 Token 吃满 `max_tokens` 触发空输出/截断；把旧模型长 CoT 习惯硬套推理模型造成负优化；对受限解码的文法编译延迟和先填结论引发的降智税一无所知。
+推理模型接入 Agent 很简单，直接把模型名切过去就行；为了稳妥可以把 `reasoning_effort` 开高一点，同时保留原来的详细分步思考 Few-Shot 示例。至于 Strict JSON Schema，开启之后保证输出 100% 合法不报解析错，顺便把所有工具和回复都统一开 `strict: true` 就能一劳永逸解决格式问题。
 
 </div>
 
@@ -222,7 +217,7 @@ $$
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="延迟 SLA 严苛（交互式客服要求 TTFT 低于 1.5 秒）"
+  shift="在线客服强 SLA：TTFT < 1.5s"
   question="如果在线客服团队想切到最新推理模型提升复杂争议处理率，但产品要求用户发出消息 1.5 秒内必须看到响应，开着 Thinking 等 12 秒才吐第一个字用户早就走了，怎么破？"
 >
 
@@ -236,7 +231,7 @@ $$
 
 <FollowupItem
   round={2}
-  shift="动态业务枚举（每个租户有 200 个随时增删的工单分类标签）"
+  shift="每租户 200 个动态分类枚举"
   question="我们需要模型把工单分类到当前租户自定义的 200 个标签之一，如果把这 200 个动态标签直接写进 Strict JSON Schema 的 enum 里，上线后发现 TTFT 暴涨且缓存归零，怎么重构？"
 >
 
@@ -250,7 +245,7 @@ $$
 
 <FollowupItem
   round={3}
-  shift="推理模型在简单工具调用上触发“过度思考”成本暴涨"
+  shift="简单动作触发 Overthinking 成本 ×4"
   question="升级推理模型后，排查 Trace 发现连调用 `get_weather` 或 `read_file` 这种一步到位的动作，模型每次都要先消耗 2,500 个高价思考 Token 反复自我怀疑，成本直接涨了 4 倍，怎么精准按住？"
 >
 
@@ -264,7 +259,7 @@ $$
 
 <FollowupItem
   round={4}
-  shift="跨厂商多云容灾（主模型服务商发生 30 分钟区域故障）"
+  shift="主厂商 503 故障需跨厂商续跑"
   question="线上一个正在跑到第 6 轮工具循环的长会话，历史消息里存着厂商 A 的加密 Thinking 签名块，此时厂商 A 突然全区故障 503，我们需要切到厂商 B 的备用模型继续跑，这些加密思考块怎么处理？"
 >
 

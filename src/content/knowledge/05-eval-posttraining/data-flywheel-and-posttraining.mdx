@@ -25,9 +25,9 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
 “你们的 Agent 上线后遇到效果瓶颈，什么时候停止调 Prompt 和 Harness，什么时候决定投入 SFT 或 RL 后训练？”——这是 Staff / L6 级 AI Agent 架构面试中最经典的区分题。
 
-初级团队常陷入两种极端：一种是在连基本回归集都没有的情况下急于拉起微调集群，试图用“炼丹”掩盖工具设计缺陷；另一种则陷入无休止的 Prompt 补丁泥潭，往系统提示词里堆砌上万 Token 的特例规则，导致延迟暴涨、指令互相打架却依然无法突破单元经济性天花板。真正成熟的架构决策，始于一条高质量的**生产数据飞轮**，落脚于对 **Harness、SFT、RFT 与 RLVR** 四种手段的清晰 ROI 边界判断。
+初级团队常陷入两种极端：一种是在连基本回归集都没有的情况下急于拉起微调集群，试图用“炼丹”掩盖工具设计缺陷；另一种则陷入无休止的 Prompt 补丁泥潭，往系统提示词里堆砌上万 Token 的特例规则，导致延迟暴涨、指令互相打架却依然无法突破单元经济性天花板。真正成熟的架构决策，始于一条高质量的**生产数据飞轮**，落脚于对 **Harness 工程、监督微调（SFT）、拒绝采样微调（RFT）与可验证奖励强化学习（RLVR）** 四种手段的清晰 ROI 边界判断。
 
-## 生产数据飞轮：从线上 Trace 到评测与训练资产
+## 生产数据飞轮：从 Trace 到训练资产
 
 没有数据飞轮，后训练只是一次性昂贵实验；有了数据飞轮，哪怕团队当前一行训练代码不写，产品可靠性也会按周复利增长。生产数据飞轮包含四个严格串联的工程环节：
 
@@ -40,7 +40,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 如果你还无法用自动化评测准确回答“新版 Prompt 相比旧版在 `pass^k` 上涨了几个百分点、哪类失败桶降了多少”，那么投入微调只会让你失去对照组，根本无从区分模型到底是变强了还是仅仅过拟合了少数样本。
 </Callout>
 
-## 工程拐点：何时留在 Harness，何时进入 SFT / RFT / RLVR
+## 拐点决策：Harness vs SFT / RFT / RLVR
 
 决定是否投入后训练，不应凭直觉，而应根据**失败归因占比、单元经济性约束、以及是否拥有确定性验证器**来逐级决策：
 
@@ -55,7 +55,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
       pitfall: '用微调去强行记忆一个设计糟糕的内部 API 参数怪癖，属于把接口债固化进了模型权重。'
     },
     {
-      condition: '前沿大模型配合 Harness 已达到目标 pass^k，但高 QPS 下单次 Token 成本超标或 TTFT/TPOT 无法满足实时 SLA',
+      condition: '前沿大模型配合 Harness 已达到目标 pass^k，但高 QPS 下单次 Token 成本超标，或首字延迟（TTFT）与单 Token 生成耗时（TPOT）无法满足实时 SLA',
       recommendation: '投入 SFT 轨迹蒸馏（Frontier Teacher -> 8B–32B 专用小模型）',
       badge: '降本提速 5x–15x',
       rationale: '将前沿模型在真实分布上跑通、且经轨迹清洗的黄金交互序列蒸馏给专用小模型（或专职路由/提取子模型），把复杂提示词内化为参数能力，同时大幅压缩前缀长度与推理延迟。',
@@ -70,7 +70,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
     },
     {
       condition: '拥有高频、快速、不可作弊的确定性环境验证器（单测、SQL 引擎、形式化策略检查），且需要在复杂报错恢复与长程探索上超越专家演示',
-      recommendation: '投入可验证奖励强化学习（RLVR，如 GRPO / PPO 变体）',
+      recommendation: '投入可验证奖励强化学习（RLVR，如组相对策略优化 GRPO / PPO 变体）',
       badge: '突破 SFT 模仿天花板',
       rationale: 'SFT 只能模仿已有轨迹，遇到线上未见过的工具报错容易崩溃；RLVR 允许模型在沙箱环境中通过试错自主演化出查错、回退、多步验证与精简调用策略。',
       pitfall: '环境仿真失真或验证器存在漏洞时，RL 会以惊人速度学会 Reward Hacking，离线飙分而线上全线崩盘。'
@@ -78,7 +78,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
   ]}
 />
 
-## 四类技术范式的工程边界与“模型迭代税”
+## 四类范式边界与“模型迭代税”
 
 除了单次训练的算力账单，架构师评估后训练 ROI 时必须算清一笔隐形账——**模型迭代税（Model Upgrade Tax）**。前沿基础模型每 3–6 个月就跃迁一代，一次性的手工微调权重很快就会被下一代原生旗舰模型的零样本能力反超。因此，后训练的真正护城河从来不是某一份冻结的 Checkpoint，而是**随时能在新底座发布一周内完成重蒸馏、重验证的自动化数据与沙箱流水线**。
 
@@ -129,9 +129,9 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
   ]}
 />
 
-## 后训练工程硬核细节：多轮 Loss Masking、盈亏平衡与异步 RLVR
+## 后训练工程细节与经济账本
 
-### 1. 多轮轨迹 SFT 必踩深坑：Observation Loss Masking
+### 1. 多轮 SFT：Observation Loss Masking
 
 在多轮 Agent 轨迹上做 SFT/RFT 时，一条样本依次交错着 `system`、`user`、`assistant(thought + tool_call)` 与 `tool_result`。如果直接拿普通单轮微调脚本对整条序列算交叉熵损失，模型不仅在学怎么调工具，还在**拼命拟合外部工具返回的 JSON 日志、报错栈和随机 UUID**——上线后会出现灾难性副作用：**模型学会在回复里直接脑补并伪造 `tool_result` 块**！
 
@@ -144,28 +144,33 @@ def build_masked_trajectory_labels(
     messages: list[dict], tokenizer
 ) -> tuple[list[int], list[int]]:
     """
-    多轮 Agent 轨迹预处理：仅对 assistant 决策与回复 token 计算 Loss，
-    将 system / user / tool_result 全部置为 IGNORE_INDEX，防止模型学会幻觉伪造工具输出。
+    多轮 Agent 轨迹预处理：仅对 assistant 实际生成的正文/工具调用及结束符计算 Loss，
+    将 system / user / tool_result 以及 assistant 角色引导头（如 <|im_start|>assistant\n）
+    全部置为 IGNORE_INDEX，防止模型学会幻觉伪造工具输出或生成伪造角色头。
     """
     input_ids: list[int] = []
     labels: list[int] = []
 
     for msg in messages:
         role = msg["role"]
-        # 按模型实际 Chat Template 编码单条消息边界
-        turn_ids = tokenizer.encode_turn(role, msg["content"], msg.get("tool_calls"))
-        input_ids.extend(turn_ids)
+        # 拆分为角色模板引导头（header_ids）与消息体+结束符（body_ids），兼容 tool_calls 时 content 为 None
+        header_ids, body_ids = tokenizer.encode_turn_parts(
+            role, msg.get("content") or "", msg.get("tool_calls")
+        )
+        input_ids.extend(header_ids)
+        input_ids.extend(body_ids)
 
         if role == "assistant":
-            labels.extend(turn_ids)
+            labels.extend([IGNORE_INDEX] * len(header_ids))
+            labels.extend(body_ids)
         else:
             # system / user / tool 观测由外部环境产生，绝不纳入生成梯度
-            labels.extend([IGNORE_INDEX] * len(turn_ids))
+            labels.extend([IGNORE_INDEX] * (len(header_ids) + len(body_ids)))
 
     return input_ids, labels
 ```
 
-### 2. SFT 蒸馏盈亏平衡账本（Distillation Break-Even Economics）
+### 2. SFT 蒸馏盈亏平衡账本
 
 高阶面试常问：“业务上什么时候把旗舰 API 蒸馏成自托管 32B 模型才真正省钱？”不能只比单 Million Token 纸面价格，必须把**常驻 GPU 集群固定折旧**与**模型换代重蒸馏税**算进总拥有成本（TCO）。
 
@@ -183,21 +188,23 @@ $$
 
 这意味着在**日活几千次的早中期产品上盲目自建 32B 蒸馏集群，往往比吃满 Prompt Cache 的前沿 API 更贵且效果更差**；只有当业务进入数万至数十万日请求、或受限于严格本地私有化部署与亚秒级硬 SLA 时，蒸馏才真正释放 5×–15× 的规模杠杆。
 
-### 3. RLVR 步数效率塑形奖励与异步 Rollout 架构
+### 3. RLVR 步数塑形奖励与异步 Rollout
 
 在多轮 Agent 的 RLVR（如 GRPO）训练中，如果只给最终成败的二元结果奖励 $R_{\text{outcome}} \in \{0, 1\}$，模型很容易学出“不管三七二十一先调 15 次工具把仓库翻个底朝天”的冗长轨迹。工程上常加入温和的**步数效率塑形惩罚（Step-Efficiency Shaped Reward）**：
 
 $$
-R(\tau) = R_{\text{outcome}}(\tau) - \lambda \max\bigl(0,\; \text{steps}(\tau) - S_{\text{target}}\bigr)
+R(\tau) = R_{\text{outcome}}(\tau) - \mathbb{I}[R_{\text{outcome}}(\tau) = 1] \cdot \min\Bigl(p_{\max},\; \lambda \max\bigl(0,\; \text{steps}(\tau) - S_{\text{target}}\bigr)\Bigr)
 $$
 
-其中 $S_{\text{target}}$ 为该类任务的目标步数上限，$\lambda > 0$ 控制惩罚斜率（通常取远小于 $1$ 的小系数，确保“多花 2 步做对”永远优于“省步数但做错”）。同时在系统架构上，由于单次多轮工具/单测沙箱 Rollout 耗时从数秒到数分钟不等、方差极大，必须采用**解耦式异步 Rollout 架构**——推理采样池（vLLM/SGLang）+ 弹性沙箱集群异步并行产出轨迹写入回放缓冲池，Trainer GPU 持续拉取满批轨迹执行 GRPO 策略更新并周期性同步权重，彻底避免最慢的 1 个单测沙箱把整群训练卡拖入空转等待。
+其中 $S_{\text{target}}$ 为该类任务的目标步数上限，$\lambda > 0$ 控制惩罚斜率，$p_{\max} \ll 1$（如 $0.2$）封顶惩罚，且仅在任务最终成功（$R_{\text{outcome}} = 1$）时施加——既确保“多花 2 步做对”永远严格优于“省步数但做错”，也避免模型在难题上学会“提早放弃以逃避负分步数惩罚”。
+
+在系统架构上，由于单次多轮工具与单测沙箱 Rollout 耗时从数秒到数分钟不等、方差极大，必须采用**解耦式异步 Rollout 架构**：推理采样池（vLLM/SGLang）与弹性沙箱集群异步并行产出轨迹写入回放缓冲池，Trainer GPU 持续拉取满批轨迹执行 GRPO 策略更新并周期性同步权重，彻底避免最慢的 1 个单测沙箱把整群训练卡拖入空转等待。
 
 ## 数据飞轮的四大高频翻车陷阱
 
 即便选对了技术路线，数据管线本身的细节失误仍会让后训练项目在上线前功亏一篑。以下四个陷阱在工业界反复出现：
 
-### 1. 蒸馏脏轨迹（Distilling Flawed Trajectories）
+### 1. 蒸馏脏轨迹
 
 仅按“最终答案正确”筛选 SFT/RFT 样本，会把大量丑陋的中间过程喂给模型：例如第 2 步参数填错报错、第 3 步无意义重复查询、第 5 步碰巧猜中。小模型模仿力极强，训练后会忠实学会“先报错再重试”的仪式化动作，反而拉高线上步数与成本。
 
@@ -209,13 +216,13 @@ $$
 
 **防控手段**：把验证脚本与测试集挂载为容器外不可见的只读层，在 Agent 退出后由独立裁判进程拉起校验；对任何疑似异常的极短/极长轨迹增加规则审计，并用从未参与训练奖励的**对抗性隐藏测试集**监测泛化分差。
 
-### 3. 评测集泄漏与时间污染（Eval Leakage）
+### 3. 评测集泄漏与时间污染
 
 当飞轮持续把线上 Trace 既回流评测集又回流训练集时，极易发生隐性泄漏：同一个企业客户连续三天提了相似工单，第 1 天的进了训练集，第 3 天的进了评测集；或者同一个代码库里的相邻 Commit 跨集合分布。结果线下 `pass^k` 一路飙升到 98%，上线面对新租户时直接跌回 75%。
 
 **防控手段**：所有入库样本在去重层做基于 MinHash/语义相似度的跨集合冲突检测，并强制按**时间切片 + 租户/仓库实体隔离**划分 Train 与 Holdout；同时每月滚动注入一批全盲新流量样本，防止黄金集自身老化过拟合。
 
-### 4. 通用指令与安全边界退化（Catastrophic Forgetting）
+### 4. 通用指令与安全边界退化
 
 过度聚焦单一垂直领域的轨迹微调，常导致模型在边缘场景下丧失通用能力——例如遇到超出工具覆盖范围的问题时不再拒绝而是强行编造调用，或者原本良好的抗提示注入与拒答安全边界显著弱化。
 

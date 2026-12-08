@@ -49,19 +49,19 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <SignalCard
   passBar={[
-    '拒绝非此即彼的口号，能按语料规模、更新频率、语义鸿沟与延迟/Token 预算四维边界说明 Agentic Search 与传统索引 RAG 的互补关系',
-    '能清晰区分工作记忆（Working）、情景记忆（Episodic）、语义记忆（Semantic）与程序性记忆（Procedural）及 Files-as-Memory 落点',
-    '能提出防止长期记忆变垃圾场的核心机制：写入门控（Write Gating）、冲突版本取代（Supersede）、时间衰减（TTL/Decay）与来源溯源（Provenance）'
+    '按规模、时效性、语义鸿沟与延迟预算四轴界定 Agentic Search 与传统 RAG 的互补关系',
+    '清晰区分 Working / Episodic / Semantic / Procedural 四类记忆及 Files-as-Memory 落点',
+    '给出防记忆垃圾场核心机制：写入门控、冲突 Supersede、TTL 衰减与来源溯源'
   ]}
   differentiators={[
-    '能设计「索引化混合检索（BM25+向量）初筛候选池 + Agent 多轮查询改写与精确钻取」的 Hybrid Agentic RAG 融合架构，兼顾千万级规模与低于 1.5 秒 SLA',
-    '能写出结构化的 Memory Record 数据契约，把置信度、生效/过期时间、supersedes 指针、信任级别与主体隔离命名空间全部显式建模',
-    '能把记忆安全与合规落到实处：防跨会话记忆投毒（禁止不可信输入写入程序性记忆）与 GDPR 被遗忘权硬删除传播'
+    '设计「ACL 混合索引初筛 + 低置信度 Agentic 多跳钻取」融合架构，兼顾千万文档与 < 1.5s SLA',
+    '写出完整 Memory Record 契约：显式建模 supersedes_id、置信度、TTL、信任级别与主体分区',
+    '落地防跨会话记忆投毒（禁止不可信输入改写程序性记忆）与 GDPR 可验证硬删除'
   ]}
   redFlags={[
-    '宣称「有了 grep/ripgrep 和长上下文，向量检索和传统 RAG 已经彻底死亡」，无视千万级企业文档规模、模糊语义同义词与高并发低延迟 SLA',
-    '把长期记忆做成「每轮对话全量抽摘要扔进一个扁平向量库，下轮按 Top-10 塞回 System Prompt」，半年后充斥矛盾旧偏好与闲聊垃圾',
-    '把不可信外部邮件或网页内容直接写入高权限用户的全局记忆库，制造跨会话延迟提示注入后门'
+    '宣称「grep + 长上下文已彻底杀死向量 RAG」，无视千万文档、同义词鸿沟与高并发 SLA',
+    '每轮全量抽摘要追加进扁平向量库并每次塞 Top-10，导致矛盾旧偏好堆积如山',
+    '把外部邮件或网页内容直接写入全局记忆库，制造跨会话持久化注入后门（PM-03）'
   ]}
 />
 
@@ -70,15 +70,15 @@ import FollowupItem from '@components/FollowupItem.astro';
 <AnswerLadder>
 <div slot="s30">
 
-**Agentic Search 不会消灭传统索引 RAG，而是把「死板的单次检索流水线」升级为「Agent 驱动的混合检索（Hybrid Agentic RAG）」。** 在代码仓、本地工作区等高结构化、毫秒级实时变动的中小规模语料里，直接用 `ripgrep`/AST/目录遍历的 Agentic Search 完胜静态切片向量库；但面对**千万级非结构化企业文档、强同义词语义鸿沟或小于 1.5 秒高并发 SLA**，跳过离线倒排/向量索引硬扫文件会直接拖垮延迟与 Token 预算。
+**Agentic Search 不会消灭传统 RAG，而是把它升级为「Hybrid Agentic RAG」。** 在万级文件以内、秒级变动的代码仓里，`ripgrep`/AST 实时探索完胜静态向量分块；但面对**千万级非结构化文档、强同义词语义鸿沟或 1.5 秒高并发 SLA**，跳过倒排/向量索引硬扫文件会直接拖垮延迟与账单。
 
-而 Agent 长期记忆之所以在上线三个月后沦为“越存越笨的垃圾场”，根源在于**只做无脑写入（Append-Only Dumping）、不做生命周期治理**。生产级长期记忆必须像严谨的数据库一样设计：**四类记忆分槽存储（含 Files-as-Memory）+ 严格写入门控 + 冲突 Supersede 覆写 + TTL/访问衰减 + 强制来源溯源（Provenance）防投毒**。
+而长期记忆之所以三个月就沦为“越存越笨的垃圾场”，根源在于**只做无脑追加、不做生命周期治理**。生产记忆必须按数据库思维治：**四类记忆分槽（含工作区文件）+ 高门槛写入门控 + 冲突 Supersede 覆写 + TTL 衰减 + 来源溯源防投毒**。
 
 </div>
 
 <div slot="s180">
 
-### 1. 四轴边界：Agentic Search 与传统 RAG 各自的绝对主场
+### 1. 四轴边界：Agentic Search vs RAG
 
 判断用「无索引实时工具探索（Agentic Search）」「经典预建索引 RAG」还是「融合态 Hybrid Agentic RAG」，看四条工程硬坐标（详见 [Agentic RAG 与动态检索](/knowledge/03-context-memory/agentic-rag/)）：
 
@@ -109,7 +109,7 @@ import FollowupItem from '@components/FollowupItem.astro';
   ]}
 />
 
-### 2. 长期记忆分层模型：把「工作文件」和「跨会话记忆」拆开治
+### 2. 四类记忆分层模型
 
 借鉴认知工程与生产文件工作区实践（详见 [文件化工作区与记忆系统](/knowledge/03-context-memory/files-and-memory-systems/)），Agent 记忆绝不是一张大向量表，而应明确划分为四个物理分层：
 
@@ -154,7 +154,7 @@ import FollowupItem from '@components/FollowupItem.astro';
   ]}
 />
 
-### 3. 五道防线：让长期记忆越用越准，绝不变垃圾场
+### 3. 长期记忆治理五道防线
 
 1. **写入门控（Write Gating）**：严禁“每轮对话结束无脑抽摘要入库”。设置三道准入门槛——① **可复用价值判定**（一次性临时指令如“把今天会议推迟半小时”绝不入长期库）；② **稳定性校验**（隐式偏好需跨会话重复出现或经用户显式确认才晋升为 `confirmed`）；③ **语义去重**（入库前检索 Top-3 相似记录，已存在则只刷新 `last_verified_at` 与命中计数，绝不叠床架屋）。
 2. **冲突消解与版本取代（Conflict Supersede，而非盲目追加）**：写入前若检测到同 `subject + key` 已存在冲突旧记忆（如用户从“默认回复简短英文”改为“以后用详细中文合规格式”），执行确定性状态流转——将旧记录标记为 `status: "superseded"` 并用 `supersedes_id` 串起版本链，检索层默认只过滤 `status = "active"`，彻底消灭新旧记忆在上下文里左右互搏。
@@ -198,7 +198,7 @@ import FollowupItem from '@components/FollowupItem.astro';
 - **`memory_write_rejection_rate`**：写入门控拦截掉的噪音比例（通常 60%–85% 的原始对话碎片都应被挡在长期库之外；如果写入率接近 100%，垃圾场已经形成）。
 - **`memory_store_growth_per_active_user`**：单活跃用户的 `active` 记忆条目数应在对数曲线上趋于平稳（例如稳态 30–150 条），而非随使用天数线性无限膨胀。
 
-### 什么时候干脆「不要上长期记忆」？
+### 何时不该上长期记忆？
 
 在**无状态单次工具任务**（代码 CI 单测修复、单文档格式校验、匿名客服查单）或**强合规零留存客户环境**里，强制叠加跨会话长期记忆只会引入隐私合规风险、状态污染与调试复杂度——此时做好单会话内的 Files-as-Memory 工作区与确定性业务库查询就已是最优解。
 
@@ -207,12 +207,10 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法盲从“RAG 已死”口号或把长期记忆当成无脑追加的向量桶；高分答法用四轴量级边界划清 Agentic Search 与混合索引 RAG 的融合方案，并用写入门控、Supersede 冲突消解、TTL 衰减和溯源防投毒把记忆做成可运维的数据系统。">
+<WeakStrongCompare why="平庸答法把中小代码仓的 grep 优势错误外推到千万文档与低延迟 SLA，且每轮全量写向量桶会制造新旧偏好互搏、破缓存与跨会话投毒；高分答法以四轴边界融合混合 RAG 与 Agentic Search，用五道数据治理防线把记忆做成可运维系统。">
 <div slot="weak">
 
 现在模型窗口都很大了，Agentic Search 让模型自己用 `grep` 和读文件多找几轮比传统向量切片准得多，传统 RAG 很快会被取代。至于长期记忆，我们可以在每轮聊天结束后用小模型把对话总结成几句话，算个 Embedding 存到向量库里，下次用户来的时候用问题去向量库查 Top-10 放进 System Prompt 就行。
-
-*面试官扣分点*：把中小代码仓的 `grep` 优势错误外推到千万级非结构化企业文档与低延迟 SLA 场景；每轮全量追加写入向量库会导致垃圾堆积、旧偏好与新偏好打架、破坏 KV Cache 前缀，且彻底敞开跨会话记忆投毒大门。
 
 </div>
 
@@ -230,7 +228,7 @@ Agentic Search 不会消灭传统 RAG，两者边界由**语料规模、时效�
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="超大规模 + 硬 SLA（1,000 万企业文档、端到端 P95 必须低于 1.5 秒）"
+  shift="1,000 万文档 + P95 < 1.5s 硬 SLA"
   question="你们接入了 1,000 万份企业 Wiki、PDF 和工单，业务要求端到端 P95 小于 1.5 秒。如果全靠 Agent 自己多轮调检索工具翻找，光两轮 LLM 就超时了，这套混合检索怎么架？"
 >
 
@@ -244,7 +242,7 @@ Agentic Search 不会消灭传统 RAG，两者边界由**语料规模、时效�
 
 <FollowupItem
   round={2}
-  shift="用户偏好反转（3 个月前说“只要简短结论”，今天说“以后全部给详细合规论证”）"
+  shift="历史偏好与新指令反转冲突"
   question="用户三个月前说过『我赶时间，以后回答只要 3 行结论』并写入了长期记忆；今天合规审查期间他改口『从今天起所有分析必须附带完整条款依据和详细论证』。怎么保证旧记忆不再阴魂不散地冒出来？"
 >
 
@@ -258,7 +256,7 @@ Agentic Search 不会消灭传统 RAG，两者边界由**语料规模、时效�
 
 <FollowupItem
   round={3}
-  shift="合规硬要求（GDPR 被遗忘权：要求 72 小时内彻底抹除某用户的全部相关记忆）"
+  shift="GDPR 72 小时被遗忘权硬删除"
   question="欧洲大客户行使 GDPR 被遗忘权，要求彻底删除员工 Alice 的全部个人数据与历史记忆，包括她曾经参与过的项目摘要和向量库切片。你的记忆系统怎么做到可证明的彻底清除？"
 >
 
@@ -272,7 +270,7 @@ Agentic Search 不会消灭传统 RAG，两者边界由**语料规模、时效�
 
 <FollowupItem
   round={4}
-  shift="长期退化（系统运行 6 个月后，老用户记忆库涨到 2,000 条，回答反而变笨变慢）"
+  shift="2,000 条旧记忆引发反向降智"
   question="产品上线半年后发现一个反直觉现象：注册不到一周的新用户满意度高达 92%，而攒了 2,000 条长期记忆的资深老用户准确率反而跌到 78%。怎么定位并实施“记忆大扫除”？"
 >
 

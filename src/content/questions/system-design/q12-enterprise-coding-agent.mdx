@@ -27,8 +27,8 @@ relatedKnowledge:
 relatedQuestions:
   - coding/q06-bare-metal-agent-loop
   - coding/q07-context-compactor
-  - debugging/q09-tool-loop-and-cost-spike
   - system-design/q14-deep-research-platform
+  - system-design/q20-enterprise-mcp-gateway
 relatedCases:
   - coding-agent
   - postmortems
@@ -57,43 +57,43 @@ import Callout from '@components/Callout.astro';
 
 <RubricMatrix
   whiteboard60s={[
-    '先划清自治边界与量级账本：1,000 研发日均约 3,000 任务、峰值约 200 并发、单任务预算 0.8–2.0 美元；Agent 仅交付 Clean PR 草案，绝不直接合入主干',
-    '按 6 层标准骨架落笔：L1 Webhook/CI 触发网关 -> L2 Durable 异步编排器 -> L3 分层 AGENTS.md 与代码检索 -> L4 预热沙箱 + Edit/Test 闭环 -> L5 零密钥净室发 PR -> L6 OTel 与 PR 评测飞轮',
-    '重点框出执行隔离面：Warm Firecracker MicroVM 快照池 + Copy-on-Write 文件系统 + Git Worktree 写隔离，单任务冷启动从 3 分钟压到 2 秒内',
-    '点透编辑与验证闭环：暴露 6–8 个正交原语（ripgrep/AST/有界 read_file/str_replace/增量单测），强制唯一锚点替换与防删单测作弊校验',
-    '画清安全与成本防线：断网沙箱 + 私有依赖代理 + 零 Git PAT（净室代签推 PR），配合 Prefix Cache 保 85%+ 命中与 85% 软预算优雅收尾',
-    '收口演进飞轮：用过去 6 个月真实已合并 PR 建内部 SWE-bench 回归集，以 Clean Merge Acceptance Rate 和 Cost per Merged PR 驱动迭代'
+    '定边界与账本：千人日均 3,000 任务、峰值 200 并发、单单 0.8–2.0 美元；只交 Clean PR，绝不直合主干',
+    '画 6 层骨架：触发网关 → Durable 编排 → 分层代码检索 → 预热沙箱闭环 → 零密钥净室发 PR → PR 飞轮',
+    '框出隔离执行面：Firecracker MicroVM 预热快照池（CoW 2 秒起）+ 沙箱内 Git Worktree 分支写隔离',
+    '收紧编辑闭环：6–8 个正交原语（ripgrep/AST/str_replace/增量单测），强制唯一锚点与防删单测作弊',
+    '锁死安全与成本：断网沙箱 + 私有包代理 + 零 Git PAT（净室代签 PR），保 85%+ 缓存与 85% 软停',
+    '闭环演进飞轮：用内部历史已合并 PR 建私有 SWE-bench，按 Clean Merge 率与 Cost per Merged PR 迭代'
   ]}
   dimensions={[
     {
-      name: '仓库检索与上下文预算（Repo Search & Context Budget）',
-      l4: '对整个仓库做固定分块向量化检索，将召回的完整文件拼接进上下文，超窗后简单截断早期对话。',
-      l5: '采用 ripgrep + Tree-sitter AST + 有界窗口 read_file 迭代探索；按目录按需加载 AGENTS.md；大日志入窗前落盘句柄化并保持 Append-Only 前缀保 KV Cache。',
-      l6: '针对千万行 Monorepo 设计“BM25/向量冷启动 + 实时符号图精确钻取”混合检索；定义压缩硬不变量（文件路径、行号、未过断言）并以滞回批量压缩稳定 85%+ 缓存命中率。'
+      name: '仓库检索与上下文预算',
+      l4: '对全仓做固定分块向量检索，召回完整文件塞入窗口，超窗简单截断早期对话。',
+      l5: 'ripgrep + AST + 有界 read_file 探索，按目录懒加载 AGENTS.md；大日志入窗前落盘，守 Append-Only 前缀。',
+      l6: '千万行仓用「BM25/符号冷启动 + 实时精确钻取」混合检索；滞回批量压缩锚定路径与失败断言，稳保 85%+ 缓存。'
     },
     {
-      name: '编辑工具人体工学与验证闭环（Edit ACI & Verification Loop）',
-      l4: '使用整文件 write_file 覆写修改，改完后直接提 PR 或仅执行一次全量测试，未处理报错重试策略。',
-      l5: '以强制唯一锚点校验的 str_replace 替代整文件覆写；接入增量编译/Lint/目标单测闭环，并将报错堆栈截断为结构化可行动反馈驱动自修复。',
-      l6: '引入 LSP 符号诊断与 Bazel/Nx 受影响目标精准单测缩减循环耗时；内置 Anti-Reward-Hacking 检查（禁止删改既有测试断言、绕过 Lint 规则或触碰禁止目录）。'
+      name: '编辑原语与验证闭环',
+      l4: '整文件 write_file 覆写修改，改完直接提 PR 或仅跑一次全量测试，缺结构化自修闭环。',
+      l5: '唯一锚点 str_replace 替代整文件覆写；接入增量编译/Lint/目标单测闭环，截断堆栈反馈驱动自修复。',
+      l6: '接入 LSP 诊断与 Bazel/Nx 受影响目标精准单测；内置 Anti-Reward-Hacking 门禁禁止删改既有断言或绕过 Lint。'
     },
     {
-      name: '沙箱与 Git Worktree 隔离（Sandbox & Git Worktree Isolation）',
-      l4: '在共享构建机或普通 Docker 容器中直接 git clone 跑测试，环境变量挂载团队共享 Git Token 与包仓库密钥。',
-      l5: '每个任务隔离在独立 Firecracker MicroVM / gVisor 沙箱中执行，结合 Git Worktree 共享只读对象库隔离写目录；沙箱默认断网并经私有镜像缓存拉取依赖。',
-      l6: '构建定时刷新的 MicroVM 内存/磁盘预热快照池（CoW Overlay）把冷启动压至秒级；彻底实现沙箱零明文密钥，仅导出纯 git diff 经净室扫描后由短凭证 Bot 代签推 PR。'
+      name: '沙箱与 Git Worktree 隔离',
+      l4: '在共享构建机或普通 Docker 里 git clone 跑测试，环境变量挂载团队共享 Git Token。',
+      l5: '每任务独占 Firecracker MicroVM / gVisor，沙箱内用 Git Worktree 隔离多分支；默认断网仅通内网只读包代理。',
+      l6: '定时刷新 MicroVM 内存/磁盘 CoW 预热快照池压冷启动至 2 秒内；沙箱零明文密钥，净室扫 Diff 后短凭证 App 开 PR。'
     },
     {
-      name: '异步持久编排与成本控制（Async Orchestration & Cost Control）',
-      l4: '用普通消息队列加 max_steps 跑循环，进程崩溃后整任务从头重跑，按月统一看总账单。',
-      l5: '基于 Durable Workflow Event Log 持久化每轮检查点支持断点续跑与 PR 评论二次唤醒；实施步数/软硬预算/墙钟三重熔断，85% 软预算触发收尾交付部分成果。',
-      l6: '设计按组织/个人配额池 + 并发背压 + PR 积压上限（防 Review 拥堵）；入口按任务难度做模型分层路由，结合 Doom-Loop 检测器杜绝 PM-01/PM-02 双重账单击穿。'
+      name: '异步编排与成本流控',
+      l4: '普通队列加 max_steps 跑循环，崩溃从头重跑，月底统一复盘总账单。',
+      l5: 'Durable Event Log 持久化检查点支持崩溃续跑与 PR 评论唤醒；步数/预算/墙钟三重熔断 + 85% 软预算优雅收尾。',
+      l6: '按团队配额池 + 并发背压 + 个人待审 PR WIP 上限防 Review 拥堵；入口难度路由与 Doom-Loop 检测防 PM-01/02。'
     },
     {
-      name: 'PR 评测飞轮与企业治理（PR Eval Flywheel & Governance）',
-      l4: '用公开 SWE-bench 分数选模型，上线后仅统计每日生成 PR 数量与任务完成率。',
-      l5: '从公司真实历史已合并 PR 构建内部离线基准集（冻结 Base Commit + 隐藏验收测试），线上追踪 PR 合并率、返工修改率与单次合并 PR 成本。',
-      l6: '打通“Review 拒收原因 -> 失败归因聚类 -> 规范文件 AGENTS.md / Edit Tool 优化 / 内部 PR 基准扩容”的数据飞轮，并结合 CODEOWNERS 划定高危目录只读禁区与双人审批。'
+      name: 'PR 评测飞轮与治理',
+      l4: '照公开 SWE-bench 榜选模型，上线仅考核每日生成 PR 总数。',
+      l5: '用公司真实已合并 PR 建私有回归集（冻结 Base Commit + 隐藏验收测试），追踪合并率、返工率与单合并 PR 成本。',
+      l6: '打通「拒收归因 → AGENTS.md/工具迭代 → 内部基准扩容」飞轮，结合 CODEOWNERS 划定高危目录禁区与双人审。'
     }
   ]}
 />
@@ -103,9 +103,9 @@ import Callout from '@components/Callout.astro';
 <AnswerLadder>
 <div slot="s30">
 
-设计千人研发团队的异步 Coding Agent 平台，核心是把**概率型代码生成**关进**强确定性执行与验证围栏**里：Agent 永远只交付经过编译、Lint 与增量单测验证的 Clean PR 草案，绝不拥有直接合入主干或接触生产密钥的权限。
+千人 Monorepo 异步 Coding Agent 平台的核心，是把**概率型代码生成**关进**强确定性执行与验证围栏**：Agent 只交付过编译与单测的 Clean PR 草案，绝不直合主干或碰生产密钥。
 
-整体围绕 [6 层 Agent 标准架构](/knowledge/08-system-design/agent-system-design-playbook/) 展开，但把 70% 的工程重兵压在四个真正决定生死的模块上：**① Warm Firecracker MicroVM 预热池 + Git Worktree 隔离**（兼顾内核级安全与 2 秒冷启动）；**② 零明文密钥的净室发 PR 边界**（拆断 [PM-03](/cases/postmortems/#pm-03)）；**③ `ripgrep`/AST + 唯一锚点 `str_replace` + 增量单测闭环**（见 [Coding Agent 案例拆解](/cases/coding-agent/)）；**④ Durable Event Log 异步编排 + 内部历史 PR 评测飞轮**。
+在 [6 层标准架构](/knowledge/08-system-design/agent-system-design-playbook/) 之上，重兵压在四处生死边界：**① Warm Firecracker 预热池 + 沙箱内 Git Worktree**（内核隔离且 2 秒冷启动）；**② 零明文密钥的净室发 PR 边界**（防 [PM-03](/cases/postmortems/#pm-03)/[PM-07](/cases/postmortems/#pm-07)）；**③ `ripgrep`/AST + 唯一锚点 `str_replace` + 增量单测闭环**；**④ Durable 编排 + 私有历史 PR 评测飞轮**。
 
 </div>
 
@@ -247,7 +247,7 @@ clean_room_policy:
 <FollowupChain title="面试官连环追问：规模、安全与成本极限施压">
 <FollowupItem
   round={1}
-  shift="仓库膨胀至 50GB Monorepo、500 万行代码、全量单测 15 分钟"
+  shift="50GB Monorepo + 15 分钟全量单测"
   question="如果你们公司的 Monorepo 膨胀到 50GB、500 万行代码，单机拉代码要 10 分钟、全量单测跑 15 分钟，沙箱预热和验证闭环怎么改造才不崩？"
 >
 
@@ -275,7 +275,7 @@ clean_room_policy:
 
 <FollowupItem
   round={3}
-  shift="全员批量派发引发配额打满与 PR 垃圾山"
+  shift="批量派发 800 Bug 致配额与 PR 积压"
   question="平台上线口碑太好，周一早上几个团队把 Jira 里积压的 800 个陈年 Bug 一键批量派发给 Coding Agent：不仅瞬间打满上游 LLM 配额连累实时业务，还生成了 600 个没人来得及看、很快就冲突过期的 PR。怎么治理？"
 >
 
@@ -289,7 +289,7 @@ clean_room_policy:
 
 <FollowupItem
   round={4}
-  shift="CFO 要求 3 个月内将单次合并 PR 成本砍半"
+  shift="3 个月将单次合并 PR 成本砍半"
   question="CFO 审查账单后提出硬要求：3 个月内把 Cost per Merged PR 砍掉 50%，同时保持 Clean Merge Acceptance Rate 不降。你按什么优先级动手术？"
 >
 

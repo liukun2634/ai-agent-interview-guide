@@ -15,7 +15,7 @@ mentalHurdle: "只按单次调用的 Token 单价估算成本，忽略多轮前�
 hasCode: true
 hasMath: true
 relatedKnowledge: ["03-context-memory/context-engineering", "07-observability-ops/observability-and-tracing", "01-runtime/agent-loop", "01-runtime/durable-execution"]
-relatedQuestions: ["conceptual/q02-context-kv-cache", "debugging/q09-tool-loop-and-cost-spike"]
+relatedQuestions: ["conceptual/q02-context-kv-cache", "conceptual/q15-reasoning-models-and-schema-tax", "debugging/q09-tool-loop-and-cost-spike"]
 relatedCases: ["coding-agent", "deep-research-agent", "postmortems"]
 postmortems: ["PM-01", "PM-02"]
 ---
@@ -27,7 +27,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
 要让 Agent 在真实高并发场景里既“用得起”又“扛得住”，必须用精确的数学模型看清延迟与成本的主导项，用**三重硬熔断**锁死失控边界，并避开高可用降级中最隐蔽的**跨厂商 Fallback 陷阱**。
 
-## 端到端多轮延迟建模与感知延迟优化
+## 端到端多轮延迟与感知延迟
 
 对于一次执行 $N$ 轮 Agent 循环的请求，端到端完成延迟 $T_{\text{total}}$ 可以精确分解为：
 
@@ -38,20 +38,20 @@ $$
 公式里每一项都直接对应一把明确的工程优化扳手：
 
 - **循环轮数 $N$（头号乘数）**：每多 1 轮循环，就要完整重付一次网络往返、Prefill、Decode 和工具等待。通过**合并粗粒度业务工具、启用并行 Tool Calls 或 CodeAct 批处理**把 6 轮压成 3 轮，通常比换更快的推理硬件收益更大。
-- **首字延迟 $\text{TTFT}_{\text{api}}$ vs 用户可见首字延迟 $\text{TTFVT}$**：对具备慢思考的推理模型，API 吐出第一个隐藏推理 Token 的时间 $\text{TTFT}_{\text{api}}$ 可能只有 `350ms`，但终端用户真正看到第一个可读正文字符的**可见首字延迟（Time to First Visible Token，TTFVT）**还要叠加整段内部思考解码耗时：
+- **首字延迟 $\text{TTFT}_{\text{api}}$ vs 用户可见首字延迟 $\text{TTFVT}$**：对具备慢思考的推理模型，API 吐出第一个隐藏推理 Token 的首字延迟 $\text{TTFT}_{\text{api}}$（Time to First Token）可能只有 `350ms`，但终端用户真正看到第一个可读正文字符的**可见首字延迟（Time to First Visible Token，TTFVT）**还要叠加整段内部思考解码耗时：
 
 $$
 \text{TTFVT} = \text{TTFT}_{\text{api}} + L_{\text{think}} \cdot \text{TPOT}
 $$
 
-  如果模型在一道简单查单题上先思考 $L_{\text{think}} = 2{,}000$ 个隐藏 Token，按 $\text{TPOT} = 15\text{ ms}$ 计算，即便 API 层 TTFT 只有 0.35 秒，用户白屏干等整整 $30\text{ s}$ 才看到第一个字！因此必须按轮次角色动态裁剪 `reasoning_effort` / `thinkingBudget`。
+  其中 $\text{TPOT}$（Time Per Output Token）为单个输出 Token 的平均解码耗时。如果模型在一道简单查单题上先思考 $L_{\text{think}} = 2{,}000$ 个隐藏 Token，按 $\text{TPOT} = 15\text{ ms}$ 计算，即便 API 层 TTFT 只有 0.35 秒，用户白屏干等整整 $30\text{ s}$ 才看到第一个字！因此必须按轮次角色动态裁剪 `reasoning_effort` / `thinkingBudget`。
 - **解码耗时 $(L_{\text{think},i} + L_{\text{vis},i}) \cdot \text{TPOT}_i$**：总输出 $L_{\text{out},i}$ 包含隐藏思考与可见正文两部分，决定整轮解码时长。
 - **并行工具关键路径 $\max_{j \in \mathcal{J}_i} T_{\text{tool},i,j}$**：当单轮需要查知识库（350ms）、查订单表（250ms）与查物流接口（500ms）时，串行耗时是 $\sum T = 1100\text{ ms}$，而并行扇出把等待压缩到最慢工具的 $\max T = 500\text{ ms}$。
 - **系统胶水开销 $T_{\text{overhead}}$**：包含同步护栏检查、序列化、Checkpoint 持久化与网关转发，应严格控制在单轮几十毫秒量级。
 
 **端到端延迟 vs 用户感知延迟（Perceived Latency）**：对超过 3 秒的多步任务，不能等 $T_{\text{total}}$ 全部结束再吐出结果。通过 SSE 流式推送中间进度事件（“正在检索订单记录…”“正在核对退款政策…”）、工具执行状态卡片与最终文本逐字流式输出，即使总耗时同为 6 秒，用户主观等待焦虑也会大幅下降。
 
-## 多轮 Token 成本建模、ITPM 雪崩与实测对比账本
+## 多轮成本建模与 ITPM 限流雪崩
 
 多轮 Agent 的真实会话费用 $C_{\text{session}}$ 必须把**命中缓存的读取 Token**、**显式缓存写入 Token（$p_{\text{write}} = \beta \cdot p_{\text{in}}$，通常 $\beta \in [1.0, 2.0]$）**、**未命中普通输入 Token** 以及**输出/推理 Token**分开核算：
 
@@ -67,19 +67,21 @@ $$
 L_{\text{in,total}} = \sum_{i=1}^{N} \bigl(S_0 + (i - 1)\Delta\bigr) = N S_0 + \frac{N(N - 1)}{2}\Delta
 $$
 
-### 极易被忽视的级联灾难：Cache-Miss 引发的 ITPM 429 限流雪崩
+### 级联灾难：Cache-Miss 引发 ITPM 限流雪崩
 
-缓存失效不止让账单暴涨，还会**直接把线上服务打挂**。主流推理 API 的输入限流配额 **ITPM（Input Tokens Per Minute）** 对缓存命中的 Token 往往给予豁免或大幅折算，而未命中的 `uncached + cache_write` Token 则按 **100% 计入 ITPM 桶**。假设某服务稳态 85% 缓存命中时每分钟仅消耗 `400k` 有效 ITPM（配额上限 `1M ITPM`）；某次发布误改了前缀时间戳，缓存命中瞬间归零，**哪怕 QPS 一点没涨，有效 ITPM 也会在 10 秒内飙升至 `2.6M`**，瞬间触发全集群 `HTTP 429 Rate Limit` 连环重试雪崩（详见 [PM-02](/cases/postmortems/#pm-02)）！
+缓存失效不止让账单暴涨，还会**直接把线上服务打挂**。主流推理 API 的输入限流配额 **ITPM（Input Tokens Per Minute）** 对缓存命中的 Token 往往给予豁免或大幅折算，而未命中的 `uncached + cache_write` Token 则按 **100% 计入 ITPM 桶**。
 
-### 10 轮复杂排障任务的优化前后账本对比
+假设某服务稳态 85% 缓存命中时每分钟仅消耗 `400k` 有效 ITPM（配额上限 `1M ITPM`）；某次发布误改了前缀时间戳，缓存命中瞬间归零，**哪怕 QPS 一点没涨，有效 ITPM 也会在 10 秒内飙升至 `2.67M`**，瞬间触发全集群 `HTTP 429 Rate Limit` 连环重试雪崩（详见 [PM-02](/cases/postmortems/#pm-02)）！
 
-以一次 10 轮排障 Agent 任务为例（初始 $S_0 = 8{,}000$，参考前沿旗舰输入 `$3/1M`、缓存读 `$0.30/1M`、显式写 `$3.75/1M`、输出 `$15/1M`）：
+### 10 轮排障任务优化前后账本
 
-| 维度 | 优化前（无缓存 + 串行工具 + 裸大日志） | 优化后（85% 缓存 + 并行工具 + 截断落盘 + 分级思考） | 改善幅度 |
+以一次排障 Agent 任务为例（初始静态前缀 $S_0 = 8{,}000$，按单会话冷启动计算，参考前沿旗舰输入 `$3/1M`、缓存读 `$0.30/1M`、显式写 `$3.75/1M`、输出 `$15/1M`）：
+
+| 维度 | 优化前（无缓存 + 串行工具 + 裸大日志） | 优化后（显式前缀缓存 + 并行工具 + 截断落盘 + 分级思考） | 改善幅度 |
 | --- | --- | --- | --- |
 | **有效循环轮数 $N$ & 每轮增量 $\Delta$** | $N = 10$ 轮，$\Delta = 4{,}000$（裸塞日志） | $N = 6$ 轮（并行扇出），$\Delta = 1{,}400$（大输出落盘） | 轮数 $-40\%$，增量 $-65\%$ |
-| **累计总输入 / 输出 Token** | `260k` 全量未命中 / `6k` 输出 | `69k` 总输入（`52k` 缓存读 + `17k` 写）/ `3.6k` 输出 | 计费输入直降 **90%+** |
-| **单次任务推理费用** | 约 **0.87 美元 / run**（`0.78` in + `0.09` out） | 约 **0.13 美元 / run**（`0.08` in + `0.054` out） | **成本降低 ~85%（6.7×）** |
+| **累计总输入 / 输出 Token** | `260k` 全量未命中 / `6k` 输出 | `69k` 总输入（`54k` 缓存读 + `15k` 显式写，单会话命中率 `78%`）/ `3.6k` 输出 | 计费输入直降 **90.7%** |
+| **单次任务推理费用** | 约 **0.87 美元 / run**（`0.78` in + `0.09` out） | 约 **0.13 美元 / run**（`0.072` in + `0.054` out；跨会话热前缀更可压至 ~`0.10`） | **成本降低 ~85.5%（6.9×）** |
 | **端到端 P95 墙钟延迟** | 约 **42 s**（每轮全量 Prefill + 串行工具） | 约 **11 s**（增量 Prefill + 并行关键路径 + 裁剪思考） | **P95 提速 ~3.8×** |
 
 ### 三大高 ROI 成本杠杆
@@ -92,7 +94,7 @@ $$
 在 10 轮循环中，把 System Prompt 费劲删掉 500 个字省下的钱微乎其微；保住 85% 以上的 Prefix Cache 命中率、截断一次 20KB 的冗余工具输出、或通过并行工具把 8 轮降到 4 轮，往往能直接砍掉 60%–80% 的真实月度账单。
 </Callout>
 
-## 三重硬熔断机制与 `BudgetAndDeadlineGuard` 实现
+## 三重硬熔断与动态预算钳位
 
 永远不要指望大模型自己“懂得适可而止”——模型没有成本概念，也没有墙钟时间感，遇到模糊错误提示极易陷入死循环（参见 [PM-01：死循环与重试风暴导致预算击穿](/cases/postmortems/#pm-01)）。任何生产 Agent Harness 都必须在推理循环外围硬编码**三把彼此独立的确定性熔断闸刀**，并在每一轮请求前根据剩余预算与剩余墙钟时间**动态钳位（Clamp）`max_tokens` 与 `thinkingBudget`**，避免最后一轮因单次生成过长把硬上限砸穿：
 
@@ -134,14 +136,27 @@ export class BudgetAndDeadlineGuard {
     this.steps += 1;
   }
 
-  planNextTurn(baseMaxTokens: number, baseThinkingBudget: number, now = Date.now()): TurnBudgetPlan {
+  planNextTurn(
+    baseMaxTokens: number,
+    baseThinkingBudget: number,
+    estimatedNextInputCostUsd = 0,
+    now = Date.now()
+  ): TurnBudgetPlan {
     const remainingMs = this.deadlineMs - now;
     const remainingUsd = this.cfg.hardCostUsd - this.spentUsd;
+    const outputBudgetUsd = remainingUsd - estimatedNextInputCostUsd;
+    const maxAffordableOut = Math.floor((outputBudgetUsd / this.cfg.outputPricePer1kUsd) * 1000);
 
-    if (remainingMs <= 500 || remainingUsd <= 0 || this.steps >= this.cfg.maxSteps) {
+    // 扣除本轮预估输入费用后，若连最小收尾输出（128 tokens）都无法覆盖，直接硬熔断防超支
+    if (remainingMs <= 500 || maxAffordableOut < 128 || this.steps >= this.cfg.maxSteps) {
       return {
         action: 'abort',
-        reason: remainingMs <= 500 ? 'deadline_exceeded' : remainingUsd <= 0 ? 'hard_budget_exceeded' : 'max_steps',
+        reason:
+          remainingMs <= 500
+            ? 'deadline_exceeded'
+            : maxAffordableOut < 128
+              ? 'hard_budget_exceeded'
+              : 'max_steps',
         maxOutputTokens: 0,
         thinkingBudget: 0,
         toolTimeoutMs: 0,
@@ -149,11 +164,11 @@ export class BudgetAndDeadlineGuard {
     }
 
     // 根据剩余美元预算动态钳位本轮最大输出与思考 Token，杜绝单轮超支
-    const maxAffordableOut = Math.floor((remainingUsd / this.cfg.outputPricePer1kUsd) * 1000);
-    const clampedOut = Math.max(256, Math.min(baseMaxTokens, maxAffordableOut));
+    const clampedOut = Math.min(baseMaxTokens, maxAffordableOut);
 
     const hitSoftCost = this.spentUsd >= this.cfg.hardCostUsd * this.cfg.softRatio;
-    const hitSoftTime = remainingMs <= this.cfg.wrapUpReserveMs;
+    const minToolBudgetMs = 1000;
+    const hitSoftTime = remainingMs <= this.cfg.wrapUpReserveMs + minToolBudgetMs;
     const isLastStep = this.steps === this.cfg.maxSteps - 1;
 
     if (hitSoftCost || hitSoftTime || isLastStep) {
@@ -167,9 +182,10 @@ export class BudgetAndDeadlineGuard {
     }
 
     const clampedThinking = Math.min(baseThinkingBudget, Math.max(0, clampedOut - 512));
-    const toolTimeoutMs = Math.max(
-      1000,
-      Math.min(this.cfg.defaultToolTimeoutMs, remainingMs - this.cfg.wrapUpReserveMs)
+    // 因上面已保证 remainingMs > wrapUpReserveMs + minToolBudgetMs，此处严格不侵占收尾预留时间
+    const toolTimeoutMs = Math.min(
+      this.cfg.defaultToolTimeoutMs,
+      remainingMs - this.cfg.wrapUpReserveMs
     );
     return {
       action: 'continue',
@@ -185,7 +201,7 @@ export class BudgetAndDeadlineGuard {
 如果把 100% 预算或步数全部耗尽后直接抛出 `MaxStepsExceededError`，用户等了 20 秒、公司烧了 0.30 美元，最后只换来一句冰冷的系统错误。预留最后 1 轮“无工具强制汇总（Final Synthesis Turn，同时保持 `tools[]` 前缀不变并以 `toolChoice: 'none'` 禁调）”，把已查明的事实、已完成步骤和未决阻塞清晰呈现给用户或人工客服，体验与 ROI 会截然不同。
 </Callout>
 
-## 高可用降级策略与跨厂商 Fallback 陷阱
+## 高可用降级与跨厂商 Fallback 陷阱
 
 上游大模型接口出现 429 限流、区域性 TTFT 飙升或 5xx 宕机在生产中是常态。很多架构图习惯顺手画一条“主模型失败 -> 自动 Fallback 到另一家厂商模型”的箭头，但在多步 Agent 场景下，**盲目做会话中途（Mid-Session）跨厂商 Fallback 往往比短暂等待重试更致命**。
 
@@ -197,7 +213,7 @@ export class BudgetAndDeadlineGuard {
       label: '同厂商多区域 / 多部署池故障转移',
       badge: 'Mid-Session 首选',
       cells: [
-        '单次 LLM 请求级（主部署 429/5xx 切备用 Region 或 PTU 切按量池）',
+        '单次 LLM 请求级（主部署 429/5xx 切备用 Region 或预留吞吐单元 PTU 切按量池）',
         '跨区域可能损失一次前缀缓存，但同引擎重建稳定、无格式转换损耗',
         '模型权重、Tool Schema、Thinking 签名与行为分布 100% 一致',
         '生产高可用第一道主防线，配合指数退避与熔断器使用'
@@ -236,7 +252,7 @@ export class BudgetAndDeadlineGuard {
   ]}
 />
 
-### 为什么会话中途直接跨厂商 Fallback 频频翻车？
+### 会话中途跨厂商 Fallback 四大暗雷
 
 如果在一次 6 轮循环的第 4 轮遇到厂商 A 报 503，直接把原始 `messages[]` 和 `tools[]` 转发给厂商 B，会同时踩爆四个暗雷：
 

@@ -42,13 +42,13 @@ import ToolDiscoveryCodeActSvg from '@diagrams/ToolDiscoveryCodeActSvg.astro';
 import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
-## Agent-Computer Interface（ACI）：为什么 1:1 暴露 REST API 必然失败
+## ACI 设计：为什么 1:1 暴露 REST API 必然失败
 
 软件工程花了几十年打磨面向人类开发者的 API 与 HCI（人机交互），却常在构建 Agent 时犯下一个致命懒惰：**把现有微服务的 OpenAPI / REST 端点 1:1 生成 JSON Schema，原样塞进模型的 `tools` 数组。**
 
 微服务接口的优化目标是**正交性、低耦合与机器可组合性**；而模型是一个按 token 推理、有上下文预算、靠文本反馈试错的概率计算引擎。面向模型的 **Agent-Computer Interface（ACI）** 在四个关键维度上与传统 REST API 截然不同：
 
-### 1. 接口粒度：面向意图的高内聚，而非面向数据表的原子拆解
+### 1. 接口粒度：面向意图而非数据表
 
 后端常见接口链是 `getUserByEmail` → `listOrgsByUserId` → `getBillingAccount` → `listInvoices`。交给微服务代码跑只需要 25ms，但交给 Agent 却意味着 **4 轮串行 LLM 推理往返**、4 次完整 Prefill 计费，以及每一步传递冗长 UUID 时潜在的抄错风险。
 
@@ -78,7 +78,7 @@ export async function searchTicketsAci(args: {
   limit?: number;
   cursor?: string;
 }): Promise<string> {
-  if (args.status && !VALID_STATUSES.includes(args.status as (typeof VALID_STATUSES)[number])) {
+  if (args.status !== undefined && !VALID_STATUSES.includes(args.status as (typeof VALID_STATUSES)[number])) {
     return [
       `Error: invalid status "${args.status}".`,
       `Allowed values: ${VALID_STATUSES.join(', ')}.`,
@@ -86,7 +86,8 @@ export async function searchTicketsAci(args: {
     ].join(' ');
   }
 
-  const pageSize = Math.min(Math.max(args.limit ?? 20, 1), 50);
+  const rawLimit = Number.isFinite(args.limit) ? Math.trunc(args.limit!) : 20;
+  const pageSize = Math.min(Math.max(rawLimit, 1), 50);
   const page = await ticketRepo.query({ ...args, limit: pageSize });
   const summaryLines = page.items.map(
     (t) => `[${t.id}] (${t.status}/${t.priority}) ${t.title} — owner:${t.assignee ?? 'unassigned'}`
@@ -100,11 +101,11 @@ export async function searchTicketsAci(args: {
 }
 ```
 
-### 3. 分页、过滤与大结果截断（Pagination & Artifact Offloading）
+### 3. 分页过滤与大结果落盘截断
 
 任何返回列表、日志、文件或搜索结果的工具，都必须内置**默认上限（如 `limit=20`）、服务端过滤参数与字节截断护栏**。如果底层确实需要保留完整数据供后续精确排查（例如 8,000 行测试日志），不要把全文倾倒进对话，而是写入工作区临时文件，只向模型返回“前 30 行 + 最后 50 行 + 匹配错误摘要 + 完整文件路径 `/tmp/run_test_91a.log`”，让模型按需用 `grep` 或分页读取工具精准钻取。
 
-### 4. 文件编辑格式的 ACI 选型：`str_replace` vs V4A `apply_patch` vs 行号 Unified Diff
+### 4. 文件编辑格式：`str_replace` vs `apply_patch` vs Diff
 
 Coding Agent 领域最能体现 ACI 工程威力的案例就是**代码编辑工具设计**：
 
@@ -133,7 +134,7 @@ Coding Agent 领域最能体现 ACI 工程威力的案例就是**代码编辑工
 
 当系统只有 5–12 个正交工具时，把全部 JSON Schema 静态放进请求没有任何问题。但一旦面向企业级平台接入十几个业务域或多家外部集成，工具数量跨过 30–50 个门槛后，两条退化曲线会同时恶化（详见故障案例 [PM-04 MCP Schema 膨胀误调用](/cases/postmortems/#pm-04)）：
 
-1. **上下文膨胀与 TTFT 飙升**：单个生产级工具定义（名称、详尽描述、嵌套参数与约束）平均占 250–500 tokens。挂载 80 个工具就意味着**还没开始看用户问题，20k–40k tokens 的前缀已经被工具 Schema 吃干抹净**，首字延迟显著拉长，有效注意力被严重稀释。
+1. **上下文膨胀与首字延迟（TTFT）飙升**：单个生产级工具定义（名称、详尽描述、嵌套参数与约束）平均占 250–500 tokens。挂载 80 个工具就意味着**还没开始看用户问题，20k–40k tokens 的前缀已经被工具 Schema 吃干抹净**，首字延迟显著拉长，有效注意力被严重稀释。
 2. **工具路由坍塌（Tool Routing Collapse）**：当几十个功能边界重叠的工具同时暴露（如 `search_wiki`、`query_docs`、`find_kb_article`、`grep_workspace`），模型的选型置信度断崖式下跌，不仅频繁选错工具，还会把工具 A 的参数字段（例如 `page_size`）幻觉般地传给只认 `limit` 的工具 B。
 
 <DiagramFrame
@@ -145,15 +146,15 @@ Coding Agent 领域最能体现 ACI 工程威力的案例就是**代码编辑工
   <ToolDiscoveryCodeActSvg />
 </DiagramFrame>
 
-## 解法一：Dynamic Tool Search 与渐进式披露（`SKILL.md`）
+## 解法一：Dynamic Tool Search 与 `SKILL.md`
 
 面对 50–500 个工具与复杂垂直工作流规范，业界形成了一套低改造成本、高扩展性的组合范式：**动态工具搜索（Dynamic Tool Search / Deferred Tool Schemas）+ 分层渐进式披露（Progressive Disclosure）**。
 
-### 1. Dynamic Tool Search：闭合“发现 → 调用”双路线且不破坏 KV Cache
+### 1. Dynamic Tool Search：闭合“发现 → 调用”链路
 
 面试高频深挖点：**“如果动态召回的工具只把 Schema 塞进尾部 `tool_result`、不改顶部 `tools[]`，那下一轮模型怎么合法调用一个不在 `tools[]` 里的工具？”** 生产落地有两条成熟的闭环方案：
 
-- **方案 A：元调度器模式（Meta-Invoker，跨所有模型通用）**：顶层静态 `tools[]` 永远只注册 2 个元原语——`search_tools(query, domain?)` 与 `invoke_tool(tool_name, arguments)`（外加 5–8 个极高频常驻原语）。模型先调 `search_tools` 拿到 Top-5 工具完整参数说明（落在尾部 `tool_result`），再通过 `invoke_tool("jira_transition_issue", { issue_id: "PROJ-42", status: "Done" })` 发起调用；由 Harness 侧按注册表做 JSON Schema 校验、鉴权与执行。顶层 `tools[]` 字节级永不变更，KV Cache 命中率 100% 稳定。
+- **方案 A：元调度器模式（Meta-Invoker，跨所有模型通用）**：顶层静态 `tools[]` 只常驻 2 个元原语——`search_tools(query, domain?)` 与 `invoke_tool(tool_name, arguments)`（外加 5–8 个极高频原语）。模型先检索拿到 Top-5 参数说明（落在尾部 `tool_result`），再经 `invoke_tool` 发起调用，由 Harness 侧完成 Schema 校验、鉴权与执行；顶层 `tools[]` 字节级永不变更，KV Cache 命中率 100% 稳定。
 - **方案 B：平台原生延迟加载（Native Deferred Tool Loading）**：如 Anthropic Tool Search Tool 等原生能力——将海量工具在定义层标记为 `defer_loading: true`（初始不进入有效注意力上下文），当检索工具返回 `tool_reference` 块时，推理服务端自动在内部按需展开该工具的原生 Schema 并支持原生 `tool_use` 校验，兼顾原生受限解码精度与低上下文开销。
 
 ### 2. `SKILL.md` 三层渐进式披露
@@ -187,11 +188,11 @@ description: 当 PR 包含 DDL / schema migration SQL 时触发，用于检查�
   很多团队实现 Dynamic Tool Search 时，在召回新工具后直接把它们插入请求顶部的 `tools[]` 数组或重写 System Prompt。这一操作会立刻破坏第 1 轮积累的静态前缀，导致后续每一轮全部触发 **KV Cache Miss**，重算整段上下文 Prefill（参见 [PM-02](/cases/postmortems/#pm-02)）。KV Cache 友好的做法是保持顶层前缀严格静态，配合 **Meta-Invoker (`invoke_tool`)** 将发现结果作为 append-only `tool_result` 追加在尾部，或采用服务端原生 `defer_loading` / `tool_reference` 延迟展开机制。
 </Callout>
 
-## 解法二：CodeAct 与程序化工具调用（Programmatic Tool Calling）
+## 解法二：CodeAct 与程序化工具调用
 
 即便把工具发现做到了极致，传统 JSON Tool Calling 依然存在一个结构性天花板：**单次工具调用没有变量、没有循环、没有条件分支，也无法在模型之外过滤中间大结果。**
 
-假设运维人员要求：“拉取过去 24 小时所有失败的支付订单，按商户分组统计失败率最高的 Top 5，并附带每家商户最近一条报错码。”
+假设运维人员要求：“拉取过去 24 小时所有失败的支付订单，按商户分组统计失败笔数最多的 Top 5，并附带每家商户最近一条报错码。”
 
 - **传统 JSON Tool Calling 的代价**：第一轮查出 500 条失败订单（约 45k tokens 原始 JSON 全灌进上下文），或者先查商户列表再发几十轮串行详情查询；LLM 既要为海量无用字段付高额输入费，还要用概率解码器去硬算分组计数——慢、贵、且极易算错数。
 - **CodeAct / 程序化工具调用的破局点**：在隔离沙箱中向模型暴露一套带类型签名的轻量工具 SDK（或本地 RPC Stub），让模型**单轮生成一段简短的编排代码**在沙箱内执行。循环翻页、正则过滤、字段裁剪、精确聚合全部在沙箱内存里几百毫秒算完，**中间几十 MB 原始数据永远不会进入 LLM 上下文**，最终只把几十行干净结果回传给模型做解释与汇报：
@@ -201,7 +202,8 @@ description: 当 PR 包含 DDL / schema migration SQL 时触发，用于检查�
 from collections import defaultdict
 import tools_sdk as api  # Host 侧 RPC 代理内置硬上限：单次执行 max_rpc_calls=30, rate_limit=10 req/s
 
-cursor, pages, by_merchant = None, 0, defaultdict(lambda: {"fail": 0, "last_err": ""})
+cursor, pages, truncated = None, 0, False
+by_merchant = defaultdict(lambda: {"fail": 0, "last_ts": "", "last_err": ""})
 MAX_PAGES = 20  # 防游标异常死循环，与 Host 侧 RPC 硬限流形成双保险
 
 while pages < MAX_PAGES:
@@ -210,17 +212,25 @@ while pages < MAX_PAGES:
     for ev in page["items"]:
         slot = by_merchant[ev["merchant_id"]]
         slot["fail"] += 1
-        slot["last_err"] = ev["error_code"]
-    if not page.get("next_cursor"):
+        # 按事件时间戳比较而非依赖翻页顺序，确保准确记录最近一条报错码
+        if ev["created_at"] >= slot["last_ts"]:
+            slot["last_ts"] = ev["created_at"]
+            slot["last_err"] = ev["error_code"]
+    next_cursor = page.get("next_cursor")
+    if not next_cursor:
         break
-    cursor = page["next_cursor"]
+    cursor = next_cursor
+else:
+    truncated = True
 
 top5 = sorted(by_merchant.items(), key=lambda kv: kv[1]["fail"], reverse=True)[:5]
 for merchant_id, stats in top5:
     print(f"{merchant_id}: failures={stats['fail']}, latest_error={stats['last_err']}")
+if truncated:
+    print(f"[WARN] Reached MAX_PAGES={MAX_PAGES}; counts reflect partial window.")
 ```
 
-这段不到 20 行的脚本，把原本可能需要 **6–10 轮 LLM 往返 + 50k+ 中间 Token** 的查询任务，压缩成了 **1 轮代码生成 + 低于 300 tokens 的精确结果观测**，并且计数与排序达到 100% 确定性准确。
+这段约 25 行的脚本，把原本可能需要 **6–10 轮 LLM 往返 + 50k+ 中间 Token** 的查询任务，压缩成了 **1 轮代码生成 + 低于 300 tokens 的精确结果观测**，并且计数与排序达到 100% 确定性准确。
 
 ### CodeAct 的工程前提与边界
 

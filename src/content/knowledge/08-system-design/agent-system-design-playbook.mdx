@@ -16,7 +16,7 @@ hasCode: false
 hasMath: true
 diagramId: "system-design-whiteboard"
 relatedKnowledge: ["01-runtime/agent-loop", "01-runtime/durable-execution", "03-context-memory/context-engineering", "05-eval-posttraining/agent-evaluation", "06-safety-security/prompt-injection-trifecta", "07-observability-ops/latency-cost-reliability"]
-relatedQuestions: ["system-design/q12-enterprise-coding-agent", "system-design/q13-enterprise-support-agent", "system-design/q14-deep-research-platform", "conceptual/q01-workflow-vs-agent"]
+relatedQuestions: ["system-design/q12-enterprise-coding-agent", "system-design/q13-enterprise-support-agent", "system-design/q14-deep-research-platform", "system-design/q20-enterprise-mcp-gateway", "conceptual/q01-workflow-vs-agent"]
 relatedCases: ["coding-agent", "deep-research-agent", "computer-use-agent", "postmortems"]
 postmortems: ["PM-01", "PM-02", "PM-03", "PM-04", "PM-05", "PM-06", "PM-07", "PM-08"]
 ---
@@ -31,11 +31,11 @@ import DecisionFlow from '@components/DecisionFlow.astro';
 
 在这个体系里，系统崩盘的原因很少是 MySQL 连接数打满，而往往是：**不该自治的地方给了写权限、多轮上下文失控导致 KV Cache 失效与延迟飙升、间接注入打穿私密数据、工具死循环烧光预算，或者模型升级后因为没有 `pass^k` 回归门禁引发全线静默退化**。下面这套经过实战提炼的 **45 分钟节奏与 6 步白板骨架**，可以帮助你在任何 Agent 系统设计题中稳稳掌控全局。
 
-## 45 分钟面试全局节奏与白板 6 步骨架
+## 45 分钟节奏与白板 6 步骨架
 
 面试官只有 45 分钟（扣除寒暄与反问约 38–40 分钟有效表达），最忌讳前 20 分钟沉迷画 CRUD 鉴权表，最后 3 分钟才匆忙提一句“我们再加个护栏和评测”。推荐严格按以下 6 步推进：
 
-### 第 1 步（0–5 分钟）：需求澄清、自治边界与“是否真需要 Agent”
+### 第 1 步（0–5m）：需求澄清与自治边界
 
 L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而是先反问业务边界：**“这个场景里哪些步骤是固定路径（用确定性 Workflow 更快更稳），只有哪些开放不确定环节才真正需要 Agent 自主循环？”**（核心判据详见 [Workflow vs Agent 辨析](/questions/conceptual/q01-workflow-vs-agent/)）。
 
@@ -50,7 +50,7 @@ L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而�
 敢于指出“支付扣款状态机和权限校验绝不能交给 Agent 自由发挥，应拆成确定性 Workflow 节点，只在非结构化意图消歧、多工具诊断或开放式代码修改阶段启用 Agent Loop”，能立刻建立极强的资深架构师信号。
 </Callout>
 
-### 第 2 步（5–12 分钟）：60 秒画出生产级 6 层标准白板架构
+### 第 2 步（5–12m）：60 秒画 6 层标准架构
 
 不要东一榔头西一棒子地连线。直接自顶向下画出**生产级 AI Agent 6 层标准架构**，并按“先画 L1–L4 主干跑通业务，再用 L5 虚线护栏补齐安全边界，最后用 L6 遥测与右侧评测飞轮完成生产闭环”的顺序在 60 秒内口述清晰：
 
@@ -72,7 +72,7 @@ L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而�
 - **L5 策略护栏与 HITL 闸门**：确定性 Policy-as-Code（服务端注入租户身份）、控制流/数据流双泳道隔离、双向 DLP 脱敏与分级异步审批。
 - **L6 OTel 遥测与评测飞轮**：`gen_ai.*` 分布式瀑布树、Token/缓存/失败归因监控、脱敏黄金回归集与 `pass^k` 发布门禁，并通过右侧飞轮持续反哺 L2 编排与 L3 上下文。
 
-### 第 3 步（12–20 分钟）：Harness、上下文与容量/成本纸背估算
+### 第 3 步（12–20m）：上下文与容量成本估算
 
 在白板上亮出 2 分钟的**纸背量化估算（Back-of-the-Envelope Math）**，瞬间拉开与纯概念选手的差距。以“日均 5 万单企业客服 Agent”为例：
 
@@ -86,19 +86,19 @@ L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而�
 | --- | --- | --- |
 | **工单入口 QPS** | 日均 $50{,}000 / 86{,}400 \approx 0.58\text{ QPS}$，晚间/大促 $5\times$ 峰值 $\approx 2.9\text{ QPS}$ | 无状态网关 2–4 实例轻松承载 |
 | **峰值 LLM RPS** | $2.9\text{ tickets/s} \times 4\text{ turns} \approx 11.6\text{ LLM req/s}$ | 需配多 Region 部署池 + 限流退避 |
-| **峰值有效 ITPM** | 热缓存态仅 `~5k` 未命中/单 $\implies 2.9 \times 60 \times 5\text{k} \approx 870\text{k ITPM}$；若缓存击穿则飙至 **$5.7\text{M ITPM}$** | 必须按至少 `1.5M–2M` ITPM 申配并监控缓存跌落告警 |
+| **峰值有效输入配额（ITPM）** | 热缓存态仅 `~5k` 未命中/单 $\implies 2.9 \times 60 \times 5\text{k} \approx 870\text{k ITPM}$；若缓存击穿则飙至 **$5.7\text{M ITPM}$** | 必须按至少 `1.5M–2M` ITPM 申配并监控缓存跌落告警 |
 | **月度推理账单** | $150\text{ 万单/月} \times 0.025\text{–}0.04\text{ 美元} \approx 3.75\text{–}6.0\text{ 万美元/月}$ | 跨过自托管盈亏平衡点后可对高频路由/抽取做 SFT 蒸馏 |
 
 - **延迟预算与长程防爆**：目标端到端 P95 小于 8 秒 -> 限制平均 $N \le 4$ 轮、强制单轮多工具并行扇出（关键路径取 $\max T_{\text{tool}}$）、对高频查单路由轻量模型；长会话按双轨水位 $\min(75\% \times W_{\max},\; 128\text{K})$ 触发安全 Compaction（参见 [PM-08](/cases/postmortems/#pm-08)），大体积工具返回入窗前先落盘为文件指针。
 
-### 第 4 步（20–29 分钟）：工具 / MCP / 沙箱与安全隔离深挖
+### 第 4 步（20–29m）：工具、沙箱与安全隔离
 
 这一段聚焦两个面试官最爱追问的实战深水区：
 
 1. **工具治理与执行隔离**：工具数量扩张到几十上百个时，不能全量塞进上下文引发 Schema 膨胀与误调用（[PM-04](/cases/postmortems/#pm-04)），必须采用**分层工具检索 / 渐进披露**；需要运行任意代码或解析不可信文件时，放入无宿主机凭证、有网络出口白名单的短命容器/微虚机沙箱（Firecracker / gVisor）。
 2. **安全边界与致命三角拆断**：明确声明“Prompt 指令和概率护栏都不是权限边界”。具体说明如何在你的方案里拆断 [致命三角](/knowledge/06-safety-security/prompt-injection-trifecta/)（双泳道隔离不可信输入、Tool Gateway 服务端强制注入 `tenant_id`、短生命周期能力令牌、禁用 Markdown 外链图片防隐蔽外泄），并对工具做 **Tier 0–3 风险分级**。
 
-### 第 5 步（29–37 分钟）：故障模式、幂等恢复与 HITL 闭环
+### 第 5 步（29–37m）：故障模式、幂等与 HITL
 
 主动把系统放进“线上一定会出故障”的视角里推演，至少点透四个核心韧性设计：
 
@@ -107,7 +107,7 @@ L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而�
 - **异步 HITL 审批与状态漂移**：高危操作持久化挂起释放算力；审批人 4 小时后点击确认恢复时，Tool Gateway 强制二次校验 **`preconditionEtag`、审批 TTL 与实时额度策略**，并通过 Diff 影响面摘要对抗审批疲劳（详见 [纵深护栏与 HITL 审批](/knowledge/06-safety-security/guardrails-and-hitl/)）。
 - **上游 LLM 限流与容灾**：循环中途优先同厂商多区域/多部署容灾，明确点出**会话中途跨厂商 Fallback 会击穿 KV Cache 并破坏 Thinking 签名与 Tool Schema 兼容性**（详见 [延迟成本与高可用熔断](/knowledge/07-observability-ops/latency-cost-reliability/)），极端不可用时降级为确定性流程或带摘要转人工。
 
-### 第 6 步（37–45 分钟）：Trajectory 评测、`pass^k` 与灰度发布闭环
+### 第 6 步（37–45m）：评测门禁与灰度演进
 
 用生产级的演进闭环漂亮收尾，而不是“画完上线就结束”：
 
@@ -115,12 +115,12 @@ L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而�
 - **按场景选定发布门禁指标**：可单测校验的 Coding Agent 关注 **`pass@k`** 与验证成本；直接面向外部客户写操作的客服/运营 Agent 必须以 **`pass^k`** 作为 Prompt、工具与模型升级的硬门禁。
 - **OTel 观测与影子/灰度发布**：全链路 `gen_ai.*` 瀑布树 + 六桶失败归因看板 + PII 脱敏 Tool VCR 录播；变更先跑离线黄金集，再经 Shadow 流量回放与 5%–20% 租户灰度，按线上 Trace 持续反哺黄金集与后续蒸馏决策。
 
-## 按业务形态动态调整 6 层白板深挖重心
+## 按题型动态调整深挖重心
 
 6 层架构是通用骨架，但面对不同真题，不能平均用力——拿到题目后应立刻判断核心瓶颈落在哪两层，主动向面试官提议重点展开：
 
 <DecisionFlow
-  title="三大高频 Agent 系统设计真题的深挖重心偏移"
+  title="四大高频 Agent 系统设计真题的深挖重心偏移"
   nodes={[
     {
       condition: '题目为企业级 Coding Agent / 自动修 Bug 平台（参考真题 Q12）',
@@ -142,11 +142,18 @@ L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而�
       badge: '多 Agent 上下文隔离',
       rationale: '单上下文放不下几十篇网页全文，必须用 Sub-Agent 并行采集并按结构化 Handoff 契约回收精炼证据（规避 PM-05 传话失真），同时确保外部网页无法触碰内部私密数据。',
       pitfall: '避免把所有子 Agent 全做成自由对话式网状协作，会导致协调开销失控、引用出处断裂且难以追踪归因。'
+    },
+    {
+      condition: '题目为企业级多租户 MCP 治理与安全网关（参考真题 Q20）',
+      recommendation: '重兵深挖 L4 Streamable HTTP + OAuth 2.1（RFC 9728/8707）+ 渐进式工具裁剪 + L5 Manifest 哈希防 Rug-Pull 与双向 DLP + L6 不可篡改审计（WORM）',
+      badge: '统一接入治理与零信任边界',
+      rationale: '百级外部与内部 MCP Server 同时接入时，核心挑战是治理 Schema 膨胀、杜绝 Token 裸透传、拦截热更新投毒与跨租户凭据泄露。',
+      pitfall: '切忌把上游 Server 的完整 tools/list 原样透传进上下文，也绝不能轻信远端自报的 readOnlyHint 跳过策略审批。'
     }
   ]}
 />
 
-## 面试官视角：L4 / L5 / L6 系统设计评分标准矩阵
+## L4 / L5 / L6 系统设计评分矩阵
 
 面试官在写评估反馈时，看重的从来不是你背出了多少热门框架名字，而是你在五个核心工程维度上呈现的**系统深度与权衡判断力**：
 
@@ -193,7 +200,7 @@ L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而�
   ]}
 />
 
-## 面试防踩坑：Staff 级四大极限追问与权衡话术
+## Staff 级四大极限追问与避坑
 
 在 45 分钟里，高分候选人与平庸候选人的最大差别往往不在“画了多少组件”，而在**能不能为画上去的每一个组件辩护，并在面试官突然抛出极限追问（Curveball Questions）时迅速给出有理有据的工程解法**：
 
@@ -203,14 +210,14 @@ L5+/L6 候选人开场的第一个动作，永远不是直接画大模型，而�
 3. **只讲静态组件，不讲动态演进与量化边界**：没有纸背 Token 算账、没有失败回放机制、没有 `pass^k` 上线门禁的架构图，在面试官眼里只是停留在 PPT 阶段的原型。
 </Callout>
 
-### Staff / L6 高频极限追问 4 题速解
+### 高频极限追问 4 题速解
 
 1. **追问 A：“刚上线一个新版本，QPS 没涨但 10 秒内大面积报 `HTTP 429` 且账单暴涨 6 倍，你在 5 分钟内先查哪三个指标？”**
    - 首查 OTel 大盘中的 `agent.cache.hit_ratio`（是否前缀被动态变量/无序工具键击穿，直接导致有效 ITPM 瞬间放大 5–6 倍撞爆限流池）、`agent.step_count` 分布（是否触发工具死循环风暴 [PM-01](/cases/postmortems/#pm-01)）与 `app.prompt.version` 变更 Diff；先按版本号一键回滚止血，再用前缀字节快照测试锁死 CI。
 2. **追问 B：“第 4 轮刚调完退款 API，还没把回执写进数据库，Worker 就 OOM 了；重启后怎么保证不扣两次钱？”**
    - 依赖两阶段硬不变量：`LlmCompleted` 必须在派发任何写工具前先提交事件日志，使 `idemKey = sha256(runId:stepSeq:callId)` 严格确定性可重算；派发前写 `ToolDispatched(idemKey)` 并将同一 `idemKey` 透传给下游支付网关 `Idempotency-Key`（无原生幂等的遗留接口则先查后补），配合 `worker_epoch` 栅栏锁杜绝脑裂双写。
 3. **追问 C：“主管 4 小时后才点批准一笔 $500 退款，期间用户已经手动取消了订单，系统会怎么样？”**
-   - 挂起快照中保存 `preconditionEtag` 与 `expiresAt`；异步唤醒后 Tool Gateway 先校验审批未过期、原子预占日累计额度，再携带 `If-Match: preconditionEtag` 向订单服务执行乐观并发 CAS；订单状态漂移会立刻返回 `412 Precondition Failed`，释放预占额度并将最新状态回灌 Agent 重新决策，绝不盲目执行过期审批。
+   - 挂起快照中保存 `preconditionEtag` 与 `expiresAt`；异步唤醒后 Tool Gateway 先校验审批未过期、原子预占日累计额度，再携带 `If-Match: preconditionEtag` 向订单服务执行乐观并发比较并交换（CAS）；订单状态漂移会立刻返回 `412 Precondition Failed`，释放预占额度并将最新状态回灌 Agent 重新决策，绝不盲目执行过期审批。
 4. **追问 D：“月账单到了 $50k，老板让你立刻拉团队微调一个自托管 7B/32B 模型替换前沿 API，你怎么回应？”**
    - 先用数据飞轮拆六桶失败归因，确认当前瓶颈不是 Harness/检索/缓存问题；再用盈亏平衡公式把双机高可用推理固定折旧 + 季度重训的模型迭代税与 85% 缓存前沿 API 对账——在全面替换前，先用 SFT 蒸馏替换占比最高、定义最稳定的**入口路由与结构化抽取子环节**（低风险降本提速），核心复杂规划继续保留前沿模型并用黄金回归集守住 `pass^k`。
 

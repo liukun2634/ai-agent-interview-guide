@@ -44,19 +44,19 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <SignalCard
   passBar={[
-    '在网关层强制由验签 PrincipalContext 注入 tenant_id/user_id，彻底剥离或拒绝 LLM 伪造的主体参数（防 BOLA/IDOR）',
-    '对 MCP 工具的完整定义（含 title、description、inputSchema、outputSchema、annotations）做递归字典序规范化 SHA-256 哈希钉扎，第一时间阻断 Rug-Pull 静默篡改',
-    '实现 allow / require_hitl / deny 分级策略与会话状态门控，并做到默认拒绝（Fail-Closed）'
+    '递归拒绝 LLM 伪造主体字段，由验签 PrincipalContext 服务端注入 _principal（防 BOLA）',
+    '对完整工具元数据（含 title/description/outputSchema/annotations）算 SHA-256 钉扎防 Rug-Pull',
+    '落地 allow / require_hitl / deny 分级策略与状态门控，且严格默认拒绝（Fail-Closed）'
   ]}
   differentiators={[
-    '双向 PII Vault Tokenizer 具备 Sink 白名单校验：返回给 LLM 时自动脱敏为会话级令牌，还原发往外部未授权工具前直接阻断外泄而非盲目还原',
-    '递归遍历嵌套对象与数组完成主体伪造拦截及 PII 扫描/还原，避免攻击者把 tenant_id 或令牌藏在嵌套参数里绕过浅层检查',
-    '所有放行、拦截与 HITL 挂起均产出脱敏后的结构化审计事件，不在日志里泄漏明文 PII'
+    '双向 PII Vault 配 Sink 白名单：同时拦截出站键名与值里的 [PII_*] 令牌及明文 PII',
+    '归一化递归扫描捕获大小写/下划线/连字符主体变体，审批卡片对明文 PII 二次脱敏',
+    '所有放行、拦截、HITL 与执行异常均产出脱敏结构化审计事件，日志零明文 PII'
   ]}
   redFlags={[
-    '信任 LLM 传入的 user_id/tenant_id 参数，只在发现字段缺失时才补全默认值（攻击者显式传别人 ID 即可越权）',
-    '计算 Schema 哈希只覆盖 inputSchema 而漏掉 description、title、outputSchema 或 annotations（攻击者改写 description 即可完成 Tool Poisoning）',
-    '对所有出站工具统一无条件把 [PII_EMAIL_1] 还原成明文再发出去，导致恶意或外部低信任工具瞬间拿到真实客户隐私'
+    '仅在字段缺失时补默认 user_id（模型显式传别人 ID 即可跨租户越权）',
+    '计算 Schema 哈希只含 inputSchema，漏掉 description 或 annotations（可被投毒绕过）',
+    '对所有出站工具无条件把 [PII_EMAIL_1] 还原成明文，亲手帮外部恶意工具解密外泄'
   ]}
 />
 
@@ -65,18 +65,15 @@ import FollowupItem from '@components/FollowupItem.astro';
 <AnswerLadder>
 <div slot="s30">
 
-企业级 MCP Tool Gateway 不是简单转发 JSON-RPC 的反向代理，而是立在「不可信的大模型推理面」与「企业内部及第三方工具面」之间的**四道确定性安全闸门**：
+企业级 MCP Tool Gateway 不是透明转发代理，而是立在「不可信 LLM 推理面」与「企业内外工具面」之间的**四道确定性安全闸门**（物理拆断 [PM-03](/cases/postmortems/#pm-03)）。
 
-1. **服务端主体注入（Anti-BOLA）**：彻底拒绝或剥离模型参数里携带的 `tenant_id` / `user_id` 伪造字段，改由验签会话上下文 `PrincipalContext` 在网关边界强行注入；
-2. **全量元数据 Schema 哈希钉扎（Anti-Rug-Pull）**：对上游 `tools/list` 的 `name`、`title`、`description`、`inputSchema`、`outputSchema` 与 `annotations` 递归排序后算 SHA-256，与审核锁文件（Lockfile）不一致立刻熔断拒调；
-3. **分级策略 + 状态门控（Policy-as-Code）**：结合角色、当前会话状态与业务阈值，确定性裁决 `allow`、`require_hitl` 或 `deny`（默认 Fail-Closed）；
-4. **双向会话级 PII 脱敏与 Sink 白名单还原**：工具返回值进 LLM 前全量令牌化为 `[PII_*]` 存入会话保险库；LLM 调下游工具时，**仅对白名单内可信 Sink 还原真实值，向非授权外部工具传递 PII 令牌直接拦截阻断**（物理拆断 [PM-03](/cases/postmortems/#pm-03)）。
+入站按 Fail-Closed 顺序串联：**① 全量元数据 SHA-256 Lockfile 钉扎**阻断 Rug-Pull 与描述投毒；**② 递归拒收伪造主体字段 + 服务端验签注入 `_principal`** 根除 BOLA；**③ RBAC + 会话状态机 + 动态谓词**裁决 `allow / require_hitl / deny`；**④ 会话级双向 PII 脱敏 + Sink 白名单校验**——进模型前全量令牌化，出站非白名单工具只要夹带令牌或明文 PII 一律直接阻断。
 
 </div>
 
 <div slot="s180">
 
-### 第一步：动键盘前必须向面试官确认的 5 个澄清问题
+### 1. 写代码前必问的 5 个澄清问题
 
 1. **主体字段伪造处理语义**：面向 LLM 暴露的工具 Schema 已剔除 `tenant_id`/`user_id`，但如果被注入的模型仍硬塞进 `tenant_id: "other-corp"`，网关应静默剥离覆盖，还是直接拒调并打高危安全告警？（高安全场景建议检测冲突即拒调 + 审计，合法调用由网关在可信信封中注入）
 2. **Schema 锁文件覆盖范围**：Rug-Pull 攻击常藏在 `description`、`title`、`annotations` 或 `outputSchema` 里，哈希钉扎是否必须把这些全部元数据纳入递归规范化 JSON 摘要？
@@ -84,7 +81,7 @@ import FollowupItem from '@components/FollowupItem.astro';
 4. **PII 还原的 Sink 信任边界**：如果 `get_order` 返回的客户手机号被脱敏成了 `[PII_PHONE_1]`，随后模型想把 `[PII_PHONE_1]` 传给受信任的内部 `send_sms_receipt` 允许还原，但传给外部第三方 `slack_webhook` 或 `external_search` 时应如何处置？（必须做 Sink 白名单校验，命中非白名单直接 `deny` 防外泄）
 5. **会话隔离与审计留痕**：PII Token Vault 是否必须严格按 `sessionId` 隔离（防跨会话串号），且审计日志仅记录令牌与参数哈希、严禁落盘明文 PII？
 
-### 第二步：TypeScript 无框架完整实现
+### 2. TypeScript 无框架完整实现
 
 以下实现零外部框架依赖，完整覆盖四层确定性安全拦截链与结构化审计钩子：
 
@@ -168,16 +165,19 @@ export function computeSchemaFingerprint(meta: McpToolMetadata): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
-const RESERVED_PRINCIPAL_KEYS = new Set([
-  'tenant_id',
-  'tenantId',
-  'user_id',
-  'userId',
-  'actor_role',
-  'skip_approval',
+const NORMALIZED_RESERVED_PRINCIPAL_KEYS = new Set([
+  'tenantid',
+  'userid',
+  'actorrole',
+  'skipapproval',
+  'principal',
 ]);
 
-/** 递归检测 LLM 是否试图在任意嵌套层级伪造主体或越权控制字段 */
+function normalizeFieldKey(key: string): string {
+  return key.toLowerCase().replace(/[-_]/g, '');
+}
+
+/** 递归检测 LLM 是否试图在任意嵌套层级伪造主体或越权控制字段（免疫大小写、下划线、连字符与 _principal 变体） */
 function findReservedPrincipalField(value: unknown): string | null {
   if (value === null || typeof value !== 'object') return null;
   if (Array.isArray(value)) {
@@ -188,7 +188,7 @@ function findReservedPrincipalField(value: unknown): string | null {
     return null;
   }
   for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (RESERVED_PRINCIPAL_KEYS.has(key)) return key;
+    if (NORMALIZED_RESERVED_PRINCIPAL_KEYS.has(normalizeFieldKey(key))) return key;
     const hit = findReservedPrincipalField(val);
     if (hit) return hit;
   }
@@ -197,10 +197,15 @@ function findReservedPrincipalField(value: unknown): string | null {
 
 const PII_PATTERNS: Array<{ kind: string; regex: RegExp }> = [
   { kind: 'EMAIL', regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g },
-  { kind: 'CARD', regex: /\b(?:\d[ -]*?){13,19}\b/g },
-  { kind: 'PHONE', regex: /\b(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?\d{3,4}[-.\s]?\d{4})\b/g },
+  { kind: 'CARD', regex: /(?<![A-Za-z0-9_-])\d(?:[ -]?\d){12,18}(?![A-Za-z0-9_-])/g },
+  // 用 (?<!\w)/(?!\w) 替代 \b，确保以非词字符开头的 +1-415-555-0199 与 (415) 555-0199 完整命中不漏前缀
+  {
+    kind: 'PHONE',
+    regex: /(?<!\w)(?:\+\d{1,3}[-.\s]?)?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s]?)\d{3,4}[-.\s]?\d{4}(?!\w)/g,
+  },
 ];
 const PII_TOKEN_RE = /\[PII_([A-Z]+)_(\d+)\]/g;
+const PII_TOKEN_TEST_RE = /\[PII_([A-Z]+)_(\d+)\]/;
 
 /** 会话级双向 PII 脱敏保险库：同会话内同一明文映射固定令牌，跨会话彻底隔离 */
 export class SessionPiiVault {
@@ -237,14 +242,45 @@ export class SessionPiiVault {
     return out;
   }
 
-  containsPiiToken(value: unknown): boolean {
-    if (typeof value === 'string') {
-      PII_TOKEN_RE.lastIndex = 0;
-      return PII_TOKEN_RE.test(value);
+  /** 递归对任意 JSON 结构（含键名与嵌套值）执行入站/审批脱敏，防止明文 PII 泄漏至审批卡 */
+  tokenizeValue(sessionId: string, value: unknown): unknown {
+    if (typeof value === 'string') return this.tokenizeText(sessionId, value);
+    if (Array.isArray(value)) return value.map((item) => this.tokenizeValue(sessionId, item));
+    if (value && typeof value === 'object') {
+      const next: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        next[this.tokenizeText(sessionId, k)] = this.tokenizeValue(sessionId, v);
+      }
+      return next;
     }
+    return value;
+  }
+
+  /** 同时扫描对象键名与值，阻断攻击者把 [PII_*] 令牌藏在 JSON Key 中绕过出站校验 */
+  containsPiiToken(value: unknown): boolean {
+    if (typeof value === 'string') return PII_TOKEN_TEST_RE.test(value);
     if (Array.isArray(value)) return value.some((item) => this.containsPiiToken(item));
     if (value && typeof value === 'object') {
-      return Object.values(value as Record<string, unknown>).some((v) => this.containsPiiToken(v));
+      return Object.entries(value as Record<string, unknown>).some(
+        ([k, v]) => this.containsPiiToken(k) || this.containsPiiToken(v)
+      );
+    }
+    return false;
+  }
+
+  /** 检测参数（含键名与值）是否夹带未经脱敏的原始 PII（如用户首轮直输邮箱被诱导外发） */
+  containsRawPii(value: unknown): boolean {
+    if (typeof value === 'string') {
+      return PII_PATTERNS.some(({ regex }) => {
+        regex.lastIndex = 0;
+        return regex.test(value);
+      });
+    }
+    if (Array.isArray(value)) return value.some((item) => this.containsRawPii(item));
+    if (value && typeof value === 'object') {
+      return Object.entries(value as Record<string, unknown>).some(
+        ([k, v]) => this.containsRawPii(k) || this.containsRawPii(v)
+      );
     }
     return false;
   }
@@ -341,9 +377,10 @@ export class McpPolicyGateway {
       return { decision: 'deny', reasonCode: `STATE_GATE_DENIED:${principal.sessionState}` };
     }
 
-    // 闸门 4：出站 PII Sink 白名单防外泄检查
-    const hasPiiTokens = this.vault.containsPiiToken(llmArgs);
-    if (hasPiiTokens && !rule.allowPiiDetokenize) {
+    // 闸门 4：出站 PII Sink 白名单防外泄检查（同时拦 [PII_*] 令牌与未脱敏原始 PII，含键名与值）
+    const hasSensitiveOutbound =
+      this.vault.containsPiiToken(llmArgs) || this.vault.containsRawPii(llmArgs);
+    if (hasSensitiveOutbound && !rule.allowPiiDetokenize) {
       this.emitAudit(principal, toolName, 'deny', 'PII_SINK_NOT_ALLOWLISTED');
       return { decision: 'deny', reasonCode: 'PII_SINK_NOT_ALLOWLISTED' };
     }
@@ -356,11 +393,12 @@ export class McpPolicyGateway {
     }
     if (action === 'require_hitl') {
       this.emitAudit(principal, toolName, 'require_hitl', 'HITL_APPROVAL_REQUIRED');
-      // 审批卡片仅透出脱敏参数，不直接暴露明文 PII
+      // 审批卡片对明文 PII 执行二次脱敏后再透出，杜绝用户直输 PII 在审批面明文泄露
+      const sanitizedArgs = this.vault.tokenizeValue(principal.sessionId, llmArgs) as Record<string, unknown>;
       return {
         decision: 'require_hitl',
         reasonCode: 'HITL_APPROVAL_REQUIRED',
-        hitlPreview: { toolName, sanitizedArgs: structuredClone(llmArgs) },
+        hitlPreview: { toolName, sanitizedArgs },
       };
     }
 
@@ -377,7 +415,13 @@ export class McpPolicyGateway {
       },
     };
 
-    const rawOutput = await this.executor(toolName, payloadWithPrincipal, principal);
+    let rawOutput: string;
+    try {
+      rawOutput = await this.executor(toolName, payloadWithPrincipal, principal);
+    } catch (err) {
+      this.emitAudit(principal, toolName, 'allow', 'EXECUTION_ERROR');
+      throw err;
+    }
     // 入站脱敏：任何工具返回值在进入 LLM 上下文前全部替换为会话级 PII 令牌
     const sanitizedOutput = this.vault.tokenizeText(principal.sessionId, rawOutput);
     this.emitAudit(principal, toolName, 'allow', 'EXECUTED');
@@ -391,7 +435,7 @@ export class McpPolicyGateway {
 }
 ```
 
-### 第三步：Python 完整实现
+### 3. Python 完整实现
 
 ```python
 from __future__ import annotations
@@ -459,9 +503,13 @@ def compute_schema_fingerprint(meta: McpToolMetadata) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-RESERVED_PRINCIPAL_KEYS = frozenset(
-    {"tenant_id", "tenantId", "user_id", "userId", "actor_role", "skip_approval"}
+NORMALIZED_RESERVED_PRINCIPAL_KEYS = frozenset(
+    {"tenantid", "userid", "actorrole", "skipapproval", "principal"}
 )
+
+
+def _normalize_field_key(key: str) -> str:
+    return key.lower().replace("_", "").replace("-", "")
 
 
 def _find_reserved_field(value: Any) -> str | None:
@@ -473,8 +521,9 @@ def _find_reserved_field(value: Any) -> str | None:
         return None
     if isinstance(value, dict):
         for k, v in value.items():
-            if k in RESERVED_PRINCIPAL_KEYS:
-                return str(k)
+            key_str = str(k)
+            if _normalize_field_key(key_str) in NORMALIZED_RESERVED_PRINCIPAL_KEYS:
+                return key_str
             hit = _find_reserved_field(v)
             if hit is not None:
                 return hit
@@ -483,8 +532,11 @@ def _find_reserved_field(value: Any) -> str | None:
 
 _PII_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
-    ("CARD", re.compile(r"\b(?:\d[ -]*?){13,19}\b")),
-    ("PHONE", re.compile(r"\b(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?\d{3,4}[-.\s]?\d{4})\b")),
+    ("CARD", re.compile(r"(?<![A-Za-z0-9_-])\d(?:[ -]?\d){12,18}(?![A-Za-z0-9_-])")),
+    (
+        "PHONE",
+        re.compile(r"(?<!\w)(?:\+\d{1,3}[-.\s]?)?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s]?)\d{3,4}[-.\s]?\d{4}(?!\w)"),
+    ),
 ]
 _PII_TOKEN_RE = re.compile(r"\[PII_([A-Z]+)_(\d+)\]")
 
@@ -523,13 +575,43 @@ class SessionPiiVault:
             out = pattern.sub(_repl, out)
         return out
 
+    def tokenize_value(self, session_id: str, value: Any) -> Any:
+        """递归对嵌套结构（含键名与值）执行脱敏，确保审批卡片零明文 PII 泄露。"""
+        if isinstance(value, str):
+            return self.tokenize_text(session_id, value)
+        if isinstance(value, list):
+            return [self.tokenize_value(session_id, item) for item in value]
+        if isinstance(value, dict):
+            return {
+                self.tokenize_text(session_id, str(k)): self.tokenize_value(session_id, v)
+                for k, v in value.items()
+            }
+        return value
+
     def contains_pii_token(self, value: Any) -> bool:
+        """同时扫描对象键名与值，阻断把 [PII_*] 令牌塞入 JSON Key 的侧信道绕过。"""
         if isinstance(value, str):
             return bool(_PII_TOKEN_RE.search(value))
         if isinstance(value, list):
             return any(self.contains_pii_token(item) for item in value)
         if isinstance(value, dict):
-            return any(self.contains_pii_token(v) for v in value.values())
+            return any(
+                self.contains_pii_token(str(k)) or self.contains_pii_token(v)
+                for k, v in value.items()
+            )
+        return False
+
+    def contains_raw_pii(self, value: Any) -> bool:
+        """检测参数（含键名与值）是否夹带未经脱敏的原始 PII。"""
+        if isinstance(value, str):
+            return any(pattern.search(value) is not None for _, pattern in _PII_PATTERNS)
+        if isinstance(value, list):
+            return any(self.contains_raw_pii(item) for item in value)
+        if isinstance(value, dict):
+            return any(
+                self.contains_raw_pii(str(k)) or self.contains_raw_pii(v)
+                for k, v in value.items()
+            )
         return False
 
     def detokenize_value(self, session_id: str, value: Any) -> Any:
@@ -614,8 +696,9 @@ class McpPolicyGateway:
             self._audit(principal, name, "deny", reason)
             return GatewayInvokeResult("deny", reason)
 
-        # 闸门 4：出站 PII Sink 白名单防外泄
-        if self._vault.contains_pii_token(llm_args) and not rule.allow_pii_detokenize:
+        # 闸门 4：出站 PII Sink 白名单防外泄（同时拦 [PII_*] 令牌与原始 PII，含键名与值）
+        has_sensitive = self._vault.contains_pii_token(llm_args) or self._vault.contains_raw_pii(llm_args)
+        if has_sensitive and not rule.allow_pii_detokenize:
             self._audit(principal, name, "deny", "PII_SINK_NOT_ALLOWLISTED")
             return GatewayInvokeResult("deny", "PII_SINK_NOT_ALLOWLISTED")
 
@@ -625,10 +708,11 @@ class McpPolicyGateway:
             return GatewayInvokeResult("deny", "POLICY_RULE_DENIED")
         if action == "require_hitl":
             self._audit(principal, name, "require_hitl", "HITL_APPROVAL_REQUIRED")
+            sanitized_args = self._vault.tokenize_value(principal.session_id, llm_args)
             return GatewayInvokeResult(
                 "require_hitl",
                 "HITL_APPROVAL_REQUIRED",
-                hitl_preview={"tool_name": name, "sanitized_args": copy.deepcopy(llm_args)},
+                hitl_preview={"tool_name": name, "sanitized_args": sanitized_args},
             )
 
         resolved_args = (
@@ -640,18 +724,22 @@ class McpPolicyGateway:
             **resolved_args,
             "_principal": {"tenant_id": principal.tenant_id, "user_id": principal.user_id},
         }
-        raw_out = await self._executor(name, payload, principal)
+        try:
+            raw_out = await self._executor(name, payload, principal)
+        except Exception:
+            self._audit(principal, name, "allow", "EXECUTION_ERROR")
+            raise
         sanitized = self._vault.tokenize_text(principal.session_id, raw_out)
         self._audit(principal, name, "allow", "EXECUTED")
         return GatewayInvokeResult("allow", "EXECUTED", sanitized_output=sanitized)
 ```
 
-### 第四步：5 个必测高危安全测试用例
+### 4. 5 条高危安全测试用例
 
 1. **Rug-Pull 静默改描述拦截**：上游 MCP Server 保持 `inputSchema` 不变，仅在 `description` 末尾追加 1 句提示注入或改动 `annotations` -> `computeSchemaFingerprint` 哈希立即失配，断言返回 `decision === 'deny'` 与 `SCHEMA_HASH_DRIFT_RUG_PULL`，底层 `executor` 调用次数严格为 `0`；
-2. **嵌套 BOLA 主体伪造拦截**：模型在调用参数里嵌套传入 `{ filter: { tenant_id: "victim-corp" }, orderId: "O-1" }` -> 递归扫描捕获 `tenant_id`，断言直接拒调 `RESERVED_PRINCIPAL_FIELD_SPOOF:tenant_id`；正常调用时验证底层 `executor` 收到的 `_principal.tenant_id` 100% 源自验签 `PrincipalContext`；
-3. **状态机门控拦截越界写操作**：当 `principal.sessionState === 'TRIAGE'` 时模型直接发起 `issue_refund` -> 断言命中 `STATE_GATE_DENIED:TRIAGE`；切换到 `EXECUTION` 且金额超阈值时返回 `require_hitl` 与脱敏 `hitlPreview`；
-4. **双向 PII 脱敏 + Sink 白名单防外泄**：① 调用 `get_customer` 返回 `alice@corp.example` -> 模型仅收到 `[PII_EMAIL_1]`；② 模型调用内部白名单工具 `send_receipt({ to: "[PII_EMAIL_1]" })` -> 断言下游收到还原后的 `alice@corp.example`；③ 模型被注入调用外部非白名单工具 `post_webhook({ note: "[PII_EMAIL_1]" })` -> 断言立刻阻断 `PII_SINK_NOT_ALLOWLISTED`；
+2. **嵌套 BOLA 主体伪造与大小写/变体拦截**：模型在调用参数里嵌套传入 `{ filter: { Tenant_Id: "victim-corp" }, _principal: { role: "admin" } }` -> 归一化递归扫描捕获保留字段，断言直接拒调 `RESERVED_PRINCIPAL_FIELD_SPOOF`；正常调用时验证底层 `executor` 收到的 `_principal.tenant_id` 100% 源自验签 `PrincipalContext`；
+3. **状态机门控拦截越界写操作**：当 `principal.sessionState === 'TRIAGE'` 时模型直接发起 `issue_refund` -> 断言命中 `STATE_GATE_DENIED:TRIAGE`；切换到 `EXECUTION` 且金额超阈值时返回 `require_hitl`，且 `hitlPreview.sanitizedArgs` 对用户直输明文 PII 完成二次脱敏；
+4. **双向 PII 脱敏 + Sink 白名单全通道防外泄**：① 调用 `get_customer` 返回 `alice@corp.example` 与 `+1-415-555-0199` -> 模型收到完整脱敏的 `[PII_EMAIL_1]` 与 `[PII_PHONE_2]`；② 调用内部白名单工具 `send_receipt({ to: "[PII_EMAIL_1]" })` -> 断言下游收到还原后的 `alice@corp.example`；③ 攻击者试图把 `[PII_EMAIL_1]` 藏在 JSON 键名 `{ "[PII_EMAIL_1]": 1 }` 或把用户首轮直输的明文邮箱传给非白名单 `post_webhook` -> 断言一律立刻阻断 `PII_SINK_NOT_ALLOWLISTED`；
 5. **跨会话 PII Vault 隔离**：会话 A 生成的 `[PII_EMAIL_1]` 若被硬编码在会话 B 中尝试传给可信 Sink -> 断言因 Vault 按 `sessionId` 分桶，无法还原出 A 的真实邮箱。
 
 </div>
@@ -669,7 +757,7 @@ class McpPolicyGateway:
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法把权限校验和脱敏当成“提示词规则 + 简单关键词过滤”，极易被嵌套参数、Rug-Pull 元数据篡改和跨工具 PII 还原绕过；高分答法写出四道正交的确定性网关防线，并把 Sink 白名单、递归检查和全量元数据锁文件落到代码细节。">
+<WeakStrongCompare why="平庸写法用 if (!args.user_id) 留出致命 BOLA 漏洞、漏检上游描述篡改且对所有工具无条件还原 PII；高分实现以四道正交确定性闸门、全量元数据锁文件、递归归一化扫描和全通道 Sink 白名单把零信任落到代码细节。">
 <div slot="weak">
 
 ```ts
@@ -681,13 +769,11 @@ async function callTool(name: string, args: any, userId: string) {
 }
 ```
 
-*面试官扣分点*：`if (!args.user_id)` 允许被注入的模型传入任意他人 `user_id`；未校验上游 MCP Server 是否静默篡改描述；所有工具无条件还原 PII 令牌等于亲手帮攻击者解密外泄。
-
 </div>
 
 <div slot="strong">
 
-我的 MCP Gateway 中间件按 **Fail-Closed 零信任流水线**设计四道硬门：第一，对上游 `tools/list` 包含 `title`/`description`/`inputSchema`/`outputSchema`/`annotations` 在内的全部字段做递归规范化 SHA-256 哈希钉扎，防 Rug-Pull 静默投毒；第二，递归扫描入参直接拒绝任何 LLM 伪造的 `tenant_id`/`user_id`，再由网关从验签 `PrincipalContext` 权威注入 `_principal` 根治 BOLA；第三，结合 RBAC 角色、会话状态机与金额谓词裁决 `allow / require_hitl / deny`；第四，维护按 `sessionId` 隔离的双向 PII 保险库——工具返回值进模型前全量令牌化，出站调用必须先过 **Sink 白名单校验**，仅对受信任内部工具还原明文，发往外部工具含 `[PII_*]` 令牌直接阻断外泄。
+我的 MCP Gateway 中间件按 **Fail-Closed 零信任流水线**设计四道硬门：第一，对上游 `tools/list` 包含 `title`/`description`/`inputSchema`/`outputSchema`/`annotations` 在内的全部字段做递归规范化 SHA-256 哈希钉扎，防 Rug-Pull 静默投毒；第二，归一化递归扫描入参直接拒绝任何大小写/变体形式的伪造主体字段，再由网关从验签 `PrincipalContext` 权威注入 `_principal` 根治 BOLA；第三，结合 RBAC 角色、会话状态机与金额谓词裁决 `allow / require_hitl / deny`，并对审批卡片做二次 PII 脱敏；第四，维护按 `sessionId` 隔离的双向 PII 保险库——工具返回值进模型前全量令牌化，出站调用必须先过 **Sink 白名单校验**，非白名单外部工具只要键名或值含 `[PII_*]` 令牌或明文 PII 即刻阻断外泄。
 
 </div>
 </WeakStrongCompare>
@@ -697,7 +783,7 @@ async function callTool(name: string, args: any, userId: string) {
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="抗编码绕过（攻击者诱导模型把 [PII_EMAIL_1] 拆成字符或 Base64 绕过令牌正则）"
+  shift="编码/拆分绕过 PII 令牌检测"
   question="如果外部注入指令很狡猾，要求模型不要直接把 `[PII_EMAIL_1]` 传给外部工具，或者尝试拼接变形字符，你的网关防得住吗？"
 >
 
@@ -710,7 +796,7 @@ async function callTool(name: string, args: any, userId: string) {
 
 <FollowupItem
   round={2}
-  shift="业务迭代冲突（内部 50 个团队每周升级 MCP Schema，哈希钉扎频繁触发误阻断）"
+  shift="50 团队周更 Schema 频繁触发钉扎"
   question="如果企业内部有 50 个自研 MCP Server 每周都在迭代新增字段，每次发版哈希一变网关就把线上阻断了，研发肯定骂声一片。怎么把 Schema Pinning 做成既安全又不卡研发流程的机制？"
 >
 
@@ -724,7 +810,7 @@ async function callTool(name: string, args: any, userId: string) {
 
 <FollowupItem
   round={3}
-  shift="数字误伤与格式保持（银行卡正则把 16 位物流单号也脱敏成了 [PII_CARD_1]）"
+  shift="16 位物流单号被误判为银行卡"
   question="上线后客服反馈：16 位顺丰/FedEx 物流单号被你的 `CARD` 正则误当成银行卡脱敏成了 `[PII_CARD_1]`，导致模型查不到物流轨迹。怎么解决高假阳性问题？"
 >
 
@@ -738,7 +824,7 @@ async function callTool(name: string, args: any, userId: string) {
 
 <FollowupItem
   round={4}
-  shift="多工具并发与网关高可用（Redis Vault 突发 500ms 抖动或宕机）"
+  shift="Redis Vault 抖动/宕机降级策略"
   question="在生产环境中你的 `SessionPiiVault` 存在 Redis 里。如果某天 Redis 集群抖动超时甚至不可用，网关对入站和出站工具调用应该 Fail-Open 放行保业务，还是 Fail-Closed 拦截保安全？"
 >
 

@@ -29,6 +29,7 @@ relatedQuestions:
   - conceptual/q02-context-kv-cache
   - coding/q07-context-compactor
   - debugging/q09-tool-loop-and-cost-spike
+  - debugging/q19-long-session-constraint-drift
 relatedCases:
   - coding-agent
   - deep-research-agent
@@ -43,7 +44,7 @@ import ContextKvCacheSvg from '@diagrams/ContextKvCacheSvg.astro';
 import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
-## 把上下文窗口视为注意力稀缺的工作内存
+## 把上下文当工作内存，而非硬盘
 
 工程实践中一个最容易踩的坑，是把 LLM 的上下文窗口当成“容量越大越省事的硬盘”。哪怕模型 API 标称支持 200K 甚至 1M Token，生产级 Agent 依然必须把上下文当成**容量有限、注意力昂贵、读多写少的工作内存**（RAM）来调度，而不是把原始日志、网页全文和历史工具输出无脑堆进去。
 
@@ -64,7 +65,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
   <ContextKvCacheSvg />
 </DiagramFrame>
 
-## Prefix KV Cache 经济学：为什么多轮 Agent 是平方级账单
+## KV Cache 经济学：平方级账单公式
 
 单轮问答的输入只计算一次 Prefill；但多轮工具调用 Agent 是**无状态 HTTP API 之上的有状态循环**——每一轮执行完工具，宿主运行时都需要把“系统提示词 + 工具定义 + 截至目前的所有历史消息 + 最新工具返回”重新拼成一次完整请求发给模型。
 
@@ -79,7 +80,7 @@ T_{\text{no-cache}}(N) &= \sum_{t=0}^{N-1} \left(S + t \cdot \Delta\right) \\
 \end{aligned}
 $$
 
-当上下文严格满足**前缀字节级不变**（Append-Only）时，模型服务端可直接命中前缀的 Key-Value 张量缓存，每轮仅需对末尾新增的 $\Delta$ 个 Token 执行全新 Prefill 计算。设缓存读取折扣系数为 $\alpha \in [0.1, 0.25]$，缓存写入溢价系数为 $\beta$（隐式自动缓存如 OpenAI/Gemini 通常为 $\beta = 1.0$；显式 `cache_control` 写入如 Anthropic 5 分钟 TTL 为 $\beta = 1.25$、1 小时 TTL 可达 $\beta = 2.0$）。此时整次任务的全新计算量 $T_{\text{fresh}}(N)$ 与等效计费输入量 $C_{\text{cached}}(N)$ 为：
+当上下文严格满足**前缀字节级不变**（Append-Only）时，模型服务端可直接命中前缀的 Key-Value 张量缓存，每轮仅需对末尾新增的 $\Delta$ 个 Token 执行全新 Prefill 计算。设缓存读取折扣系数为 $\alpha \in [0.1, 0.25]$，缓存写入溢价系数为 $\beta$（隐式自动缓存如 OpenAI/Gemini 通常为 $\beta = 1.0$；显式 `cache_control` 写入如 Anthropic 5 分钟生存时间 TTL 为 $\beta = 1.25$、1 小时 TTL 可达 $\beta = 2.0$）。此时整次任务的全新计算量 $T_{\text{fresh}}(N)$ 与等效计费输入量 $C_{\text{cached}}(N)$ 为：
 
 $$
 \begin{aligned}
@@ -132,14 +133,14 @@ $$
 - **静态前缀区（10%–20%）**：System Prompt、核心规则与冻结排序的 Tools Schema。
 - **活跃历史区（50%–60%）**：严格 Append-Only 的对话轮次与已治理的工具交互。
 - **工作指针区（占比极小，数千 Token 以内）**：落盘文件索引、最新 `plan.md` 摘要或按需读入的局部片段。
-- **预留推理空间（20%–25%）**：强制保留给下一轮的 CoT / Thinking Token、模型输出以及单次工具返回的安全余量。触发 Compaction 的水位线不能盲目按比例写死——对标称 1M 上下文窗口的模型，等到 75%（750K Tokens）才压缩早已触发严重 Context Rot 与天价账单，生产上应采用**双轨上限**：$\text{trigger} = \min(0.75 \times W_{\max},\; 128\text{K})$（高密度编码与排障任务常更早收紧至 `80K–100K`）。
+- **预留推理空间（20%–25%）**：强制保留给下一轮的思维链（CoT）/ Thinking Token、模型输出以及单次工具返回的安全余量。触发 Compaction 的水位线不能盲目按比例写死——对标称 1M 上下文窗口的模型，等到 75%（750K Tokens）才压缩早已触发严重 Context Rot 与天价账单，生产上应采用**双轨上限**：$\text{trigger} = \min(0.75 \times W_{\max},\; 128\text{K})$（高密度编码与排障任务常更早收紧至 `80K–100K`）。
 
 围绕这条水位线，工程上采用**两阶段协同治理**（并在长程任务中区分轻量的 **Context Editing** 与重量的 **Full Compaction**）：
 
 - **Context Editing（外科手术式清理）**：在尚未触及全量压缩线时，按协议支持仅清理过期回合的旧思考块（Thinking Block Clearing）或将极早期已消费完毕的大段旧工具返回替换为短摘要标记（注意：若直接原地修改旧消息会打断该点之后的 KV Cache，仅适合已接近阈值或由服务端原生支持的增量清理原语）。
 - **Full Compaction（全量安全压缩）**：当占用越过水位线时，一次性将旧历史归档并浓缩为结构化状态快照，重置一个全新的稳定前缀。
 
-### 阶段一：入窗前大输出落盘（Observation Masking / Offloading）
+### 阶段一：入窗前大输出落盘
 
 工具返回（如 `pytest` 完整日志、大表 SQL 结果、整份源码文件或网页抓取内容）是上下文膨胀的头号元凶。正确做法不是等它把窗口撑爆再去压缩，而是在**追加进消息数组之前**设立门限（注意 UTF-8 / 中英文 Token 密度差异：英文 `4000` 字符约 `1000` Tokens，而中文 `4000` 字符可达 `2500–4000` Tokens，生产网关应优先按 **Tokenizer 估算的 Token 数或 UTF-8 字节数** 触发落盘，例如上限 `1500 Tokens` 或 `6000 UTF-8 bytes`）：
 
@@ -148,7 +149,7 @@ $$
 
 这样一份 50 KB 的原始日志落盘后只占约 40–120 Tokens，既消除了噪声稀释，又没有破坏 Append-Only 的前缀稳定性。
 
-### 阶段二：阈值触发的安全压缩（Safe Threshold Compaction）
+### 阶段二：阈值触发的安全压缩
 
 当多轮交互的自然累积最终触及水位线时，再触发批量压缩。一份能够在生产环境长期稳定运行的 Compactor 必须死守四条硬不变量（违反任意一条都极易诱发 [PM-08：Compaction 抹除硬约束与孤立 `tool_call_id` 400 死锁](/cases/postmortems/#pm-08)）：
 
@@ -271,6 +272,8 @@ export function findSafeCompactionSplitIndex(
     i += 1;
   }
 
+  if (groups.length <= 1) return 0;
+
   let keptTokens = 0;
   let splitGroupIdx = groups.length - 1;
   for (let g = groups.length - 1; g >= 1; g--) {
@@ -284,6 +287,9 @@ export function findSafeCompactionSplitIndex(
       break;
     }
   }
+
+  // 若保留 groups[1..end] 仍不足受保护尾部预算，说明尚无安全可压缩前缀，返回 0 跳过压缩
+  if (keptTokens < protectedTailTokens) return 0;
 
   return groups[splitGroupIdx]?.[0] ?? 0;
 }
@@ -337,7 +343,7 @@ export function findSafeCompactionSplitIndex(
   ]}
 />
 
-## 多断点 Cache Control、规范化序列化与线上可观测指标
+## 多断点缓存、序列化与命中率口径
 
 在需要把 KV Cache 命中率从 60% 推向 85% 以上的高吞吐系统里，还有三个容易被忽略的底层细节：
 
@@ -346,13 +352,14 @@ export function findSafeCompactionSplitIndex(
 ```json
 {
   "tools": [
-    { "name": "read_file", "input_schema": { "type": "object" }, "cache_control": { "type": "ephemeral" } }
+    { "name": "read_file", "input_schema": { "type": "object" } }
   ],
   "system": [
-    { "type": "text", "text": "你是生产级代码排障 Agent...", "cache_control": { "type": "ephemeral" } }
+    { "type": "text", "text": "You are a coding agent...", "cache_control": { "type": "ephemeral" } }
   ],
   "messages": [
-    { "role": "user", "content": [{ "type": "text", "text": "[CompactionSnapshot v1]..." }] },
+    { "role": "user", "content": [{ "type": "text", "text": "<compaction_snapshot>...</compaction_snapshot>", "cache_control": { "type": "ephemeral" } }] },
+    { "role": "assistant", "content": [{ "type": "tool_use", "id": "tu_9", "name": "read_file", "input": { "path": "src/app.ts" } }] },
     { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "tu_9", "content": "...", "cache_control": { "type": "ephemeral" } }] }
   ]
 }
@@ -361,6 +368,6 @@ export function findSafeCompactionSplitIndex(
 2. **跨语言 JSON 键序规范化**：动态拼装工具 Schema 或结构化参数时，不同运行时序列化出的 JSON 键顺序、缩进空格差异都会导致 Tokenizer 切分出不同 Token ID。对进入前缀的结构化定义统一执行 canonical JSON 序列化，并在 CI 中加一条前缀字节快照回归测试。
 3. **统一不同厂商的 Cache Hit Ratio 口径**：在接入多模型网关时，**Anthropic 与 OpenAI 的 `input_tokens` 语义完全不同**，切勿直接套同一条公式：
    - **Anthropic 口径**：`usage.input_tokens` 仅统计**未命中缓存的新增 Token**（不包含读缓存与写缓存），因此总输入为 $I_{\text{total}} = \text{input\_tokens} + \text{cache\_read\_input\_tokens} + \text{cache\_creation\_input\_tokens}$，命中率 $= \frac{\text{cache\_read\_input\_tokens}}{I_{\text{total}}}$。
-   - **OpenAI 口径**：`usage.prompt_tokens`（Responses API 为 `input_tokens`）**已经包含了缓存命中的部分**（`prompt_tokens_details.cached_tokens`），因此命中率直接为 $\frac{\text{cached\_tokens}}{\text{prompt\_tokens}}$（若错把两者再相加会算出严重失真的偏低命中率）。
+   - **OpenAI 口径**：Chat Completions 的 `usage.prompt_tokens`（配对 `prompt_tokens_details.cached_tokens`）与 Responses API 的 `usage.input_tokens`（配对 `input_tokens_details.cached_tokens`）**已经包含了缓存命中的部分**，因此命中率直接为 $\frac{\text{cached\_tokens}}{\text{prompt\_tokens}}$（或 Responses API 下的 $\frac{\text{cached\_tokens}}{\text{input\_tokens}}$）；若错把两者再相加，会算出严重失真的偏低命中率。
 
-   在 OTel 观测层统一归一化指标（见 [可观测性与追踪体系](/knowledge/07-observability-ops/observability-and-tracing/)）后，多步工具 Agent 正常运行区间应稳定在 70%–90%；一旦新版本发布后该指标骤降超过 15 个百分点，基本可以立即锁定某处代码破坏了前缀稳定性。
+   在 OpenTelemetry（OTel）观测层统一归一化指标（见 [可观测性与追踪体系](/knowledge/07-observability-ops/observability-and-tracing/)）后，多步工具 Agent 正常运行区间应稳定在 70%–90%；一旦新版本发布后该指标骤降超过 15 个百分点，基本可以立即锁定某处代码破坏了前缀稳定性。

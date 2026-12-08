@@ -23,6 +23,7 @@ relatedKnowledge:
   - 06-safety-security/prompt-injection-trifecta
 relatedQuestions:
   - conceptual/q01-workflow-vs-agent
+  - debugging/q19-long-session-constraint-drift
   - system-design/q12-enterprise-coding-agent
   - system-design/q14-deep-research-platform
 relatedCases:
@@ -44,19 +45,19 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <SignalCard
   passBar={[
-    '明确反对按人类部门做拟人化角色扮演（PM + Dev + QA 群聊），坚持「默认单 Agent，按硬边界才拆分」的原则',
-    '能说出至少三条拆分多 Agent 的真实工程动因：上下文隔离、并行只读扇出、权限安全隔离、模型/工具分区',
-    '能针对传话失真、并行写冲突与 Token 成本倍增给出具体工程解（结构化 Artifact、写串行/Worktree、子代理预算上限）'
+    '反对按人类部门做拟人化群聊拆分，坚持「默认单 Agent，撞硬边界才拆」',
+    '说出至少三条工程拆分动因：上下文隔离、只读并行扇出、权限边界、模型/工具分区',
+    '对传话失真、并行写冲突与 Token 倍增给出结构化 Artifact、写隔离与子预算解'
   ]}
   differentiators={[
-    '能结合 KV Cache 经济学解释多 Agent 为什么天然存在「前缀缓存断裂 + 背景重复加载」的协调税',
-    '能清晰区分「只读并行扇出（高收益低冲突）」与「共享状态并行写（语义冲突灾难）」的架构边界',
-    '能用线上对照指标（multi_vs_single_pass_delta、constraint_retention_rate）验证拆分是否真的带来净收益'
+    '结合 KV Cache 经济学解释多 Agent 为何天然产生前缀断裂与背景重复加载税',
+    '划清「只读并行扇出（高收益）」与「共享状态并行写（语义冲突灾难）」边界',
+    '用 multi_vs_single_pass_delta 与 constraint_retention_rate 验证拆分净收益'
   ]}
   redFlags={[
-    '把「拆出 4 个互相发消息的 Agent」当作架构高级感的标志，却解释不清为什么不能由 1 个 Agent 调 4 个工具完成',
-    '子代理之间全部靠自由自然语言摘要交接，完全没意识到每跳交接都在丢失精确 ID 与否定约束',
-    '让多个写代码或改数据的子代理并发修改同一份目录/数据库状态，忽视语义合并冲突'
+    '把拆出 4 个互发消息的 Agent 当架构高级感，说不清为何单 Agent 调工具做不到',
+    '子代理靠自由自然语言摘要交接，忽视多跳丢失精确 ID 与否定约束（PM-05）',
+    '让多个写代理并发改同一目录或同一业务表，无视语义合并冲突'
   ]}
 />
 
@@ -65,15 +66,15 @@ import FollowupItem from '@components/FollowupItem.astro';
 <AnswerLadder>
 <div slot="s30">
 
-**默认坚决用单 Agent + 正交工具 + 工作区落盘**——它有零协调税、最高的前缀 KV Cache 命中率以及最清晰的 Trace 排障链路，能干净覆盖 80%–90% 的生产任务。
+**默认坚决用单 Agent + 正交工具 + 工作区落盘**——零协调税、最高前缀 KV Cache 命中率、排障链路最直白，能干净吃掉 80%–90% 的生产任务。
 
-拆分 Multi-Agent 的唯一正当理由不是模仿人类组织架构搞「产品 + 开发 + 测试聊天室」，而是你撞上了以下**四条真实系统边界之一**：**上下文隔离**（吞掉数万 Token 噪声只吐紧凑摘要）、**并行只读扇出**（压缩端到端墙钟延迟）、**安全与权限隔离**（打破致命三角），或**异构模型与百级工具空间分区**。一旦拆分，必须用**结构化工作区 Artifact + 硬约束透传**杜绝传话失真（参见 [PM-05：多 Agent Handoff 丢包](/cases/postmortems/#pm-05)），用**读并行、写串行/Worktree 隔离**防写冲突，并用**层级预算配额 + 轻量模型下沉**锁死 Token 乘法爆炸。
+拆分 Multi-Agent 的唯一理由不是模仿人类部门搞聊天室，而是撞上了**四条系统硬边界之一**：**上下文隔离**、**只读并行扇出**、**安全权限隔离**，或**异构模型与百级工具分区**。一旦拆分，必须用**结构化 Artifact + 硬约束透传**治传话失真（[PM-05](/cases/postmortems/#pm-05)），用**读并行、写串行/Worktree 分区**防写冲突，并用**扁平拓扑 + 分级预算**锁死 Token 乘法爆炸。
 
 </div>
 
 <div slot="s180">
 
-### 1. 四条硬核拆分判据（什么时候才真的需要 Multi-Agent）
+### 1. 何时才拆多 Agent：四条硬边界
 
 结合 [多智能体拓扑与上下文隔离](/knowledge/04-planning-multi-agent/multi-agent-topologies/)，只要你的场景一条都不沾边，拆多 Agent 只会净亏延迟、效果和账单：
 
@@ -144,14 +145,14 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <div slot="prod">
 
-### 验证「多 Agent 真的比单 Agent 值」的验收指标
+### 多 Agent 净收益验收指标
 
 - **`multi_vs_single_pass_delta`**：拆分上线前必须在同一评测集上对比「强单 Agent 基线」——如果多 Agent 没带来显著的质量提升（或墙钟延迟缩短），却花了 3 倍 Token，应毫不犹豫回滚合并。
 - **`constraint_retention_rate >= 95%`**：检验用户原始硬约束在经过多跳交接后是否完整保留到最终产物中。
 - **`handoff_token_overhead_ratio`**：总消耗 Token 除以单代理等价基线，超过 `3.0x` 且无明显并发提速即触发拓扑瘦身评审。
 - **`write_conflict_rate`**：并行写分支合并冲突率或跨代理脏写事件数（生产红线应趋近于 0）。
 
-### 什么时候坚决「不该用多 Agent」？以及 Subagent 与 A2A 的边界
+### 不适用边界与 Subagent vs A2A
 
 当子任务之间**强状态耦合、每一步修改都依赖上一步的全部细节**（例如在同一个核心模块内边改代码边调复杂并发 Bug，或连续多轮围绕同一张订单做细微政策沟通），拆出多个 Agent 只会把一个脑子里的上下文硬撕成碎片再花钱互相转述，结果既更慢、更贵，质量反而比调好的单 Agent 更差。
 
@@ -162,12 +163,10 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法沿用人类团队分工直觉去拆 Agent，认为「分工更细就更强」；高分答法从上下文隔离、并行读、权限边界和模型异构四条系统定律切入，并给出结构化 Artifact、写隔离与扁平分级预算的完整控损方案。">
+<WeakStrongCompare why="平庸答法掉进拟人化角色扮演陷阱，让同一模型戴 4 顶帽子互写长总结，既制造传话失真（PM-05）又放大 Token 账单，且漏掉读写并发冲突与权限边界；高分答法以四条硬系统边界定选型，落地结构化 Artifact、写隔离与扁平分级预算。">
 <div slot="weak">
 
 任务简单就用单 Agent，任务复杂就拆成多 Agent，比如做成产品经理、开发、代码审查员和测试四个角色，各司其职、互相 Review 效果会更好。为了避免信息丢失，可以让每个 Agent 交接时写详细一点的总结；为了省成本，就限制每个 Agent 最多对话 5 轮。
-
-*面试官扣分点*：掉进了典型的拟人化角色扮演陷阱，没意识到同一个基座模型戴 4 顶帽子互相写长总结，既在制造传话失真（PM-05）又在成倍放大 Token 账单；也没提读写并发冲突与权限安全边界。
 
 </div>
 
@@ -185,7 +184,7 @@ import FollowupItem from '@components/FollowupItem.astro';
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="成本红线骤降（拆分 5 个 Worker 后效果仅涨 4%，成本却暴涨 6 倍）"
+  shift="ROI 失衡：效果 +4% 但成本 ×6"
   question="上线后老板一看账单：拆了 5 个并行子代理准确率只涨了 4%，但单次成本涨了 6 倍，要求两周内砍掉 60% 成本同时尽量保住那 4% 的效果，你怎么拆刀？"
 >
 
@@ -200,7 +199,7 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <FollowupItem
   round={2}
-  shift="并行编码出现隐蔽语义冲突（Git 无文本冲突但接口行为不兼容）"
+  shift="Git 无冲突但接口语义断裂"
   question="我们用 Git Worktree 让两个 Coding Subagent 并行改前端和后端代码，合并时 Git 没报文本冲突，但后端改了字段名、前端还按老字段读，集成一跑就炸，怎么在架构上根治？"
 >
 
@@ -214,7 +213,7 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <FollowupItem
   round={3}
-  shift="部分 Worker 故障或被外部网页注入污染"
+  shift="部分 Worker 超时或遭注入污染"
   question="主编排器扇出 5 个研究 Worker 抓外部资料，其中 1 个超时挂了、另 1 个抓到的网页里藏着间接提示注入并试图夹带误导结论，主编排器怎么做到容错降级又不被污染？"
 >
 
@@ -227,7 +226,7 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <FollowupItem
   round={4}
-  shift="跨 5 个 Agent 的线上疑难定责（如何 5 分钟内定位是谁传丢了约束）"
+  shift="跨 5 代理 30 步 5 分钟定位定责"
   question="线上有客户投诉最终方案违背了预算红线，但这笔请求横跨 1 个主编排器和 4 个子代理、一共跑了 30 步，你怎么在 5 分钟内定位到底是哪个交接边界丢了约束？"
 >
 

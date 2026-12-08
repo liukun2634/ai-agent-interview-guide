@@ -42,7 +42,7 @@ import MultiAgentTopologiesSvg from '@diagrams/MultiAgentTopologiesSvg.astro';
 import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
-## 第一性原理：什么时候才真的需要 Multi-Agent
+## 第一性原理：何时才需要 Multi-Agent
 
 行业里最常见的一类过度设计，是用拟人化直觉搭建“产品经理 + 架构师 + 开发 + 测试”四个角色互相发消息的群聊式多智能体系统。人类组织之所以分部门，是因为单个人类精力和专业训练有限且无法瞬间共享大脑；而对 LLM 而言，让同一个基座模型戴上四顶不同 System Prompt 的帽子互相来回传话，非但不会凭空变聪明，还会引入**沉重的协调税、信息折损、翻倍延迟与成倍飙升的 Token 账单**。
 
@@ -53,7 +53,7 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 2. **并行只读扇出（Parallel Read Fan-out）**
    当任务存在多个相互独立的检索或分析维度（例如同时调研 5 家竞品、并行审计 4 个微服务仓库、同时验证多路假设）时，多 Worker 并行执行可将端到端墙钟延迟（Wall-Clock Latency）压缩近 $K$ 倍。
 3. **权限与安全信托边界（Privilege & Trust Boundary）**
-   把“读取外部不可信网页/邮件的只读 Agent”与“持有内部数据库写权限或发信权限的执行 Agent”拆成两个拥有不同工具集的隔离实体，通过结构化契约与策略门禁中转，是从架构层斩断**致命三角**（Lethal Trifecta）的核心手段之一（见 [致命三角与间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
+   把“读取外部不可信网页/邮件的只读 Agent”与“持有内部数据库写权限或发信权限的执行 Agent”拆成两个拥有不同工具集的隔离实体，通过结构化契约与策略门禁中转，是从架构层斩断**致命三角（Lethal Trifecta：私密数据 + 不可信输入 + 外部通信通道）**的核心手段之一（见 [致命三角与间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
 4. **模型异构路由与工具空间分区（Model Specialization & Tool Partitioning）**
    当主链路需要昂贵的强推理模型做顶层决策，而高吞吐的信息抽取/文档扫读只需便宜快速的轻量模型时，或者当企业系统拥有上百个领域工具、全量塞进单一上下文必然引发路由幻觉时（参考 [PM-04](/cases/postmortems/#pm-04)），拆分专才 Subagent 可以同时压缩单步延迟、降低模型单价并缩小每个 Agent 的工具选择面。
 
@@ -132,19 +132,19 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
 拆出多个 Agent 后，单机函数调用变成了**带概率不确定性的分布式系统**。线上最常踩的四个深坑如下（对应真实故障分析见 [PM-05：多 Agent Handoff 丢包与传话失真](/cases/postmortems/#pm-05)）：
 
-### 1. 传话失真（Telephone Game Distortion）
+### 1. 传话失真
 
 Orchestrator 用自然语言给 Worker 下任务，Worker 读完原始证据后写一段自然语言摘要汇报给 Orchestrator，Orchestrator 再汇总转述给下游 Writer——每一跳自然语言压缩都会抹掉精确数字、否定条件、文件路径和边界异常。
 
 **工程解法**：推行**结构化契约 + 工件指针模式（Artifact Pointer Pattern）**。主从之间不要用大段散文传递原始事实，而是把详细证据写入共享只读工作区文件（如 `scratchpad/worker-a-findings.json`），Worker 只返回固定 Schema 的结构化摘要与精确引用路径，下游需要细节时直接读原始工件，绕过中间转述。
 
-### 2. Handoff 状态丢包（Handoff Packet Loss）
+### 2. Handoff 状态丢包
 
 在 Peer Handoff 场景下，如果分诊 Agent 只把最近两句对话或一段笼统概括转交给专才 Agent，用户在前几轮已经核验过的身份信息、明确声明的禁止项（“千万别重置我生产密钥”）以及已经试过且失败的排查动作都会神秘消失——结果专才 Agent 开口又把问题问一遍，甚至重复执行危险操作。
 
 **工程解法**：交接动作必须绑定不可变的结构化 **`HandoffEnvelope` 状态信封**，包含强制字段：`verified_facts`（已核验事实）、`hard_constraints`（用户硬约束）、`attempted_actions`（已试过动作与结果）、`handoff_reason` 以及 `raw_transcript_ref`（完整历史回溯指针），并在运行时做跨跳循环检测（同一会话禁止在 A/B 之间往返交接超过设定上限）。
 
-### 3. 并行写冲突（Write Conflicts：只读扇出容易，并行写极难）
+### 3. 并行写冲突：读易写难
 
 多智能体里最容易被低估的工程鸿沟在于**读与写的非对称性**。并行派 5 个 Worker 同时读代码库、查日志或搜网页非常容易，因为只读操作天然可交换、无副作用；但一旦让 3 个编码 Worker 同时去改同一个代码仓库、同一张数据库表或同一份 `plan.md`，就会立刻撞上并发分布式系统的经典噩梦：
 
@@ -158,7 +158,7 @@ Orchestrator 用自然语言给 Worker 下任务，Worker 读完原始证据后�
 
 上游规划器一个微小的拆解偏差（例如漏掉关键前提或派发了重叠的子任务），会被下游 5 个 Worker 同时当成权威指令卖力执行，结果 5 条分支集体跑偏，不仅任务失败，还把原本单 Agent 一倍的 Token 成本放大了数倍。
 
-### 生产级契约骨架：`TaskSpec`、`HandoffEnvelope` 与 Ping-Pong 环路检测
+### 契约骨架：`TaskSpec` 与环路检测
 
 下面的 TypeScript 代码把主从派发契约、不可变交接状态信封以及多跳踢皮球（Ping-Pong）环路检测统一固化在控制层，避免依赖脆弱的自由散文交接：
 
@@ -177,7 +177,7 @@ export interface HandoffEnvelope {
   readonly traceId: string;
   readonly fromAgent: string;
   readonly toAgent: string;
-  readonly hopHistory: readonly string[];
+  readonly hopHistory: readonly string[];     // 按访问顺序记录的已历经 Agent（含当前 fromAgent）
   readonly verifiedFacts: readonly string[];
   readonly hardConstraints: readonly string[]; // 逐字透传禁止项（如“不得重置生产密钥”）
   readonly attemptedActions: ReadonlyArray<{ action: string; outcome: string }>;
@@ -188,26 +188,26 @@ export function validateHandoffRoute(
   envelope: HandoffEnvelope,
   maxTotalHops = 4
 ): { allowed: boolean; reason?: string } {
-  if (envelope.hopHistory.length >= maxTotalHops) {
+  const completedHops = Math.max(0, envelope.hopHistory.length - 1);
+  if (completedHops >= maxTotalHops) {
     return { allowed: false, reason: `max handoff hops exceeded (${maxTotalHops})` };
   }
-  // 拦截直接回环或 A -> B -> A 往返踢皮球（Ping-Pong Cycle）
-  const recent = envelope.hopHistory.slice(-2);
-  if (envelope.fromAgent === envelope.toAgent || recent.includes(envelope.toAgent)) {
+  // 拦截直接自环及任意长度环路（含 A -> B -> A 踢皮球与 A -> B -> C -> A 多跳循环）
+  if (envelope.fromAgent === envelope.toAgent || envelope.hopHistory.includes(envelope.toAgent)) {
     return {
       allowed: false,
-      reason: `ping-pong cycle detected: ${[...envelope.hopHistory, envelope.toAgent].join(' -> ')}`,
+      reason: `handoff cycle detected: ${[...envelope.hopHistory, envelope.toAgent].join(' -> ')}`,
     };
   }
   return { allowed: true };
 }
 ```
 
-## 定量建模：误差级联放大、尾延迟与协调税
+## 定量建模：级联误差、尾延迟与协调税
 
 面试官在深挖多智能体可行性时，极看重候选人能否用简洁定量模型说明**可靠性衰减**、**并行尾延迟放大**与**真实成本账本**。
 
-### 1. 链式与扇出误差复合放大（含独立性假设边界）
+### 1. 误差级联放大与独立性边界
 
 假设一条串行多智能体流水线包含 $n$ 个依次交接的环节（例如分诊 → 规划 → 编码 → 审查 → 发布），在各跳独立且单跳无隐蔽错误的可靠性为 $p \in (0, 1)$ 的近似假设下；而在主从并行拓扑中，假设编排器成功率为 $p_{\text{orch}}$ 且最终汇总强依赖全部 $M$ 个并行 Worker 均成功（单 Worker 可靠性为 $p_{\text{w}}$），在缺乏重试与降级补偿时，端到端成功率为：
 
@@ -220,9 +220,9 @@ $$
 
 代入具体数值即可看出其严酷程度：即使每个 Agent 单独看已经达到 $p = 0.90$ 的较高准确率，串联 $n = 5$ 跳后系统端到端成功率会直接跌至 $0.90^5 \approx 0.590$（超过 40% 的失败率）；串联 10 跳时更会跌至 $0.90^{10} \approx 0.349$。反过来讲，要在 5 跳链路下守住 $P_{\text{chain}} \ge 0.90$ 的线上 SLA，每个单跳环节的平均可靠性必须硬生生拉高到 $p \ge 0.90^{1/5} \approx 0.979$。
 
-> **模型边界说明（独立性假设）**：上述乘积式基于各子环节误差**相互独立**的理想假设。在真实生产中，同一底座模型的共享知识盲区、上游共享限流（HTTP 429）或用户需求歧义会引入**正相关性（Correlated Failure）**——一旦上游规划器跑偏或 API 限流，多个 Worker 会同时失效，因此实际尾风险往往需要配套“非关键分支部分降级（Quorum）”与关键交接点的确定性验证器托底。
+> **模型边界说明（独立性假设）**：上述乘积式基于各子环节误差**相互独立**的理想假设。在真实生产中，同一底座模型的共享知识盲区、上游共享限流（HTTP 429）或用户需求歧义会引入**正相关性（Correlated Failure）**——一旦上游规划器跑偏或 API 限流，多个 Worker 会同时失效，因此实际尾风险往往需要配套“非关键分支法定多数降级（Quorum）”与关键交接点的确定性验证器托底。
 
-### 2. 并行扇出的尾延迟放大（Tail Latency Amplification）
+### 2. 并行扇出的尾延迟放大
 
 即便所有并行 Worker 都成功，整轮汇总的墙钟耗时也受限于**最慢的那一个掉队者（Straggler）**。若单个 Worker 落在 P95 长尾之外的概率为 $5\%$（即 $95\%$ 概率在常规时延内完成），当主编排器一次并行扇出 $M = 10$ 个 Worker 并等待全量返回时，整次请求至少撞上 1 个 P95 长尾的概率瞬间放大为：
 
@@ -240,12 +240,12 @@ $$
 T_{\text{multi}} = T_{\text{orch}} + \sum_{i=1}^{M} \left( T_{\text{worker}, i} + B_i + R_i \right)
 $$
 
-以一次“跨 4 个服务模块做故障根因与依赖调研”的真实量级对比为例（单模块探索均需 3 轮工具、净增 `12k` 观测）：
+以一次“跨 4 个服务模块做故障根因与依赖调研”的定量账本为例（单模块需 3 轮工具、每轮净增 `4k` 即单模块 `12k` 观测；按缓存读折价 $\alpha = 0.1$、输出单价为输入 $5\times$ 折算等效计费）：
 
-| 架构形态 | 总输入 / 输出 Token（折算未命中前） | 静态前缀与缓存特征 | 端到端墙钟耗时 | 适用决策结论 |
+| 架构形态 | 原始输入 / 等效计费 Token（含输出折算） | 静态前缀与缓存特征 | 端到端墙钟耗时 | 适用决策结论 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Single Agent（串行 12 轮）** | 累计读入 ~`180k`（高前缀命中，等效计费低）；主窗峰值 `62k` | 单一长前缀，KV Cache 命中率可达 `82%–88%` | **~48 s**（4 模块串行等待） | 延迟不敏感、预算敏感、且总观测低于 64k 时的最优解 |
-| **Orchestrator + 4 Workers（并行）** | 4 路各自冷启前缀 + 主编排汇总，总消耗约 `2.6×–3.5×`（~`480k–620k` 原始读入） | 4 个 Worker 各自独立缓存；主窗峰值仅 `14k`（零噪声污染） | **~16 s**（拆解 3s + 并行最慢 9s + 汇总 4s） | 用 **$2.5\times\text{–}3.5\times$ Token 换取 $3\times$ 墙钟提速与干净主窗口** |
+| **Single Agent（12 轮探索 + 1 轮汇总）** | 原始读入 `494k`（新增 `62k` + 缓存读 `432k`），输出 ~`3.5k`；等效输入计费约 **`123k`**；主窗峰值 `62k` | 单一长前缀，KV Cache 命中率高达 **`87.4%`** | **~48 s**（4 模块串行等待） | 延迟不敏感、预算敏感、且总观测低于 64k 时的最优解 |
+| **Orchestrator + 4 Workers（并行）** | 4 路各自冷启前缀 + 跨模块重叠读约 30%（`16k`/路），原始读入 `376k`（新增 `134k` + 缓存读 `242k`），输出 ~`9.7k`；等效输入计费约 **`207k`（$1.7\times$，含重试或深挖可达 $2\times\text{–}3\times$）** | 4 个 Worker 独立冷启（命中率 ~`64%`）；主窗峰值仅 `14k`（零噪声污染） | **~16 s**（拆解 3s + 并行最慢 9s + 汇总 4s） | 用 **$1.7\times\text{–}3\times$ 实际账单换取 $3\times$ 墙钟提速与干净主窗口** |
 
 因此，多智能体本质上是**用更多的 Token 预算去换取更低的墙钟延迟、更干净的主上下文或更强的安全隔离**，绝不是省钱工具（详见 [延迟、成本与可靠性建模](/knowledge/07-observability-ops/latency-cost-reliability/)）。
 

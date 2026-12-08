@@ -1,10 +1,19 @@
 # AI Agent 工程面试指南（L4–L6）
 
-不堆砌 2023 过时框架调包与概念八股，专注 **无框架裸写 Runtime（TS + Python）**、**KV Cache 经济学**、**MCP / CodeAct 与无凭证沙箱安全**、**`pass^k` 离线评测与排障**，以及 **45 分钟 L4–L6 端到端系统设计白板**。
+不堆砌 2023 过时框架调包与概念八股，聚焦当前一线 Agent 工程真实考点：**无框架裸写 Runtime（TS + Python）**、**KV Cache 经济学**、**MCP / CodeAct 与无凭证沙箱安全**、**`pass^k` 离线评测与排障**，以及 **45 分钟 L4–L6 端到端系统设计白板**。
 
-- **在线阅读**：https://liukun2634.github.io/ai-agent-interview-guide/
-- **全站目录检索台（44 篇）**：https://liukun2634.github.io/ai-agent-interview-guide/explorer/
-- **备考路线与考前速查**：[备考路线](https://liukun2634.github.io/ai-agent-interview-guide/guides/roadmap/) · [高频指标与公式速查](https://liukun2634.github.io/ai-agent-interview-guide/guides/cheat-sheet/)
+**[立即在线阅读 →](https://liukun2634.github.io/ai-agent-interview-guide/)** · [全站目录检索台（44 篇）](https://liukun2634.github.io/ai-agent-interview-guide/explorer/) · [考前 15 分钟速查](https://liukun2634.github.io/ai-agent-interview-guide/guides/cheat-sheet/) · [7 天核心速通](https://liukun2634.github.io/ai-agent-interview-guide/guides/roadmap/#sprint-7d) · [30 天系统攻坚](https://liukun2634.github.io/ai-agent-interview-guide/guides/roadmap/#track-30d)
+
+> 全站共 **44 篇**原创工程文档：**18 篇核心知识** · **20 道实战真题** · **3 个生产案例** · **8 类故障复盘** · **2 篇备考指南** · **13 张明暗自适应 SVG 架构图**。站内支持 **自测遮罩模式**、**本地学习进度追踪** 与 **Pagefind 全文搜索**。
+
+## 10 秒选定学习入口
+
+| 你的当前状态 | 直接点击这里开始 |
+| :--- | :--- |
+| **明天就要面试**（15 分钟–3 小时） | [考前 15 分钟速查表](https://liukun2634.github.io/ai-agent-interview-guide/guides/cheat-sheet/) + [PM-01 ~ PM-08 故障复盘](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/) |
+| **本周面试**（5–7 天高密度速通） | [7 天核心速通路线](https://liukun2634.github.io/ai-agent-interview-guide/guides/roadmap/#sprint-7d)（含每日必读、必刷题与过关检验） |
+| **1 个月系统攻坚**（冲刺 L5/L6） | [从第 1 课开始学习](https://liukun2634.github.io/ai-agent-interview-guide/knowledge/01-runtime/agent-loop/) 或按 [30 天系统攻坚路线](https://liukun2634.github.io/ai-agent-interview-guide/guides/roadmap/#track-30d) 推进 |
+| **按岗位补薄弱点** | [按应用 / 平台 / 评测安全方向裁剪](https://liukun2634.github.io/ai-agent-interview-guide/guides/roadmap/#role-tailoring) · [全站目录检索台](https://liukun2634.github.io/ai-agent-interview-guide/explorer/) |
 
 ## 八大工程域闭环全景
 
@@ -84,11 +93,26 @@ flowchart LR
 | 07 | [OTel 可观测性](https://liukun2634.github.io/ai-agent-interview-guide/knowledge/07-observability-ops/observability-and-tracing/) · [延迟、成本与高可用](https://liukun2634.github.io/ai-agent-interview-guide/knowledge/07-observability-ops/latency-cost-reliability/) | GenAI 语义追踪、Token/TTFT 建模、模型路由与三重硬熔断 |
 | 08 | [端到端系统设计白板手册](https://liukun2634.github.io/ai-agent-interview-guide/knowledge/08-system-design/agent-system-design-playbook/) | 45 分钟 6 层标准架构骨架、容量估算与 L4/L5/L6 分层标准 |
 
-## 生产案例与 `PM-01 ~ PM-08` 事故复盘索引
+## 生产案例与 `PM-01 ~ PM-08` 故障复盘索引
 
-- **端到端生产案例库**：[Coding Agent 仓库级编码平台](https://liukun2634.github.io/ai-agent-interview-guide/cases/coding-agent/) · [Deep Research 长程多源调研](https://liukun2634.github.io/ai-agent-interview-guide/cases/deep-research-agent/) · [Computer-Use 视觉 GUI 代理](https://liukun2634.github.io/ai-agent-interview-guide/cases/computer-use-agent/)
-- **生产事故复盘陈列馆**：
-  [PM-01 死循环重试风暴](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-01) · [PM-02 KV Cache 静默击穿](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-02) · [PM-03 致命三角数据外泄](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-03) · [PM-04 MCP Schema 膨胀误调](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-04) · [PM-05 多 Agent 传话丢包](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-05) · [PM-06 未校准 Judge 放行回归](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-06) · [PM-07 沙箱 IMDS 与密钥外泄](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-07) · [PM-08 压缩抹除约束与 400 死锁](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-08)
+### 端到端生产案例（3 篇）
+
+- **[仓库级 Coding Agent](https://liukun2634.github.io/ai-agent-interview-guide/cases/coding-agent/)**：迭代代码探索、`str_replace` 人体工学、`AGENTS.md` 前缀缓存、Git Worktree 与 Test-Gaming 审计
+- **[Deep Research 长程调研](https://liukun2634.github.io/ai-agent-interview-guide/cases/deep-research-agent/)**：Lead + 并行隔离 Subagent、异构路由账本、SHA-256 证据池与 NLI 引用核验、异步 SSE
+- **[Computer-Use / GUI Agent](https://liukun2634.github.io/ai-agent-interview-guide/cases/computer-use-agent/)**：L1–L4 动作降级栈、尾帧瞬态挂图保缓存、动作后状态差分与支付 HITL 门禁
+
+### 生产事故复盘陈列馆（`PM-01 ~ PM-08`）
+
+| 编号 | 级别 | 故障原型 | 核心排障与免疫手段 |
+| :--- | :--- | :--- | :--- |
+| [PM-01](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-01) | SEV-1 | 死循环与重试风暴导致预算击穿 | 状态纪元 Doom-Loop、可行动错误契约、三重熔断、幂等键 |
+| [PM-02](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-02) | SEV-1 | KV Cache 前缀静默失效与账单暴涨 | Append-Only 前缀纪律、动态字段后置、命中率告警 |
+| [PM-03](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-03) | SEV-1 | 致命三角间接注入导致数据外泄 | 打破致命三角、控制/数据双泳道、出口白名单、外发 HITL |
+| [PM-04](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-04) | SEV-1 | MCP Schema 膨胀导致工具误调用 | 动态 Tool Search 渐进披露、网关白名单与 SHA-256 钉扎 |
+| [PM-05](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-05) | SEV-2 | 多 Agent Handoff 丢包与传话失真 | 合并冗余角色、结构化工件与不可变 HandoffEnvelope |
+| [PM-06](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-06) | SEV-2 | 未校准 Judge 放行线上静默回归 | 确定性轨迹判分、专家校准（`κ ≥ 0.80`）、`pass^k` 门禁 |
+| [PM-07](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-07) | SEV-1 | 沙箱 IMDS SSRF 与明文凭据外泄 | MicroVM/gVisor、vsock/UDS 外置凭据代理、双栈 IP 封堵 |
+| [PM-08](https://liukun2634.github.io/ai-agent-interview-guide/cases/postmortems/#pm-08) | SEV-1 | 压缩抹除硬约束与孤立 `tool_call_id` 400 死锁 | 原子工具组切分、硬不变量锚定、流式中断收口清洗 |
 
 ## 本地运行与校验
 

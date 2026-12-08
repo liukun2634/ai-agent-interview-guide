@@ -23,6 +23,8 @@ relatedKnowledge:
   - '02-tools-mcp/tool-calling-and-codeact'
   - '07-observability-ops/latency-cost-reliability'
 relatedQuestions:
+  - 'conceptual/q15-reasoning-models-and-schema-tax'
+  - 'coding/q17-streaming-tool-call-assembler'
   - 'coding/q06-bare-metal-agent-loop'
   - 'conceptual/q01-workflow-vs-agent'
   - 'debugging/q09-tool-loop-and-cost-spike'
@@ -38,13 +40,14 @@ import Callout from '@components/Callout.astro';
 import DecisionFlow from '@components/DecisionFlow.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
-## 受限解码（Constrained Decoding）如何工作：100% 合法语法的边界
+## 受限解码与 100% 语法合法的边界
 
 早期工程团队为了拿到可解析的 JSON，只能在 Prompt 里三令五申“只输出合法 JSON，不要加 Markdown 代码块”，再在业务侧套正则提取和 `JSON.parse()` 重试。现代推理引擎（如基于 XGrammar、Outlines、Guidance 等思路的实现）和主流模型 API 提供的 **Structured Outputs（Strict Mode）**，把这件事下沉到了解码采样层：
 
-1. **文法编译（FSM vs PDA 下推自动机）**：正则与扁平无递归的 JSON Schema 可以编译为**有限状态机（FSM）**，但包含递归嵌套结构（如 AST 节点树、嵌套过滤条件、SQL/DSL 语法）的文法超出正则语言表达能力，必须由 **下推自动机（PDA，如 XGrammar 的上下文无关文法引擎）** 维护显式解析栈，并将上下文无关状态预编译为词表级位掩码（Bitmask，覆盖 100k–256k token），在 GPU 端做到微秒级掩码叠加。
-2. **逐 Token Logit Masking**：在每一步自回归解码产生词表概率分布之前，查询自动机当前状态允许输出的合法 Token 集合，将所有非法 Token 的 logit 强行置为负无穷（等价于采样概率严格归零），再执行 `softmax` 与采样。
-3. **确定性跳转优化（Jump-Forward / Speculative Coalescing）与 CFG 自定义文法工具**：当文法在某个位置只存在唯一合法前缀（例如字段名 `","confidence": `）时，部分引擎可直接跳过多余的前向计算，批量推进确定性结构 Token。更进一步，前沿推理平台已支持 **CFG / Lark 自定义文法工具（Custom Grammar Tools）**——允许模型绕过繁琐的 JSON 字符串转义，直接按 Lark EBNF 文法受限生成合法的 SQL、补丁格式或领域 DSL，在保持 100% 语法合法的同时大幅减少转义 token 浪费。
+1. **文法编译（FSM 与下推自动机 PDA）**：正则与扁平无递归的 JSON Schema 可编译为有限状态机（FSM）；而递归嵌套结构（如 AST 树、嵌套过滤条件、SQL/DSL）超出正则表达能力，需由下推自动机（PDA，如 XGrammar 的上下文无关文法引擎）维护显式解析栈。引擎离线将各状态的上下文无关 Token 预编译为词表位掩码（Bitmask，覆盖 100k–256k 词表），运行时仅对少量上下文相关 Token 在 CPU 侧与 GPU 前向传播异步重叠校验，把单步掩码开销压到微秒级。
+2. **逐 Token Logit Masking**：每一步自回归解码产生词表概率分布前，查询自动机当前状态允许输出的合法 Token 集合，将所有非法 Token 的未归一化对数几率（logit）强行置为负无穷（等价于采样概率归零），再执行 `softmax` 与采样。
+3. **确定性跳转优化（Jump-Forward）**：当文法在某个位置只存在唯一合法前缀（例如字段名 `","confidence": `）时，部分引擎可直接跳过多余的前向计算，批量推进确定性结构 Token。
+4. **CFG / Lark 自定义文法工具**：前沿推理平台还支持基于上下文无关文法（CFG，Context-Free Grammar，如 Lark EBNF）的自定义文法工具——模型可以绕过繁琐的 JSON 字符串转义，直接受限生成合法的 SQL、补丁格式或领域 DSL，既保证 100% 语法合法又大幅节省转义 Token。
 
 这套机制在数学上保证了**只要没有撞上 `max_tokens` 长度截断，输出就 100% 满足语法与类型约束**。但线上大量事故恰恰来自对这条保证的过度外推——**语法合法完全不等于语义正确**：
 
@@ -56,11 +59,11 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
   开启 Strict JSON Schema 消灭的是**解析层崩溃（`SyntaxError`）**，而不是业务层错误。对于涉及金额、权限、外部 ID 的结构化输出，仍然必须在 Harness 侧执行**业务语义校验**（如存在性核验、范围交叉检查、跨字段一致性规则），并在校验失败时返回可行动错误提示让模型自纠。
 </Callout>
 
-## 隐性“Schema 税”：为什么严谨的 Schema 反而可能让模型变笨
+## 隐性“Schema 税”：四大性能与精度陷阱
 
-在真实评测集上，经常能观察到一个反直觉的现象：**把同一个任务从自由文本改成严格的嵌套 JSON Schema 后，格式错误率降到了 0%，但核心业务判断准确率却下降了 5%–15%，同时首字延迟（TTFT）飙升。** 这种现象通常源于四项可定位、可消除的“Schema 税”：
+在真实评测集上，经常能观察到一个反直觉的现象：**把同一个任务从自由文本改成严格的嵌套 JSON Schema 后，格式错误率降到了 0%，但核心业务判断准确率却下降了 5%–15%，同时首字延迟（TTFT，Time to First Token）飙升。** 这种现象通常源于四项可定位、可消除的“Schema 税”：
 
-### 1. 字段顺序税（Field Ordering Penalty）
+### 1. 字段顺序税
 
 自回归 Transformer 严格从左到右逐 token 生成，后面输出的 token 可以注意前面已经生成的内容，但前面的 token 绝对看不到后面的内容。虽然标准 JSON 规范本身不定义对象键序，但**主流受限解码编译器（如 OpenAI Structured Outputs、XGrammar 等）通常会严格按照 JSON Schema `properties` 声明顺序生成对应的确定性文法**。
 
@@ -80,9 +83,11 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
 当受限解码把模型锁死在先吐 `"is_fraud": ` 时，模型还没有机会把几条矛盾的交易线索在上下文里显式展开推演，只能凭单次前向传播的直觉硬赌 `true` 或 `false`。一旦第一个布尔值赌错，后面的 `reasoning` 会被自回归惯性带偏，沦为“为错误结论事后编造理由”。
 
-**工程解法**：在非原生慢思考模型上，务必把推导/证据字段（如 `evidence_quotes`、`analysis`）排在最终结论字段（`is_fraud`、`final_action`）之前；**用 Go、Rust `HashMap` 等无序字典构造 Schema 时要格外警惕**——Go `map[string]any` 序列化 JSON 时键序随机，既会把字段顺序随机打乱（有时把结论排到推演前面），又会导致每次请求的 Schema 字节串不同从而击穿 Grammar Cache 与 KV Cache，必须改用有序结构体或 `OrderedMap`。如果使用原生推理模型，则将推演完全留给内部 Thinking 通道，Schema 本身只保留精简的终态决策字段，避免双重推理浪费解码时间。
+**工程解法**：在非原生慢思考模型上，务必把推导/证据字段（如 `evidence_quotes`、`analysis`）排在最终结论字段（`is_fraud`、`final_action`）之前；若使用原生推理模型，则将推演留给内部 Thinking 通道，Schema 仅保留精简终态字段，避免双重推理浪费解码时间。
 
-### 2. 过严枚举与必填字段导致的“强制幻觉”
+构造 Schema 时还要警惕无序 Map 陷阱：Go 的 `map[string]any` 经 `encoding/json` 序列化会按字典序重排键名（把 `"is_fraud"` 默默排到 `"reasoning"` 之前），而 Rust `HashMap` 等带随机哈希种子的映射更会在每次请求产出不同键序的 JSON 字节串，直接击穿服务端 Grammar Cache 与 KV Cache；生产中应统一改用有序结构体或 `OrderedMap` 固定字段顺序。
+
+### 2. 过严枚举与必填字段引发强制幻觉
 
 假设业务要求提取工单中的 `root_cause_category` 和 `affected_version`，但用户提交的原始工单压根没提版本号，且故障原因属于一个新出现的类型。如果 Schema 把两个字段都标成 `required`、不允许 `null`，并且枚举列表里没有 `"unknown"` / `"other"`，Logit Mask 就会**把所有表达“信息不足”的合法词全数屏蔽**，迫使模型从剩下的非法语境里硬挑一个最像的枚举值或凭空捏造版本号。
 
@@ -100,19 +105,19 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
   高并发场景下，每次动态拼装 `enum: dynamicProductIds` 会同时触发两个灾难：一是频繁重编文法击穿服务端 Grammar Cache 拖垮 TTFT；二是把上下文前缀里的工具/Schema 定义搞得每轮都变，顺带击穿 KV Cache。正确做法是 Schema 中保持普通的 `type: "string"`，在工具执行层做 O(1) 集合校验，不合法时返回“最相近的合法候选 ID”让模型下一轮秒修。
 </Callout>
 
-## 流式控制面：SSE 增量 Tool Call 拼接与 AbortSignal 取消传播
+## 流式控制面：SSE 拼接与取消传播
 
 在交互式 Agent 中，流式传输（Server-Sent Events，SSE）不只是为了给用户展示打字机效果，更是**运行时控制面**的关键观测与干预通道：只有按 chunk 实时消费流，Harness 才能做到首字延迟可观测、检测到异常循环或敏感泄露时秒级截断，并在用户点下停止按钮后立刻止损算力与工具副作用。
 
-### 1. SSE 增量 `tool_calls` 拼接的四大暗坑与主流线缆差异
+### 1. SSE 增量 Tool Call 拼接与协议差异
 
 主流大模型流式协议在模型决定调用工具时，不会等整段 JSON 生成完再吐出，而是分片推送增量片段。对接多模型网关时需注意两大主流协议的线缆差异：
 
 | 协议维度 | OpenAI Chat / Responses SSE | Anthropic Messages SSE |
 | --- | --- | --- |
-| **块开始元信息** | 首个 delta 携带 `index`、`id`、`function.name` | 显式 `content_block_start`（`type: "tool_use"`, `id`, `name`） |
-| **参数增量帧** | `choices[0].delta.tool_calls[].function.arguments`（字符串片段） | `content_block_delta`（`delta.type: "input_json_delta"`, `partial_json`） |
-| **块级闭合信号** | 依赖流尾 `finish_reason: "tool_calls"`（Responses API 另有 `.done` 事件） | 每个块均有独立 `content_block_stop`，流尾 `message_delta.stop_reason: "tool_use"` |
+| **块开始元信息** | Chat：首个 delta 携带 `index`/`id`/`function.name`；Responses：`response.output_item.added`（`call_id`/`name`/`output_index`） | 显式 `content_block_start`（`type: "tool_use"`, `id`, `name`） |
+| **参数增量帧** | Chat：`choices[0].delta.tool_calls[].function.arguments`；Responses：`response.function_call_arguments.delta` | `content_block_delta`（`delta.type: "input_json_delta"`, `partial_json`） |
+| **块级闭合信号** | Chat：依赖流尾 `finish_reason: "tool_calls"`；Responses：`response.function_call_arguments.done` / `output_item.done` | 每个块均有独立 `content_block_stop`，流尾 `message_delta.stop_reason: "tool_use"` |
 
 跨协议实现统一聚合器时必须封死四个经典暗坑：
 - **暗坑一：元信息稀疏下发**：通常只有首个 chunk 携带 `id` 和 `name`，后续数十个 chunk 里只有参数碎片；必须按 `index` 维护聚合桶，不能覆盖已有 `id`/`name`。
@@ -135,6 +140,9 @@ export async function consumeToolStream(
   createStream: (signal: AbortSignal) => AsyncIterable<StreamChunk>,
   signal: AbortSignal
 ): Promise<StreamAssembleResult> {
+  if (signal.aborted) {
+    throw new AbortError('Agent stream already cancelled before start');
+  }
   const buckets = new Map<number, { id: string; name: string; rawArgs: string }>();
   let textBuffer = '';
   let finishReason: string | null = null;
@@ -161,12 +169,15 @@ export async function consumeToolStream(
       }
     }
   } finally {
-    await iterator.return?.();
+    await iterator.return?.().catch(() => {});
   }
 
-  // 关键防线：未收到明确终止原因（如负载均衡静默断连 / TCP EOF）绝不能当作 ok
+  // 关键防线：区分静默断连、安全拒答与长度截断，绝不能将非正常终态误判为 ok
   if (finishReason === null) {
     return { status: 'stream_interrupted', text: textBuffer, toolCalls: [] };
+  }
+  if (finishReason === 'content_filter' || finishReason === 'refusal') {
+    return { status: 'refused', text: textBuffer, toolCalls: [] };
   }
   if (finishReason === 'length' || finishReason === 'max_tokens') {
     return { status: 'truncated', text: textBuffer, toolCalls: [] };
@@ -174,11 +185,14 @@ export async function consumeToolStream(
 
   const toolCalls: ParsedToolCall[] = [];
   for (const [, slot] of [...buckets.entries()].sort(([a], [b]) => a - b)) {
-    // 兼容无参工具流式返回空字符串 "" 的边界情况
+    if (!slot.id || !slot.name) {
+      return { status: 'malformed_tool_args', text: textBuffer, failedTool: slot.name || '<unknown>', error: 'Missing tool call id or name' };
+    }
+    // 兼容无参工具流式返回空字符串 "" 的边界情况，并校验顶层必为 JSON Object
     const rawJson = slot.rawArgs.trim() === '' ? '{}' : slot.rawArgs;
     const parsed = safeJsonParse(rawJson);
-    if (!parsed.ok) {
-      return { status: 'malformed_tool_args', text: textBuffer, failedTool: slot.name, error: parsed.error };
+    if (!parsed.ok || parsed.value === null || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
+      return { status: 'malformed_tool_args', text: textBuffer, failedTool: slot.name, error: parsed.ok ? 'Tool arguments must be a JSON object' : parsed.error };
     }
     toolCalls.push({ id: slot.id, name: slot.name, args: parsed.value });
   }
@@ -186,7 +200,7 @@ export async function consumeToolStream(
 }
 ```
 
-### 3. Partial JSON 渐进解析的正确使用边界
+### 3. Partial JSON 渐进解析的边界
 
 对于纯展示型 UI（例如边生成边渲染一张结构化对比卡片、进度步骤列表），可以在流式消费过程中用容错的 Partial JSON 解析器实时补全未闭合括号并推给前端，显著改善交互流畅度。但**严禁把 Partial JSON 用于触发任何带外部副作用的动作，甚至不宜提前触发高成本外部检索**——因为模型在后半段流中完全可能修正意图、撞上护栏拦截或因网络中断回滚，展示面与执行面必须严格解耦。
 

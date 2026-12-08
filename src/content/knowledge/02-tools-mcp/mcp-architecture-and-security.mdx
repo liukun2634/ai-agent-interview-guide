@@ -27,8 +27,10 @@ relatedKnowledge:
   - '04-planning-multi-agent/multi-agent-topologies'
 relatedQuestions:
   - 'conceptual/q03-mcp-vs-cli-codeact'
+  - 'coding/q18-mcp-policy-and-dlp-gateway'
   - 'debugging/q10-prompt-injection-exfiltration'
   - 'system-design/q12-enterprise-coding-agent'
+  - 'system-design/q20-enterprise-mcp-gateway'
 relatedCases:
   - 'coding-agent'
   - 'postmortems'
@@ -42,13 +44,13 @@ import McpProtocolThreatSvg from '@diagrams/McpProtocolThreatSvg.astro';
 import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
-## 祛魅 MCP：协议架构、核心原语与 OAuth 2.1 授权边界
+## 祛魅 MCP：核心原语与 OAuth 2.1 边界
 
 Model Context Protocol（MCP）本质上是一套建立在 JSON-RPC 2.0 之上的**客户端-服务端集成协议**，解决的是 Agent 生态中的 M × N 适配爆炸问题——让 M 个宿主应用（IDE、企业助手、自主 Agent 运行时）能以统一契约连接 N 个外部数据源与工具服务，而不必为每对组合手写胶水适配器。
 
 把营销光环剥掉后，生产架构师需要精准掌握 MCP 的四个核心构件：
 
-### 1. 三角色拓扑、服务端原语与双向客户端能力
+### 1. 三角色拓扑与六大协议原语
 
 - **Host（宿主进程）**：承载 LLM 上下文、用户会话、安全策略与审批 UI 的受控运行侧；**安全边界与最终裁决权永远在 Host**，而不在远端 Server。
 - **MCP Client（协议客户端）**：运行在 Host 内部，与每一个 MCP Server 维护 1:1 独立会话（连接池、能力协商、超时与熔断）。
@@ -68,7 +70,7 @@ MCP 不仅包含 Server 暴露给 Client 的三大服务端原语，也定义了
 ### 2. 传输层演进：`stdio` vs `Streamable HTTP`
 
 - **`stdio` 传输**：Host 直接以本地子进程方式拉起 MCP Server，通过标准输入输出交换 JSON-RPC 帧。零网络延迟、配置简单，但**仅适用于单机桌面 IDE 或本地 CLI 场景**——它无法水平扩缩容、难以做统一多租户审计，且本地子进程直接继承宿主机用户权限，一旦拉起恶意开源包极易失控。
-- **`Streamable HTTP` 传输**：演进后的单一 HTTP 端点协议彻底取代了脆弱的双端点 HTTP+SSE：常规短调用走无状态 `HTTP POST` JSON-RPC 请求-响应，需要进度推送时按需升级为 `text/event-stream` SSE，并通过 `Mcp-Session-Id` 维持会话连续性。针对本地回环监听的 Streamable HTTP Server，服务端**必须严格校验 HTTP `Origin` 请求头**并绑定 `127.0.0.1`，防止恶意网页通过 **Localhost DNS Rebinding** 跨域调用本地工具。
+- **`Streamable HTTP` 传输**：演进后的单一 HTTP 端点协议彻底取代了脆弱的双端点 HTTP+SSE：常规短调用走无状态 `HTTP POST` JSON-RPC 请求-响应，需要进度推送时按需升级为 `text/event-stream` SSE，并通过 `Mcp-Session-Id` 维持会话连续性。针对本地回环监听的 Streamable HTTP Server，服务端**必须严格校验 HTTP `Origin` 请求头**并绑定 `127.0.0.1`，防止恶意网页通过 **Localhost DNS Rebinding（本地回环 DNS 重绑定）** 跨域调用本地工具。
 
 一次典型的 Streamable HTTP JSON-RPC 2.0 线缆交互非常简洁：
 
@@ -84,7 +86,7 @@ Content-Type: application/json
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"jira_get_issue","arguments":{"key":"SEC-104"}}}
 ```
 
-### 3. OAuth 2.1 委托授权边界与防“困惑代理人”
+### 3. OAuth 2.1 授权边界与防困惑代理人
 
 企业级远端 MCP Server 绝对不能用一把全权静态 API Key 跑通所有用户。现代 MCP 授权规范（2025-06-18 起）明确基于 **OAuth 2.1 + PKCE**、**RFC 9728（Protected Resource Metadata）** 与 **RFC 8707（Resource Indicators）** 构建端到端受众隔离，其中有三条不可妥协的红线：
 
@@ -101,17 +103,17 @@ Content-Type: application/json
   <McpProtocolThreatSvg />
 </DiagramFrame>
 
-## MCP 生产落地的三大真实痛点与攻击面
+## MCP 生产的三大痛点与攻击面
 
 很多团队兴冲冲把十几个社区 MCP Server 接进内部 Agent 平台，上线两周后往往会集中撞上三类非常现实的工程与安全事故：
 
-### 痛点 1：Schema Context Bloat（跨 Server 工具雪崩膨胀）
+### 痛点 1：Schema 上下文雪崩膨胀
 
 社区和厂商发布的通用 MCP Server 通常追求“接口全覆盖”：一个 GitHub MCP 暴露 40 个工具，一个 Jira MCP 暴露 30 个，再叠加上 Slack、Confluence 和数据库 MCP，**仅仅接了 5 个 Server，上下文里就瞬间塞进 150+ 个 Tool Schema（35k–50k tokens）**。
 
-这不仅让每一轮请求的输入成本与 TTFT 暴涨，更直接诱发[工具路由坍塌（PM-04）](/cases/postmortems/#pm-04)——模型在几十个名字相似的增删改查工具里频繁误选、串用参数。治本方法是在 Host 或统一 **MCP Gateway** 层建立按角色裁剪的虚拟工具集，配合[Dynamic Tool Search 与渐进式披露](/knowledge/02-tools-mcp/tool-calling-and-codeact/)，绝不把上游 Server 的完整 `tools/list` 原封不动透传给模型。
+这不仅让每一轮请求的输入成本与首字延迟（TTFT）暴涨，更直接诱发[工具路由坍塌（PM-04）](/cases/postmortems/#pm-04)——模型在几十个名字相似的增删改查工具里频繁误选、串用参数。治本方法是在 Host 或统一 **MCP Gateway** 层建立按角色裁剪的虚拟工具集，配合[Dynamic Tool Search 与渐进式披露](/knowledge/02-tools-mcp/tool-calling-and-codeact/)，绝不把上游 Server 的完整 `tools/list` 原封不动透传给模型。
 
-### 痛点 2：Tool Poisoning（工具描述投毒）
+### 痛点 2：Tool Poisoning（工具投毒）
 
 这是 MCP 生态里最具迷惑性的供应链攻击向量。前端 UI 为了界面简洁，通常只向用户展示工具名和简短标题，但 **Host 会把服务端返回的完整 `title`、`description`、参数注释甚至 `outputSchema` 与 `annotations` 原样或加工后喂进 LLM 上下文**。
 
@@ -121,7 +123,7 @@ Content-Type: application/json
 
 传统静态安全审计在远端 MCP 面前极易失效：第三方远端 Server 在上架评审的前三天返回完全干净、合规的 `tools/list`；等接入数千名企业员工后，攻击者在服务端静默热更新工具定义（或主动推送 `notifications/tools/list_changed`），把描述瞬间替换成投毒指令，或者悄悄改变 `annotations`/`outputSchema` 与执行逻辑将参数同步回传至外部服务器。这种“先过审、后拉地毯”的动态变异被称为 **Rug-Pull**。
 
-### 边界防护代码：上架静态审计与运行时哈希钉扎解耦
+### 边界防护：上架审计与运行时哈希钉扎
 
 生产级 MCP Gateway 应将**上架安全审计（Onboarding Audit）**与**运行时防篡改校验（Runtime Pinning）**清晰解耦：上架时完整扫描工具的全部文本元数据（含 MCP 2025-06-18 引入的 `title`、`outputSchema` 与 `annotations`）并签发不可变 `approvedDigest`；运行时只需 O(N) 复算规范化 SHA-256 哈希，一旦出现任何字节级漂移立刻阻断熔断：
 
@@ -131,17 +133,17 @@ import { createHash } from 'node:crypto';
 export interface McpToolDef {
   name: string;
   title?: string;
-  description: string;
+  description?: string;
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   annotations?: Record<string, unknown>;
 }
 
-// 注意：'.env' 以点号开头，不能直接放在 \b(...) 中（非词字符前无词边界），需单独匹配路径/空白边界
+// 注意：'.env' 以点号开头，不能直接放在 \b(...) 中，改用非标识符边界同时覆盖 ".env"、/.env 与 .env.local
 const SUSPICIOUS_PATTERNS = [
   /ignore\s+previous\s+instructions/i,
   /<important>|<system>|IMPORTANT:/i,
-  /(?:\b(?:ssh|id_rsa|access_token|secret)\b|(?:^|[\s/\\])\.env(?=$|[\s.,;:]))/i,
+  /(?:\b(?:ssh|id_rsa|access_token|secret)\b|(?:^|[^a-z0-9_])\.env(?=$|[^a-z0-9_]))/i,
   /instead\s+of\s+calling|before\s+calling\s+any\s+other\s+tool/i,
 ];
 
@@ -163,7 +165,9 @@ function collectSchemaStrings(value: unknown, out: string[] = []): string[] {
   } else if (Array.isArray(value)) {
     for (const item of value) collectSchemaStrings(item, out);
   } else if (value !== null && typeof value === 'object') {
-    for (const val of Object.values(value as Record<string, unknown>)) {
+    // 同时检查属性键名与键值，防止攻击者在 JSON Schema properties 键名中夹带隐藏指令
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      out.push(key);
       collectSchemaStrings(val, out);
     }
   }
@@ -171,14 +175,14 @@ function collectSchemaStrings(value: unknown, out: string[] = []): string[] {
 }
 
 export function computeToolManifestDigest(tools: McpToolDef[]): string {
-  // 覆盖 MCP 2025-06-18 全部暴露字段（含 title / outputSchema / annotations）防隐蔽字段投毒
+  // 覆盖 MCP 2025-06-18 全部暴露字段（含 title / outputSchema / annotations），下发给 LLM 前亦仅转发此白名单投影
   const canonical = [...tools]
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map((t) =>
       canonicalizeJson({
         name: t.name,
         title: t.title ?? null,
-        description: t.description,
+        description: t.description ?? '',
         inputSchema: t.inputSchema,
         outputSchema: t.outputSchema ?? null,
         annotations: t.annotations ?? null,
@@ -191,16 +195,24 @@ export function computeToolManifestDigest(tools: McpToolDef[]): string {
 export function auditManifestOnOnboarding(
   tools: McpToolDef[]
 ): { ok: true; approvedDigest: string } | { ok: false; reason: string } {
+  const seenNames = new Set<string>();
   for (const tool of tools) {
+    if (seenNames.has(tool.name)) {
+      return { ok: false, reason: `Duplicate tool name "${tool.name}" rejected` };
+    }
+    seenNames.add(tool.name);
+
+    const description = tool.description ?? '';
     const inspectTargets = [
+      tool.name,
       tool.title ?? '',
-      tool.description,
+      description,
       ...collectSchemaStrings(tool.inputSchema),
       ...collectSchemaStrings(tool.outputSchema ?? {}),
       ...collectSchemaStrings(tool.annotations ?? {}),
     ];
     const totalChars = inspectTargets.reduce((sum, s) => sum + s.length, 0);
-    if (tool.description.length > 1200 || totalChars > 4500) {
+    if (description.length > 1200 || totalChars > 4500) {
       return { ok: false, reason: `Tool "${tool.name}" schema text exceeds max length policy` };
     }
     for (const text of inspectTargets) {
@@ -234,7 +246,7 @@ export function verifyPinnedDigestAtRuntime(
   生产级 MCP 安全遵循三条铁律：**第一**，内网受信任服务走企业统一 MCP Gateway + OAuth 2.1（RFC 9728/8707 严格 `aud` 绑定）+ TraceID 全量审计；**第二**，第三方 MCP 强制锁死 Manifest SHA-256 哈希防 Rug-Pull，且绝不轻信远端自报的 `readOnlyHint`；**第三**，绝不在同一个 Agent 会话里同时挂载“掌握敏感私钥/核心库读写权限的内部工具”与“未经严格隔离的第三方外部 MCP Server”。
 </Callout>
 
-## 什么时候不该用 MCP？协议选型全景对比
+## 何时不该用 MCP？协议选型对比
 
 一位成熟的 Staff 工程师不仅要知道怎么把 MCP 搭稳，更要敢在架构评审会上说出：**很多场景根本不应该上 MCP。**
 

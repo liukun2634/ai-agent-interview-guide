@@ -44,19 +44,19 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <SignalCard
   passBar={[
-    '能清晰区分「确定性事件日志重放（跳过已提交的 LLM 与工具步骤）」与「实时副作用执行」',
-    '在调用外部写工具前持久化 Write-Ahead INTENT 与确定性幂等键 idempotencyKey = hash(runId, stepIndex, toolCallId)，兜住下游成功但本地崩溃的窗口',
-    '支持 PAUSED_FOR_APPROVAL 挂起态与异步 resume(runId, decision)，审批期间零进程阻塞、可跨容器恢复'
+    '区分「已提交历史确定性回放（跳过旧 LLM 与工具）」与「实时外部副作用执行」',
+    '调用写工具前落盘 Write-Ahead INTENT 与确定性幂等键，封死下游成功本地崩溃窗口',
+    '支持 PAUSED_FOR_APPROVAL 挂起与异步 resumeWithApproval 续跑，审批期零进程阻塞'
   ]}
   differentiators={[
-    '引入乐观锁版本 CAS（expectedVersion）防止假死僵尸 Worker 恢复网络后引发双写脑裂',
-    '针对不支持原生 Idempotency-Key 的遗留外部接口，在 INTENT 恢复路径预留 reconcile(idempotencyKey) 状态对账钩子',
-    '保证「提交步骤记录」与「追加消息数组」在同一原子事务中落盘，杜绝重启后重复追加同一条 tool 消息'
+    '严格区分确定性失败（DefiniteToolError）与超时未知态（保留 INTENT 转 NEEDS_RECONCILIATION）',
+    '引入乐观锁 CAS（expectedVersion）防僵尸 Worker 脑裂覆盖，并对重复审批 Webhook 幂等',
+    '针对不支持原生幂等键的遗留接口预留 reconcile 对账钩子，且提交记录与消息同事务落盘'
   ]}
   redFlags={[
-    '仅在整轮循环结束后存一次 messages 快照，进程在工具成功落库后、本地保存前崩溃，重启后重新调一次 LLM 又发一遍扣款请求',
-    '幂等键用 uuid4() 或 Date.now() 现生成，崩溃重启后生成了新 Key，幂等机制形同虚设',
-    '遇到人工审批时直接在内存里 await 等待轮询数小时，进程发版或 OOM 立刻丢失挂起任务'
+    '整轮结束后才存一次 messages 快照，崩溃重启后重调 LLM 引发二次扣款',
+    '用 uuid4() 或时间戳现生成幂等键，崩溃重启换了新 Key 导致幂等失效',
+    '把 HTTP 超时当 FAILED 喂回 LLM（诱发换新 toolCallId 双扣），或在内存 await 等审批数小时'
   ]}
 />
 
@@ -65,25 +65,23 @@ import FollowupItem from '@components/FollowupItem.astro';
 <AnswerLadder>
 <div slot="s30">
 
-把脆弱的内存 Agent 循环升级成可断点恢复、不重复扣款的 Checkpointing 执行器，核心是把**「已提交历史的确定性回放」与「外部副作用的幂等推进」彻底解耦**：
+把脆弱的内存 Agent 循环升级成可断点恢复、绝不双扣的 Checkpointing 执行器，核心是把**「已提交历史的确定性回放」与「外部副作用的幂等推进」彻底解耦**。
 
-1. **已提交 LLM 步绝不重算**：每步 LLM 响应按 `(runId, stepIndex)` 原子落盘；重启恢复时直接重放日志，绝不重新触发非确定性大模型采样；
-2. **Write-Ahead INTENT + 确定性幂等键**：调用外部写工具前，**先落盘 `INTENT` 记录**并持久化确定性生成的 `idempotencyKey = sha256(runId, stepIndex, toolCallId)`；即使 Worker 在下游支付成功后、本地提交前瞬间 OOM，重启看到 `INTENT` 会以**完全相同的幂等键**先对账或安全重放，确保零重复扣款；
-3. **无阻塞 HITL 挂起状态机 + CAS 防脑裂**：高危工具落盘为 `PAUSED_FOR_APPROVAL` 立即释放 Worker，外部审批回调通过 `resume(runId, decision)` 唤醒续跑；所有存储写入强制携带 `expectedVersion` 乐观锁防僵尸 Worker 覆盖（完整架构原理见 [状态持久化与断点恢复](/knowledge/01-runtime/durable-execution/)）。
+落地靠三根柱子：已提交的 LLM 推理与工具结果直接从事件日志回放、绝不重算大模型；调外部写工具前**先落盘 `INTENT` 与确定性幂等键**，遇进程崩溃或 HTTP 超时转 `NEEDS_RECONCILIATION` 先对账再重放，封死双扣窗口；高危写动作切入 `PAUSED_FOR_APPROVAL` 立刻释放 Worker，审批回调经 `resumeWithApproval` + 版本号 CAS 乐观锁无脑裂续跑（原理见 [状态持久化与断点恢复](/knowledge/01-runtime/durable-execution/)）。
 
 </div>
 
 <div slot="s180">
 
-### 第一步：写代码前必须向面试官确认的 5 个澄清问题
+### 1. 写代码前必问的 5 个澄清问题
 
 1. **最危险崩溃窗口**：如果 Worker 发出退款请求、下游支付网关已经入账成功，但本地 Checkpoint DB 提交前进程被 OOM 杀死，重启后靠什么杜绝二次退款？（决定必须先写 `INTENT` + 确定性幂等键）
 2. **LLM 重放确定性**：崩溃发生在第 4 步的第 2 个工具时，恢复后第 1–4 步已经执行完的 LLM 调用和第 1 个工具，是不是必须从事件日志直接回放、绝不重复调大模型？
-3. **HITL 长时审批模型**：遇到大额退款或外发审批可能需要人工处理 4 小时，执行器应当原地 `await` 挂起线程，还是落盘 `PAUSED_FOR_APPROVAL` 状态释放 Worker，由回调事件调用 `resume`？
+3. **HITL 长时审批模型**：遇到大额退款或外发审批可能需要人工处理 4 小时，执行器应当原地 `await` 挂起线程，还是落盘 `PAUSED_FOR_APPROVAL` 状态释放 Worker，由回调事件调用 `resumeWithApproval`？
 4. **并发防脑裂（Fencing / CAS）**：若旧 Worker 只是长 GC 停顿，新 Worker 已经接管同一 `runId` 续跑，存储层是否需要用版本号 CAS 拦截僵尸 Worker 的滞后写入？
-5. **遗留非幂等下游**：如果某个旧第三方 API 压根不认 `Idempotency-Key`，恢复遇到 `INTENT` 态时是提供前置 `reconcile` 对账钩子，还是转人工核查？
+5. **遗留非幂等下游**：如果某个旧第三方 API 压根不认 `Idempotency-Key`，恢复遇到 `INTENT` 态时是提供前置 `reconcile` 对账钩子，还是转 `NEEDS_RECONCILIATION` 人工核查？
 
-### 第二步：TypeScript 无框架完整实现
+### 2. TypeScript 无框架完整实现
 
 以下实现包含强类型状态机、`DefiniteToolError` 与 `AmbiguousToolError` 错误分流（严防未知终态被误判失败引发重复退款）、SHA-256 确定性幂等键、CAS 乐观锁存储接口、`APPROVED -> INTENT` 两段式审批状态跃迁、可选 `reconcile` 对账钩子以及 `PAUSED_FOR_APPROVAL` 挂起/恢复完整闭环：
 
@@ -242,10 +240,10 @@ export interface LlmClient {
   }>;
 }
 
-/** 确定性幂等键派生：严禁掺入随机 UUID 或当前时间戳 */
+/** 确定性幂等键派生：以规范化 JSON 元组序列化防冒号分隔符碰撞，严禁掺入随机 UUID 或时间戳 */
 export function deriveIdempotencyKey(runId: string, stepIndex: number, toolCallId: string): string {
   return createHash('sha256')
-    .update(`${runId}:${stepIndex}:${toolCallId}`, 'utf8')
+    .update(JSON.stringify([runId, stepIndex, toolCallId]), 'utf8')
     .digest('hex')
     .slice(0, 32);
 }
@@ -539,7 +537,7 @@ export class DurableCheckpointRunner {
 }
 ```
 
-### 第三步：Python 完整实现
+### 3. Python 完整实现
 
 ```python
 from __future__ import annotations
@@ -690,7 +688,7 @@ class LlmClient(Protocol):
 
 
 def derive_idempotency_key(run_id: str, step_index: int, tool_call_id: str) -> str:
-    raw = f"{run_id}:{step_index}:{tool_call_id}".encode("utf-8")
+    raw = json.dumps([run_id, step_index, tool_call_id], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
@@ -922,7 +920,7 @@ class DurableCheckpointRunner:
         return await self._store.save_with_cas(cp, cp.version)
 ```
 
-### 第四步：5 个关键崩溃与超时窗口时序演练（面试白板核心加分环节）
+### 4. 5 个关键崩溃与超时窗口演练
 
 写完代码后，主动在白板上走查五个最刁钻的分布式窗口，立刻坐实系统可靠性：
 
@@ -949,20 +947,18 @@ class DurableCheckpointRunner:
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法只做了「每轮把聊天记录存数据库」，完全挡不住下游成功本地崩溃造成的重复扣款和重启重调 LLM 的状态漂移；高分答法用 LLM 步日志回放、Write-Ahead INTENT + 确定性幂等键、CAS 防脑裂与无阻塞 HITL 状态机给出了严谨的分布式执行闭环。">
+<WeakStrongCompare why="平庸答法整轮结束才存 messages，完全挡不住「下游已扣款但本地崩溃」的二次扣款窗口，且内存轮询等审批发版即丢、缺 CAS 防脑裂；高分答法用分步回放、Write-Ahead INTENT + 确定性幂等键、超时转 NEEDS_RECONCILIATION 对账与无阻塞 HITL 构建分布式执行闭环。">
 <div slot="weak">
 
 断点恢复就是每跑完一轮 Agent Loop，把整个 `messages` 数组序列化成 JSON 存进 Redis 或 PostgreSQL，记一下当前 `step`。如果服务挂了，重启后把 `messages` 读出来接着跑 `while` 循环。防重复调用就在调用工具前查一下 Redis 有没有跑过，跑过就不跑了；遇到人工审批就发个消息然后每 5 秒轮询一次数据库看审批结果。
-
-*面试官扣分点*：把 `messages` 整轮结束后才落盘，导致「下游已扣款但本地没存」的窗口必然触发二次扣款；重启时若刚好停在半轮中间会重调非确定性 LLM 得出完全不同的工具参数；用内存轮询等审批会占死 Worker 连接且发版即丢失；无乐观锁防多 Worker 并发覆盖。
 
 </div>
 
 <div slot="strong">
 
-断点恢复的真正难点不是存聊天记录，而是解决**非确定性 LLM + 有副作用工具**在崩溃窗口里的精确一次语义。
+断点恢复的真正难点不是存聊天记录，而是解决**非确定性 LLM + 有副作用工具**在崩溃和超时窗口里的精确一次语义。
 
-我的执行器按三层原语设计：第一，**LLM 与工具分步原子落盘**，已提交的 `llm_turn` 重启时直接从事件日志回放，绝不重调大模型；第二，**Write-Ahead INTENT + 确定性幂等键**，在调用任何外部写工具之前先用 CAS 落盘 `INTENT` 与 `sha256(runId, stepIndex, toolCallId)`，崩溃恢复看到 `INTENT` 时优先走 `reconcile` 对账或携带完全相同的幂等键重放，彻底封死下游已成功但本地未提交的重复扣款窗口；第三，**无阻塞 HITL 状态机与版本 CAS**，高危工具落盘为 `PAUSED_FOR_APPROVAL` 立即释放 Worker，审批回调异步触发 `resumeWithApproval` 续跑，同时通过 `expectedVersion` 乐观锁把僵尸 Worker 挡在门外。
+我的执行器按三层原语设计：第一，**LLM 与工具分步原子落盘**，已提交的 `llm_turn` 重启时直接从事件日志回放，绝不重调大模型，遇到 `max_tokens` 截断标为 `TRUNCATED` 绝不派发半截工具；第二，**Write-Ahead INTENT + 确定性幂等键**，调用写工具前先 CAS 落盘 `INTENT` 与规范化 `sha256([runId, stepIndex, toolCallId])`，明确区分 `DefiniteToolError` 与超时未知错误——超时绝不标 `FAILED` 喂回模型，而是保留 `INTENT` 切入 `NEEDS_RECONCILIATION` 经 `reconcileAndResume` 对账或同键重放；第三，**无阻塞 HITL 与 CAS 乐观锁**，高危工具落盘为 `PAUSED_FOR_APPROVAL` 立刻释放 Worker，审批回调经 `resumeWithApproval` 先提交 `APPROVED` 再在执行前跃迁 `INTENT`，靠 `expectedVersion` 拦截重复 Webhook 与僵尸 Worker。
 
 </div>
 </WeakStrongCompare>
@@ -972,7 +968,7 @@ class DurableCheckpointRunner:
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="遗留系统约束（老旧 ERP 接口根本不支持 Idempotency-Key）"
+  shift="老旧 ERP 不支持幂等键"
   question="如果你们对接的是一家 10 年前的传统银行/ERP 接口，对方压根不支持 Idempotency-Key Header，你崩溃恢复看到 INTENT 态时盲目重放一样会重复建单，怎么办？"
 >
 
@@ -980,13 +976,13 @@ class DurableCheckpointRunner:
 
 1. **写入前注入可检索业务关联码**：落盘 `INTENT` 时把确定性 `idempotencyKey`（或短追踪号）写进下游接口支持的备注字段（如 `client_ref`、`memo` 或外部单号）。
 2. **强制走 `reconcile(ctx)` 只读反查**：崩溃恢复命中 `INTENT` 时，执行器先调用下游只读查询接口按 `client_ref` 反查记录是否已落库——查到则直接复用该回执提交 `COMPLETED`；确定查不到且超出下游最终一致窗口才重新提交。
-3. **不可核验即转人工对账态**：如果连只读反查接口都没有，遇到崩溃遗留的 `INTENT` 必须将任务切入 `NEEDS_MANUAL_RECONCILIATION` 并告警运维人工确认，**宁可阻断人工核对，也绝不自动赌概率重复扣款**。
+3. **不可核验即转对账态人工复核**：如果连只读反查接口都没有，遇到崩溃遗留的 `INTENT` 必须将任务切入 `NEEDS_RECONCILIATION` 并告警运维人工确认，**宁可阻断人工核对，也绝不自动赌概率重复扣款**。
 
 </FollowupItem>
 
 <FollowupItem
   round={2}
-  shift="存储写入放大（40 步长任务每步全量重写 messages 压爆数据库 IOPS）"
+  shift="40 步全量写库压爆 IOPS"
   question="你代码里 `saveWithCas` 每次都把整个 `RunCheckpoint`（包含 40 轮越来越长的 `messages` 和 `toolRecords`）整包覆盖写库，单次长任务 40 步就是平方级 DB 写入放大，生产库怎么拆表优化？"
 >
 
@@ -1001,7 +997,7 @@ class DurableCheckpointRunner:
 
 <FollowupItem
   round={3}
-  shift="跨天审批与版本演进（挂起 3 天后代码发版改了 Prompt 与工具 Schema）"
+  shift="挂起 3 天后发版改 Prompt/Schema"
   question="某个大额采购审批挂起了 3 天才被老板点通过，但这 3 天里研发已经发了两次新版本，System Prompt 和工具参数定义都改了，旧任务直接在新版本容器上 resume 会不会出兼容性事故？"
 >
 
@@ -1014,7 +1010,7 @@ class DurableCheckpointRunner:
 
 <FollowupItem
   round={4}
-  shift="人工审批中途纠偏（审核员把退款金额从 500 改成 300 再放行）"
+  shift="HITL 审批人中途修改金额再放行"
   question="业务提了新需求：审批人有时不只是点「通过/拒绝」，而是想在审批卡片里直接把模型填的退款金额从 500 改写成 300 再点批准继续执行（HITL Edit），你的状态机怎么优雅支持？"
 >
 

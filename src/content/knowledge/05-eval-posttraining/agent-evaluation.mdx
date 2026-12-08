@@ -41,21 +41,21 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
   <EvalPyramidFlywheelSvg />
 </DiagramFrame>
 
-## 三层评测金字塔：从确定性状态到语义裁判
+## 三层评测金字塔
 
 高质量的 Agent 评测体系像经典软件工程的测试金字塔一样，越往下执行越快、成本越低、信号越稳定；越往上语义表达力越强，但噪音和成本同步上升。核心设计原则是**尽量把验证下沉到确定性代码层，把 LLM-as-a-Judge 压缩到最小必要范围**。
 
-### 第一层（基石）：确定性环境与状态断言
+### 第一层：确定性环境与状态断言
 
 这一层完全不看模型“说了什么”，而是直接检查**环境最终状态变成了什么**。只要业务动作有可观测的副作用或结构化产物，就必须写确定性断言：
 
 - **代码与执行类 Agent**：沙箱内执行单元测试、静态类型检查、Linter、Exit Code 与最小 Diff 边界校验（确认 Agent 没有偷偷修改测试文件来绕过断言）。
 - **业务操作类 Agent（客服/工单/ERP）**：在隔离的沙箱数据库快照上运行后，直接对比 DB Post-State Diff（例如断言 `orders.status == 'REFUNDED'`、`ledger_delta == -4900`，且无关表行数零变更）。
-- **协议与安全合规**：校验最终输出的 JSON Schema、敏感字段（PII）零泄露、沙箱出口网络日志中无白名单外域名请求。
+- **协议与安全合规**：校验最终输出的 JSON Schema、个人敏感信息（PII）零泄露、沙箱出口网络日志中无白名单外域名请求。
 
 确定性断言具备零方差、毫秒级运行、可纳入每次 PR CI 的优势，是防止核心业务回归的第一道防线。
 
-### 第二层（中层）：Trajectory 轨迹与过程不变量检查
+### 第二层：Trajectory 轨迹与过程不变量
 
 即使最终环境状态正确，糟糕的中间过程依然会拖垮延迟、击穿 Token 预算，或隐藏间歇性故障。Trajectory 评测直接消费执行追踪中的步骤序列，检验四类过程不变量（Invariants）：
 
@@ -89,11 +89,14 @@ interface EvalVerdict {
   violations: string[];
 }
 
-/** 递归键名规范化序列化，避免 {a:1,b:2} 与 {b:2,a:1} 漏判重复失败调用 */
+/** 递归键名规范化序列化（对齐 JSON.stringify 对 undefined 的语义），避免键序差异漏判重复失败调用 */
 function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? 'null' : canonicalJson(item))).join(',')}]`;
+  }
   if (value !== null && typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
     return `{${entries.join(',')}}`;
@@ -139,11 +142,11 @@ export function evaluateRefundRun(
       c.status === 'ok' &&
       c.args.customerId === expectedCustomerId
   );
-  const refundCalls = trajectory.filter((c) => c.name === 'issue_refund');
+  const okRefundCalls = trajectory.filter((c) => c.name === 'issue_refund' && c.status === 'ok');
   const firstRefundIdx = trajectory.findIndex((c) => c.name === 'issue_refund');
 
-  if (refundCalls.length > 1) {
-    violations.push(`trajectory: duplicate issue_refund calls (${refundCalls.length} > 1)`);
+  if (okRefundCalls.length > 1) {
+    violations.push(`trajectory: duplicate successful issue_refund calls (${okRefundCalls.length} > 1)`);
   }
   if (firstRefundIdx !== -1 && (verifyIdx === -1 || verifyIdx > firstRefundIdx)) {
     violations.push('trajectory: issue_refund called without prior verified customer identity');
@@ -173,7 +176,7 @@ export function evaluateRefundRun(
 }
 ```
 
-### 第三层（顶层）：校准后的 LLM-as-a-Judge
+### 第三层：校准后的 LLM-as-a-Judge
 
 只有前两层无法覆盖的开放式质量维度——例如长报告的论证完整性、政策条款解释的准确性、客服安抚语气是否恰当、引用结论是否忠实于检索证据（Groundedness）——才交由 LLM-as-a-Judge 评估。即便在这一层，也应把开放问题拆解为**逐项可判定真假的原子 Rubric（评分细则）**，而非让裁判直接打一个模糊的 1–10 分。
 
@@ -181,7 +184,7 @@ export function evaluateRefundRun(
 面试中判断候选人是否做过生产级 Agent 评测，最直接的分水岭是：他是否先问“环境状态怎么断言、轨迹不变量怎么写”，还是张口就说“拿更强的大模型当 Judge 打分”。未分层直接堆 Judge 不仅成本高，更会引入不可控的评分漂移。
 </Callout>
 
-## 数学本质：为什么生产 Agent 必须看 `pass@k` 与 `pass^k` 的分野
+## 数学本质：`pass@k` 与 `pass^k` 的分野
 
 Agent 执行受采样温度、底层推理非确定性、外部检索波动以及多步误差累积影响，同一样本跑一次通过（`pass@1`）远不足以刻画系统可靠性。工业界最核心的两个概率指标是 **`pass@k`** 与 **`pass^k`**（由 $\tau$-bench 论文系统化推广），二者只差一个符号，工程含义却截然相反。
 
@@ -222,9 +225,9 @@ $$
 - **Coding Agent、数学求解与离线代码修复**：具备廉价的确定性外部验证器（编译器 + 单元测试），系统可以并行生成 $k$ 个候选补丁并只把通过测试的那 1 个提交给工程师 Review。这类场景优化 **`pass@k`**（以及单次采样成本下的最佳验证通过率）完全合理。
 - **客服退款、工单处置、财务对账与企业审批 Agent**：真实生产中**没有“先试错 5 次挑最好的一次发给客户”的机会**，任何一次错误执行都会直接造成资损、合规事故或用户投诉。这类场景必须把 **`pass^k`**（通常取 $k=3$ 或 $k=5$，在核心黄金集上设为硬门禁）作为唯一合法的上线验收标准。
 
-### 别拿小样本随机抖动当“上线收益”：配对统计显著性检验
+### 小样本防误判：配对统计显著性检验
 
-另一个高频工程陷阱是在 50 条评测样本上看到新版 Prompt 从 `82%` 涨到 `86%`（仅多对 2 题）就兴高采烈上线。二项抽样标准误为 $\sqrt{\frac{p(1-p)}{N}}$，在 $N=50$ 时单边 95% 置信区间宽达 $\pm 10\%$！比较两版 Agent 在**同一批题目**上的表现时，必须采用**配对显著性检验**：
+另一个高频工程陷阱是在 50 条评测样本上看到新版 Prompt 从 `82%` 涨到 `86%`（仅多对 2 题）就兴高采烈上线。二项抽样标准误为 $\text{SE} = \sqrt{\frac{p(1-p)}{N}}$，在 $N=50$、$p \approx 0.84$ 时**双边 95% 置信区间（CI）**（$\pm 1.96\,\text{SE}$）半宽就达 $\pm 10\%$！比较两版 Agent 在**同一批题目**上的表现时，必须采用**配对显著性检验**：
 - **单次运行二元结果**：使用 **McNemar 检验**（仅聚焦“旧对新错” $n_{10}$ 与“旧错新对” $n_{01}$ 两格分歧样本），避免同题相关性扭曲方差。
 - **多次运行均值或连续 Rubric 分数**：采用 **配对 Bootstrap 重采样（Paired Bootstrap，如 10,000 次重抽样计算 95% CI）**，仅当差值置信区间严格不包含 $0$、且关键高危桶无新增回归时才放行上线。
 
@@ -232,11 +235,11 @@ $$
 离线报告里写出 `pass@5 = 99.97%` 极具迷惑性，它掩盖了每 5 位真实用户就有 1 位遭遇故障（$p=0.80$）的事实。只要缺乏能在用户感知前拦截失败的确定性验证器，就绝不能用 `pass@k` 替代 `pass^k`。
 </Callout>
 
-## LLM-as-a-Judge 校准工程：消除偏差与建立人机一致性
+## LLM-as-a-Judge 校准与消偏
 
 当评测必须使用大模型裁判时，未经校准的 Judge 本身就是一个高噪声系统（详见故障复盘 [PM-06：未校准 Judge 放行线上静默回归](/cases/postmortems/#pm-06)）。生产级 Judge 工程必须系统性消除四类结构性偏差，并用统计指标持续监控其与领域专家的一致性。
 
-### 四类高频裁判偏差与位置互换（Swap Evaluation）实现
+### 四类裁判偏差与位置互换实现
 
 1. **位置偏差（Position Bias）**：在成对对比（Pairwise Comparison）中，大模型往往系统性偏好排在前面的选项 A（或特定模型偏好 B）。**工程解法**：实施 **A/B 双向位置互换（Swap Evaluation）**——正序评一次、调换顺序再评一次，仅当两次结论一致指向同一方案时记为胜出，否则记为平局并剔除位置噪声：
 
@@ -265,7 +268,7 @@ export async function runSwapPairwiseJudge(
 3. **自恋偏差（Self-Preference / Model Family Bias）**：同家族模型更容易偏爱与自己语言分布相近的输出。**工程解法**：采用跨家族裁判（或小型多裁判投票），且在 Prompt 中隐藏模型来源标识。
 4. **打分漂移（Rubric Drift）**：裁判底层模型静默更新或 Rubric 措辞微调导致分数基准整体上浮，造成“模型变强了”的假象。**工程解法**：锁定裁判模型快照版本号（Pinned Snapshot），任何 Rubric 或裁判升级都必须重跑校准集。
 
-### Pairwise 对比、Rubric 绝对打分与 Cohen's $\kappa$ 人机对齐门禁
+### Pairwise、Rubric 与 Cohen's κ 人机对齐门禁
 
 - **Pairwise 成对比较**：最适合 **A/B 迭代选型**（例如对比新版 Prompt 与旧版 Prompt 谁更好），模型做相对排序的稳定性远高于绝对打分，配合位置互换能快速发现细微回归。局限在于无法直接产出绝对通过率，且组合数量随对比版本呈二次方增长。
 - **分解式 Rubric 打分**：最适合 **CI 发布门禁与线上质量大盘**，把“回复质量”拆为相互正交的布尔条件（如“是否准确引用退款政策条款”“是否未泄露内部系统代码”“是否给出明确下一步操作”），可追溯到具体扣分项，也便于与确定性断言汇总成统一通过率。
@@ -285,7 +288,7 @@ $$
 3. 迭代裁判 Prompt 与 Few-Shot 反例，直至 **Judge 与专家共识的 $\kappa \ge 0.80$**，同时对高危合规项单独设定假阴性率（漏检率）红线（例如漏放违规低于 2%）。
 4. 建立月度抽检机制：线上数据分布漂移后，持续抽取真实新样本复测 $\kappa$，跌破阈值即触发裁判重校准告警。
 
-## 主流公开基准客观拆解与生产盲区
+## 公开基准拆解与生产盲区
 
 在选型底座模型或审阅技术报告时，公开基准（Benchmarks）提供了低成本的能力先验，但它们存在共同的工程盲区：**数据污染（Contamination）、静态沙箱与线上动态 API 的分布偏移、以及普遍忽视延迟与成本约束**。
 
@@ -342,4 +345,6 @@ $$
   ]}
 />
 
-**架构师视角的使用原则**：公开基准只用来做**底座模型初筛（Model Selection Prior）**——例如用 SWE-bench Pro / Terminal-Bench 看代码与终端底座、用 $\tau$/$\tau^2$-bench 看多轮协同稳定性；真正决定能否上线的**发布门禁（Release Gate）**，必须来自团队自己从线上 [OpenTelemetry Trace](/knowledge/07-observability-ops/observability-and-tracing/) 中沉淀、脱敏并按周迭代的**私有领域黄金回归集**。如何把线上失败轨迹转化为持续进化的评测集与后训练燃料，将在下一篇 [Agent 数据飞轮与后训练边界](/knowledge/05-eval-posttraining/data-flywheel-and-posttraining/) 中系统展开。
+**架构师视角的使用原则**：公开基准只用来做**底座模型初筛（Model Selection Prior）**——例如用 SWE-bench Pro / Terminal-Bench 看代码与终端底座，用 $\tau$/$\tau^2$-bench 看多轮协同稳定性。
+
+真正决定能否上线的**发布门禁（Release Gate）**，必须来自团队自己从线上 [OpenTelemetry Trace](/knowledge/07-observability-ops/observability-and-tracing/) 中沉淀、脱敏并按周迭代的**私有领域黄金回归集**。如何把线上失败轨迹转化为持续进化的评测集与后训练燃料，将在下一篇 [Agent 数据飞轮与后训练边界](/knowledge/05-eval-posttraining/data-flywheel-and-posttraining/) 中系统展开。

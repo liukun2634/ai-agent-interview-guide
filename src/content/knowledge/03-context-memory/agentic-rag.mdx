@@ -26,6 +26,7 @@ relatedKnowledge:
   - 05-eval-posttraining/agent-evaluation
 relatedQuestions:
   - conceptual/q01-workflow-vs-agent
+  - conceptual/q16-agentic-search-vs-rag-and-memory
   - system-design/q13-enterprise-support-agent
   - system-design/q14-deep-research-platform
 relatedCases:
@@ -39,7 +40,7 @@ import Callout from '@components/Callout.astro';
 import DecisionFlow from '@components/DecisionFlow.astro';
 import TraceTimeline from '@components/TraceTimeline.astro';
 
-## 为什么静态单跳 Top-K RAG 会在真实业务中撞墙
+## 静态单跳 Top-K RAG 的三类结构失效
 
 传统的静态 RAG（Retrieve-Then-Generate）把整个外部知识获取硬编码为固定的三步流水线：`Query -> 向量化召回 Top-K -> 拼接上下文生成`。这套范式对简单的单点 FAQ 非常高效，但在复杂工程与企业知识场景下，存在三类**无法靠换更强 Embedding 模型或调大 Top-K 根治的结构性失效**：
 
@@ -52,7 +53,7 @@ import TraceTimeline from '@components/TraceTimeline.astro';
 
 **Agentic RAG 的本质**，是把“检索”从写死在 LLM 之前的固定前置节点，升级为**模型在受控循环内自主选择工具、改写查询、逐跳补齐证据并在满足条件后及时停手的决策过程**。
 
-## Agentic Search vs 混合召回（Hybrid RAG）：边界与协同
+## Agentic Search vs 混合召回
 
 工程上常见两种极端误区：一种是不分青红皂白给所有东西建向量索引（连实时变动的本地代码仓库也要搞一套切片入库流水线）；另一种是迷信纯 `grep` 迭代搜遍一切，忽略了百万文档库下的扫描延迟与 Token 账单。
 
@@ -60,7 +61,7 @@ import TraceTimeline from '@components/TraceTimeline.astro';
 
 | 对比维度 | 混合召回（Hybrid RAG：BM25 + Dense + Rerank） | Agentic Search（Glob / Grep / AST / 按行读取） |
 | :--- | :--- | :--- |
-| **底层机制** | 离线分块 + 倒排/向量双路索引 + RRF/重排 + 元数据过滤 | 零索引或轻量符号表，实时按需扫描文件系统、API 或搜索接口 |
+| **底层机制** | 离线分块 + 倒排/向量双路索引 + RRF 融合/重排 + 元数据过滤 | 零索引或轻量符号表，实时按需扫描文件系统、API 或搜索接口 |
 | **单次延迟** | 极低且可预测（通常 100–400 ms） | 单步快，但多跳迭代叠加 LLM 往返耗时（秒级到数十秒级） |
 | **精确符号与实时性** | 存在索引同步延迟，对代码调用链与长尾 ID 精度偏弱 | 100% 实时真值，对精确标识符、正则与 AST 结构零失真 |
 | **海量语料扩展性** | 轻松扩展至百万至千万级异构 PDF / 工单 / Wiki 文档 | 在超大规模未分区文本库上直接扫描不可行 |
@@ -108,7 +109,7 @@ $$
       pitfall: '对自然语言转 SQL 必须限制只读权限、强制行上限，并在执行前用 EXPLAIN 或参数白名单校验。',
     },
     {
-      condition: '企业多租户知识库存在细粒度文档 ACL（按部门、密级、项目组授权）',
+      condition: '企业多租户知识库存在细粒度文档访问控制列表（ACL，按部门、密级、项目组授权）',
       recommendation: '在检索索引层前置执行 ACL 过滤（Pre-Retrieval Filtering）',
       badge: '安全硬底线',
       rationale: '未经授权的文档片段绝不能进入模型上下文；权限校验必须在召回查询条件中作为强过滤谓词执行。',
@@ -117,7 +118,7 @@ $$
   ]}
 />
 
-## 查询分解、收敛控制与充分性停止条件
+## 查询分解、收敛控制与停止条件
 
 一旦把检索交给 Agent 自主循环，线上最常见的故障不再是“查不到”，而是“**查不停**”——模型反复换同义词搜索已经不存在的资料，耗光步数与 Token 预算（见 [PM-01：死循环与重试风暴](/cases/postmortems/#pm-01)）。
 
@@ -145,12 +146,12 @@ $$
   title="受控多跳 Agentic RAG 执行轨迹（排查结算延迟突增根因）"
   steps={[
     {
-      step: '01 · 意图拆解与路由规划',
+      step: '01 · 意图拆解与 Hop-1 规划',
       actor: 'llm',
       duration: '420ms',
-      tokens: '1.8k in / 140 out',
+      tokens: '2.8k in / 140 out',
       status: 'ok',
-      detail: '将问题拆为两项前置证据需求：① 定位结算重试所属服务与连接池配置键；② 检索该服务最近 30 天发布与故障记录。',
+      detail: '将问题拆为两项前置证据需求：① 先在代码库定位结算重试所属服务与连接池配置键；② 再凭服务名检索最近 30 天发布与故障记录。',
     },
     {
       step: '02 · Hop-1 代码库精确符号检索（grep_repo）',
@@ -158,33 +159,41 @@ $$
       duration: '85ms',
       tokens: '620 out',
       status: 'ok',
-      detail: '通过 ripgrep 命中 deploy/billing-gateway.yaml，锁定服务名 billing-gateway 及最新调低的配置项 POOL_MAX_CONN=16。',
+      detail: '通过 ripgrep 命中 deploy/billing-gateway.yaml，锁定服务名 billing-gateway 及最新调低的配置项 POOL_MAX_CONN=16 [E1]。',
     },
     {
-      step: '03 · Hop-2 企业知识库混合召回（search_kb_hybrid）',
+      step: '03 · Hop-2 实体带入与查询改写',
+      actor: 'llm',
+      duration: '360ms',
+      tokens: '3.56k in (cached 79%) / 120 out',
+      status: 'cached',
+      detail: '复用首轮 2.8k 前缀缓存，读取 [E1] 后提取出实体 billing-gateway 与 POOL_MAX_CONN，构造面向企业知识库的第二跳混合检索词。',
+    },
+    {
+      step: '04 · Hop-2 企业知识库混合召回（search_kb_hybrid）',
       actor: 'tool',
       duration: '290ms',
-      tokens: '2.4k out',
+      tokens: '1.8k out',
       status: 'warn',
-      detail: '带入服务名与配置键检索，BM25+向量召回 3 篇文档：包含 1 篇已废弃的 2024 Runbook 与 1 篇 2026-11 生效的压测 RFC；重排叠加时效权重后将 2026 RFC 置顶。',
+      detail: 'BM25+向量召回 3 篇文档：包含 1 篇已废弃的 2024 Runbook 与 1 篇 2026-11 生效的压测 RFC [E2]；重排叠加时效权重后将 2026 RFC 置顶。',
     },
     {
-      step: '04 · 冲突过滤与充分性停机判定',
+      step: '05 · 冲突过滤与充分性停机判定',
       actor: 'guard',
       duration: '18ms',
       status: 'ok',
       detail: '元数据版本检查剔除 status=deprecated 的 2024 文档；两项子目标均有活跃原文支撑且剩余缺口为空，在第 2 跳触发早停，避免多余检索。',
     },
     {
-      step: '05 · 封闭证据池受控综合生成',
+      step: '06 · 封闭证据池受控综合生成',
       actor: 'llm',
       duration: '1.15s',
-      tokens: '4.9k in (cached 62%) / 380 out',
+      tokens: '5.48k in (cached 65%) / 380 out',
       status: 'cached',
-      detail: '仅引用运行时分配的短句柄 [E1]（配置文件行号）与 [E2]（2026 RFC 段落），给出根因结论与回滚建议。',
+      detail: '复用前两轮 3.56k 前缀缓存，仅引用运行时分配的短句柄 [E1]（配置文件行号）与 [E2]（2026 RFC 段落），给出根因结论与回滚建议。',
     },
     {
-      step: '06 · 引用溯源与句级忠实度校验',
+      step: '07 · 引用溯源与句级忠实度校验',
       actor: 'guard',
       duration: '310ms',
       status: 'ok',
@@ -193,7 +202,7 @@ $$
   ]}
 />
 
-## 引用溯源与忠实度校验：消灭“真实链接 + 幻觉结论”
+## 引用溯源与忠实度校验
 
 在 Deep Research（见 [深度研究 Agent 案例](/cases/deep-research-agent/)）和企业知识问答里，仅在 Prompt 里嘱咐模型“请标注引用链接”远远不够。线上最隐蔽的信任杀手不是编造 404 链接，而是**归因漂移（Attribution Drift）**：模型在一段自己推演甚至编造的结论末尾，顺手贴上一条真实检索到的网页或文档链接，让人工复核者误以为有据可查。
 
@@ -223,9 +232,10 @@ export interface EvidenceRecord {
   readonly hop: number;
 }
 
-export class AgenticRetrievalGuard {
+export class AgenticRagRunner {
   private readonly seenQueries = new Set<string>();
   private readonly registry = new Map<string, EvidenceRecord>();
+  private readonly spanToId = new Map<string, string>();
   private nextEvidenceNum = 1;
 
   private normalizeQuery(tool: string, rawQuery: string): string {
@@ -237,18 +247,29 @@ export class AgenticRetrievalGuard {
     query: string,
     hop: number,
     acl: PrincipalAcl,
-    backendSearch: (q: string, filter: PrincipalAcl) => Promise<Array<{ uri: string; version: string; snippet: string }>>
+    backendSearch: (
+      q: string,
+      filter: PrincipalAcl
+    ) => Promise<Array<{ uri: string; version: string; snippet: string }>>
   ): Promise<{ deduplicated: boolean; items: EvidenceRecord[] }> {
     const sig = this.normalizeQuery(tool, query);
     if (this.seenQueries.has(sig)) {
       return { deduplicated: true, items: [] };
     }
-    this.seenQueries.add(sig);
 
     // 强制将不可伪造的 PrincipalAcl 下推到索引查询层（Pre-Retrieval Filtering）
+    // 仅在检索成功后写入 seenQueries，避免瞬态超时/5xx 永久阻塞后续重试
     const hits = await backendSearch(query, acl);
+    this.seenQueries.add(sig);
+
     const registered: EvidenceRecord[] = [];
     for (const hit of hits) {
+      const spanKey = `${hit.uri}@${hit.version}:${hit.snippet}`;
+      const existingId = this.spanToId.get(spanKey);
+      if (existingId) {
+        registered.push(this.registry.get(existingId)!);
+        continue;
+      }
       const id = `E${this.nextEvidenceNum++}`;
       const rec: EvidenceRecord = {
         id,
@@ -258,23 +279,33 @@ export class AgenticRetrievalGuard {
         hop,
       };
       this.registry.set(id, rec);
+      this.spanToId.set(spanKey, id);
       registered.push(rec);
     }
     return { deduplicated: false, items: registered };
   }
 
-  /** 确定性校验输出文本中的所有 [E#] 引用句柄，零幻觉 URL 逃逸 */
-  validateCitations(answerText: string): { ok: boolean; unknownIds: string[]; citedRecords: EvidenceRecord[] } {
-    const refs = [...answerText.matchAll(/\[(E\d+)\]/g)].map((m) => m[1]);
-    const unknownIds: string[] = [];
+  /** 确定性校验输出文本中的所有 [E#] 与组合 [E1, E2] 引用句柄，零幻觉 URL 逃逸 */
+  validateCitations(answerText: string): {
+    ok: boolean;
+    unknownIds: string[];
+    citedRecords: EvidenceRecord[];
+  } {
+    const unknownSet = new Set<string>();
     const citedMap = new Map<string, EvidenceRecord>();
 
-    for (const id of refs) {
-      const rec = this.registry.get(id);
-      if (!rec) unknownIds.push(id);
-      else citedMap.set(id, rec);
+    for (const match of answerText.matchAll(/\[((?:E\d+)(?:\s*,\s*E\d+)*)\]/g)) {
+      for (const id of match[1].split(',').map((s) => s.trim())) {
+        const rec = this.registry.get(id);
+        if (!rec) unknownSet.add(id);
+        else citedMap.set(id, rec);
+      }
     }
-    return { ok: unknownIds.length === 0, unknownIds, citedRecords: [...citedMap.values()] };
+    return {
+      ok: unknownSet.size === 0,
+      unknownIds: [...unknownSet],
+      citedRecords: [...citedMap.values()],
+    };
   }
 }
 ```
@@ -287,7 +318,7 @@ export class AgenticRetrievalGuard {
   无论是公网网页、客户工单还是企业内部共享 Wiki，凡是来自外部检索工具的文本在安全模型上都属于**不可信数据面**。检索片段进入上下文时必须用明确的结构边界包裹，并遵循控制流与数据面隔离原则，防止恶意文档中隐藏的指令劫持 Agent 的后续工具调用（详见 [致命三角与间接提示注入](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
 </Callout>
 
-## 评测解耦：把检索失败与生成幻觉拆开定位
+## 评测解耦：区分召回、利用与忠实
 
 调试 Agentic RAG 效果下降时，最忌讳只看端到端答案评分——因为同样是答错，根因完全不同，对应的修复手段也南辕北辙（详见 [Agent 评测工程体系](/knowledge/05-eval-posttraining/agent-evaluation/)）：
 

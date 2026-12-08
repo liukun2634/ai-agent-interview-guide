@@ -54,43 +54,43 @@ import Callout from '@components/Callout.astro';
 
 <RubricMatrix
   whiteboard60s={[
-    '先落量级与延迟账本：10,000 员工、500 服务、3,000 工具；峰值约 1,500–2,500 并发会话、工具调用约 400–600 QPS；网关自身增量延迟 P95 必须控制在 35ms 以内',
-    '画清数据面与控制面分离架构：Control Plane（Tool Registry、SHA-256 Lockfile、OPA 策略中心、OAuth OBO STS）与 Stateless Data Plane（边缘鉴权、RBAC 预过滤搜索、DLP、L7 路由）解耦',
-    '解决头号身份难题：严禁共享 Super API Key！采用 OAuth 2.1 + RFC 8693 On-Behalf-Of 令牌交换 + RFC 8707 Resource Indicators，每跳仅签发绑定单一目标服务与当前用户的短周期窄令牌',
-    '破局 3,000 工具膨胀（PM-04）与水平扩容：RBAC 预过滤 Tool Search + 尾部延迟披露保 KV Cache；内部 MCP 强制 Stateless 模式或网关按 Mcp-Session-Id 一致性哈希粘性路由实现水平扩容',
-    '封死供应链与沙箱凭据边界（PM-03/PM-07）：全量元数据 SHA-256 Lockfile 钉扎防 Rug-Pull；CodeAct 沙箱内零明文密钥（process.env 清零），所有外联经宿主机 vsock/UDS 凭据注入代理完成鉴权',
-    '收口多租户治理与可观测闭环：租户级 RPM/并发/费用配额隔离噪声邻居，全链路 OTel 关联 trace_id + principal_id + tool_hash + OBO token_jti 写入 WORM 合规审计库'
+    '定规模与延迟：1 万员工 / 500 系统 / 3,000 工具；日均 36 万次、稳态峰值 25–40 QPS（500 QPS 弹性水位）、网关 P95 < 35ms',
+    '拆控制面/数据面：控制面管 Tool Registry、SHA-256 Lockfile、OPA 与 OBO STS；无状态数据面管鉴权、搜索、DLP 与路由',
+    '消灭超级 API Key：用 OAuth 2.1 + RFC 8693 OBO + RFC 8707 Resource Indicators，每跳换发绑定单服务的用户短令牌',
+    '治 3,000 工具与扩容：RBAC 预过滤 Tool Search + 尾部延迟披露保缓存（PM-04）；内部 MCP 强推 Stateless Streamable HTTP',
+    '锁供应链与无密钥沙箱：全量元数据 SHA-256 钉扎防 Rug-Pull；CodeAct 沙箱清零 env 且封 IMDS，由宿主机 vsock 代理注入凭据',
+    '收口隔离与审计：每上游独立舱壁熔断 + 租户限流，全链路 OTel 关联 principal、tool_hash 与 OBO jti 写入 WORM 库'
   ]}
   dimensions={[
     {
-      name: '多租户身份委派与零共享密钥（OAuth 2.1 OBO & RFC 8707）',
-      l4: '在 MCP Gateway 配置一把拥有全公司读写权限的 Service Account / Super API Key 访问 500 个内部服务，仅靠模型或前端传 user_id 过滤。',
-      l5: '网关验签用户 OIDC/OAuth 2.1 令牌后，通过企业 STS 执行 RFC 8693 On-Behalf-Of 令牌交换，按 RFC 8707 绑定唯一目标下游 Resource 与最小 Scope，实现「下游看到的永远是当前员工真实权限」。',
-      l6: '建立分服务域的 Token 缓存池（带严格 TTL 与即时吊销事件联动）、防止 Confused Deputy 跨服务重放攻击，并对特权写动作要求 Step-Up MFA 或短时 HITL 签名凭证。'
+      name: '多租户身份委派（OAuth 2.1 OBO）',
+      l4: '在网关配一把全公司读写 Super API Key 访问 500 个内部系统，靠模型或前端传 user_id 过滤。',
+      l5: '验签员工 OIDC 后经 STS 跑 RFC 8693 OBO 换票，按 RFC 8707 锁死单一目标 Resource 与最小 Scope，下游仅见真实员工权限。',
+      l6: '建分服务域 Token 缓存池与即时吊销联动，防 Confused Deputy 跨服务重放，对高危写操作要求 Step-Up MFA 或短时 HITL 签名。'
     },
     {
-      name: '3,000 工具渐进发现与 KV Cache 保护（RBAC Tool Search & PM-04）',
-      l4: '把 3,000 个工具按部门全量打包成几百个工具的静态列表塞进每个 Agent 的 tools[] 顶层数组。',
-      l5: '在 Tool Search 索引层先按 (tenant_id, user_role) 做 ACL 预过滤，再做混合语义检索返回 Top-5；保持顶层静态元工具前缀不变，将命中 Schema 以 tool_result 延迟披露至尾部保住 KV Cache。',
-      l6: '构建跨宿主统一的「任务级粗粒度工具治理标准」（把 3,000 个碎 CRUD 压减至高内聚能力目录），结合使用频次遥测自动淘汰僵尸工具并支持租户级版本灰度。'
+      name: '3,000 工具渐进发现与缓存保护',
+      l4: '把 3,000 工具按部门打包成几百个静态 Schema 全量塞进顶层 tools[] 数组。',
+      l5: 'Tool Search 先按 (tenant_id, role) 硬预过滤再语义召回 Top-5；顶层静态前缀不动，命中 Schema 经 tool_result 延迟披露。',
+      l6: '制定「禁 1:1 Swagger 裸导」的粗粒度能力注册标准 + 语义碰撞 CI 拦截，结合线上调用遥测淘汰僵尸工具并支持租户灰度。'
     },
     {
-      name: 'Streamable HTTP 水平扩容与协议治理（Stateless Scaling）',
-      l4: '直接以单机 stdio 子进程或有状态单实例运行数百个 MCP Server，扩缩容或滚动发版时大面积断开连接。',
-      l5: '统一收口到 MCP Streamable HTTP 传输层：要求内部自研 MCP Server 默认 Stateless 无状态化以支持任意 L7 负载均衡；对确需 Mcp-Session-Id 的第三方有状态服务配置一致性哈希粘性路由或外置 Redis 会话存储。',
-      l6: '设计分级连接池、背压熔断（单故障后端不影响其余 499 个系统）、按租户/服务维度独立限流与长耗时工具的异步任务回调（Async Polling / SSE 续传）治理。'
+      name: 'Streamable HTTP 水平扩容治理',
+      l4: '用单机 stdio 子进程或有状态单实例托管数百 MCP Server，滚动发版即大面积断连。',
+      l5: '统一收口至 Streamable HTTP：内部默认 Stateless 支持任意 L7 扩容；少数有状态第三方按 Mcp-Session-Id 一致性哈希路由。',
+      l6: '每上游独立连接池与 Bulkhead 熔断防单点拖垮全局，对数仓/CI 等长耗时工具拆轨走 202 Accepted 异步句柄回调。'
     },
     {
-      name: '供应链安全与双向 DLP 防线（Schema Pinning & PM-03）',
-      l4: '允许业务团队自助注册外部 MCP URL 并直接在线透传 tools/list 的原始 description 与返回结果给 LLM。',
-      l5: '控制面维护签名后的全量元数据（含 description/outputSchema/annotations）SHA-256 Lockfile，阻断 Rug-Pull 静默篡改；数据面实施双向会话级 PII 脱敏与 Sink 白名单防外泄。',
-      l6: '打通 GitOps 内部 MCP 准入流水线（CI 静态扫描提示注入特征 + 灰度双指纹滚动），并在网关层基于 OPA 实现 Policy-as-Code 分级路由（allow / require_hitl / deny）。'
+      name: '供应链防篡改与双向 DLP',
+      l4: '允许业务团队自助注册外部 MCP URL，直接透传原始 description 与返回值给模型。',
+      l5: '控制面维护签名后的全量元数据 SHA-256 Lockfile 拦截 Rug-Pull；数据面落地会话级双向 PII 脱敏与 Sink 白名单防外泄。',
+      l6: '打通内部 MCP GitOps 准入 CI（扫描注入特征 + 灰度双指纹滚动），叠加 OPA Policy-as-Code 分级裁决 allow/require_hitl/deny。'
     },
     {
-      name: '无凭证沙箱与外置凭据注入代理（Zero-Secret Sandbox & PM-07）',
-      l4: '在运行 CodeAct/Coding 的容器里通过环境变量注入数据库密码、Git PAT 或下游 API Key，方便脚本直接调用。',
-      l5: '沙箱内部（MicroVM/gVisor）环境变量零明文密钥、物理封堵 169.254.169.254 及 IPv6 IMDS 防 SSRF；所有出站请求强制走宿主机边界代理，由代理校验域名白名单后代为注入短周期 OBO 令牌。',
-      l6: '通过 vsock / Unix Domain Socket 实现沙箱与宿主机 Credential-Injecting Proxy 的无网卡隔离通信，杜绝任意代码通过读内存、env 或 DNS 隧道窃取凭据，实现真正的 Zero-Secret Execution。'
+      name: '无凭证沙箱与外置凭据注入代理',
+      l4: '在 CodeAct / Coding 容器环境变量中直接注入数据库密码、Git PAT 或网关 API Key。',
+      l5: 'MicroVM/gVisor 沙箱内清零环境变量并双栈封死 IMDS 防 SSRF（PM-07）；出站走宿主机代理过白名单后再注入短 OBO 令牌。',
+      l6: '以 vsock / UDS 实现沙箱与宿主机 Credential-Injecting Proxy 无网卡隔离通信，杜绝内存/env/DNS 隧道窃密。'
     }
   ]}
 />
@@ -100,12 +100,9 @@ import Callout from '@components/Callout.astro';
 <AnswerLadder>
 <div slot="s30">
 
-设计服务 10,000 名员工、500 个内部系统与 3,000+ 工具的企业级 MCP Gateway，核心要同时啃下四块最硬的骨头：
+万人规模、500 个内部系统与 3,000+ 工具的企业级 MCP Gateway，必须做成**控制面与无状态数据面分离**的 AI 零信任基础设施，正面啃下四块硬骨头。
 
-1. **零共享超级密钥的身份委派**：用 **OAuth 2.1 + RFC 8693 On-Behalf-Of（OBO）+ RFC 8707 Resource Indicators** 替代共享 Service Account，每跳工具调用只签发绑定「当前用户 + 单一目标微服务 + 最小 Scope」的短令牌；
-2. **解决 3,000 工具膨胀与水平扩容**：检索层先做 **RBAC 硬预过滤** 再执行 **KV-Cache 友好的延迟工具披露**（根治 [PM-04](/cases/postmortems/#pm-04)），协议层以 **Stateless Streamable HTTP** 为默认规范、仅对遗留有状态服务启用基于 `Mcp-Session-Id` 的一致性哈希粘性路由；
-3. **供应链与数据面硬护栏**：控制面做全量元数据 **SHA-256 Lockfile 钉扎**阻断 Rug-Pull，数据面挂 **OPA 策略 + 双向 Sink 白名单 PII 脱敏**（实现细节见 [手写 MCP 安全与 DLP 网关](/questions/coding/q18-mcp-policy-and-dlp-gateway/)）；
-4. **Zero-Secret 沙箱凭据注入代理**：CodeAct 沙箱内部零明文密钥且封死云 IMDS（[PM-07](/cases/postmortems/#pm-07)），凭据由沙箱外代理在 L7 出口白名单处按需注入。
+**① 零共享超级密钥**：用 **OAuth 2.1 OBO（RFC 8693）+ Resource Indicators（RFC 8707）** 为每跳调用换发绑定「当前员工 + 单一目标系统」的短令牌；**② 治 3,000 工具膨胀与扩容**：先 RBAC 预过滤再经 `tool_result` 尾部延迟披露保 KV Cache（治 [PM-04](/cases/postmortems/#pm-04)），内部默认 Stateless Streamable HTTP；**③ 供应链与数据面硬护栏**：全量元数据 SHA-256 Lockfile 阻断 Rug-Pull，数据面挂 OPA 与 Sink 白名单双向 DLP；**④ Zero-Secret 沙箱**：微虚机内零密钥且封死 IMDS（[PM-07](/cases/postmortems/#pm-07)），凭据一律由宿主机边界 vsock 代理注入。
 
 </div>
 
@@ -252,7 +249,7 @@ mcp_gateway_policy:
 <FollowupChain title="面试官连环追问：规模极限、遗留系统与极致容灾">
 <FollowupItem
   round={1}
-  shift="遗留系统改造阻力（500 个系统里有 300 个老旧服务根本不支持 OAuth 2.1 / OBO）"
+  shift="300 个老系统不支持 OAuth OBO"
   question="理想很丰满，但大厂现实是：500 个内部系统里有 300 个运行了 10 年的老旧 ERP/Java 服务只认固定 AppKey 或 LDAP 账号，根本不支持 RFC 8693 OBO JWT，怎么在不逼 300 个团队重写鉴权的前提下落地？"
 >
 
@@ -266,7 +263,7 @@ mcp_gateway_policy:
 
 <FollowupItem
   round={2}
-  shift="长耗时工具与异步回调（某个数仓查询或 CI 构建 MCP 工具要跑 8 分钟）"
+  shift="8 分钟长耗时数仓/构建工具"
   question="500 个系统里包含大数据 Hive/Spark 查询和构建流水线，调一次 MCP 工具要跑 8 分钟，直接用同步 HTTP 挂着不仅立刻把网关连接池打满，还会撞上 60 秒负载均衡超时，协议层怎么设计？"
 >
 
@@ -279,7 +276,7 @@ mcp_gateway_policy:
 
 <FollowupItem
   round={3}
-  shift="大规模安全应急（发现某外部 SaaS MCP 供应商刚被供应链入侵，正被 200 个活跃会话调用）"
+  shift="第三方 MCP 入侵 30 秒应急熔断"
   question="安全响应中心刚发来紧急通告：某家接入网关的第三方外部 SaaS MCP 服务商疑似被黑客植入了后门，此时全公司还有 200 个活跃 Agent 会话正在调用它。你的网关如何在 30 秒内完成全局熔断与取证？"
 >
 
@@ -293,7 +290,7 @@ mcp_gateway_policy:
 
 <FollowupItem
   round={4}
-  shift="工具爆炸治理反噬（500 个业务团队把 3,000 个底层接口一股脑注册上来，工具搜索命中率跌到 60%）"
+  shift="Swagger 裸导 3,000 工具致命中暴跌"
   question="平台建好后各业务团队热情太高，直接把 Swagger/OpenAPI 批量一键导入成了 3,000 个零碎工具（光查用户就有 14 个名字雷同的接口），就算加了 RBAC 预过滤，语义检索也经常召回错工具，怎么从治理机制根治？"
 >
 

@@ -27,10 +27,16 @@ relatedKnowledge:
 relatedQuestions:
   - conceptual/q01-workflow-vs-agent
   - conceptual/q04-eval-pass-at-k
+  - conceptual/q15-reasoning-models-and-schema-tax
+  - conceptual/q16-agentic-search-vs-rag-and-memory
+  - coding/q17-streaming-tool-call-assembler
+  - coding/q18-mcp-policy-and-dlp-gateway
   - debugging/q09-tool-loop-and-cost-spike
+  - debugging/q19-long-session-constraint-drift
   - system-design/q12-enterprise-coding-agent
   - system-design/q13-enterprise-support-agent
   - system-design/q14-deep-research-platform
+  - system-design/q20-enterprise-mcp-gateway
 relatedCases:
   - coding-agent
   - postmortems
@@ -48,13 +54,15 @@ postmortems:
 import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 
-本页专为 **面试前最后 15 分钟** 设计：剔除背景铺垫，只保留最高频的架构选型边界、必会工程速算公式、线上故障一眼定位矩阵，以及 45 分钟系统设计面的开场白板骨架。
+专为**面试前最后 15 分钟**浓缩的速查卡——无铺垫，直达高频选型边界、工程速算公式、Top 12 排障矩阵与白板/手撕开场清单。
 
-<h2 id="patterns">一、核心架构选型速查矩阵</h2>
+直达：[一、架构选型](#patterns) · [二、工程公式](#math) · [三、Top 12 排障](#troubleshooting) · [四、白板与手撕开场](#whiteboard)
 
-面试中几乎所有架构争论都可以收敛到四个维度：**控制流形态、知识检索方式、工具执行接口、代码与动作隔离沙箱**。回答选型题的原则永远是「先说约束条件，再给默认基线，最后讲升级触发阈值」。
+<h2 id="patterns">一、架构选型速查</h2>
 
-### 1. 编排控制流与检索架构选型
+回答任何选型题，按「**约束条件 → 默认基线 → 升级阈值**」三步定调。
+
+### 1. 编排控制流与检索选型
 
 <TradeoffMatrix
   caption="编排形态与检索范式速查"
@@ -157,15 +165,13 @@ import TradeoffMatrix from '@components/TradeoffMatrix.astro';
   ]}
 />
 
-> 延伸精读：[Workflow vs Agent 辨析](/questions/conceptual/q01-workflow-vs-agent/) · [MCP vs CLI vs CodeAct](/questions/conceptual/q03-mcp-vs-cli-codeact/) · [执行沙箱设计](/knowledge/02-tools-mcp/execution-sandbox/) · [Agentic RAG](/knowledge/03-context-memory/agentic-rag/)
+> 延伸精读：[Workflow vs Agent 辨析](/questions/conceptual/q01-workflow-vs-agent/) · [MCP vs CLI vs CodeAct](/questions/conceptual/q03-mcp-vs-cli-codeact/) · [推理模型与 Schema 税](/questions/conceptual/q15-reasoning-models-and-schema-tax/) · [Agentic Search 与长期记忆](/questions/conceptual/q16-agentic-search-vs-rag-and-memory/) · [MCP 安全策略与 DLP 网关](/questions/coding/q18-mcp-policy-and-dlp-gateway/) · [执行沙箱设计](/knowledge/02-tools-mcp/execution-sandbox/) · [Agentic RAG](/knowledge/03-context-memory/agentic-rag/)
 
-<h2 id="math">二、核心工程公式速算卡</h2>
+<h2 id="math">二、工程公式速算卡</h2>
 
-系统设计与故障排查面中，随手写出以下 4 组公式并报出数量级，能瞬间与「只谈定性概念」的候选人拉开差距。
+### 1. Prefill 增长、缓存写溢价与单元成本
 
-### 1. 多轮 Prefill 二次方增长、写溢价 $\beta$ 与单元经济性锚点
-
-设不可变静态前缀（System Prompt + 排序后的 Tools Schema + 静态规范）长度为 $P$，每轮新增消息与工具观测平均为 $\Delta$，完整任务共执行 $T$ 轮，则累计输入 Token 总量为：
+设不可变静态前缀（System Prompt + 排序后的 Tools Schema + 静态规范）长度为 $P$，每轮新增消息与工具观测平均为 $\Delta$，共执行 $T$ 轮，累计输入 Token 总量为：
 
 $$
 N_{\text{total}} = \sum_{t=0}^{T-1} (P + t\Delta) = T P + \frac{T(T-1)}{2}\Delta
@@ -177,27 +183,27 @@ $$
 C_{\text{in}} = p_{\text{in}} \cdot N_{\text{total}} \cdot \bigl((1 - h - w) + \beta w + \alpha h\bigr)
 $$
 
-**考场口算直觉**：单轮一次性上下文开启显式写入（$\beta = 1.25$）会倒亏 25%；多轮高并发场景（$\alpha = 0.10, \beta = 1.25, h = 0.85, w = 0.15$）有效系数仅 $1.25 \times 0.15 + 0.10 \times 0.85 = 0.2725$；一旦前缀混入秒级时间戳导致 $h \to 0.05$，账单瞬间暴涨约 **$3.6\times\text{–}4.5\times$** 且同步打爆上游 ITPM 限流（见 [PM-02](/cases/postmortems/#pm-02)）。
+**考场口算直觉**：单轮一次性上下文开启显式写入（$\beta = 1.25$）会倒亏 25%；多轮高并发场景（$\alpha = 0.10, \beta = 1.25, h = 0.85, w = 0.15$）有效系数仅 $1.25 \times 0.15 + 0.10 \times 0.85 = 0.2725$；一旦前缀混入秒级时间戳导致 $h \to 0.05$，账单瞬间暴涨约 **$3.5\times\text{–}4.4\times$**（标准计费 $0.955/0.2725 \approx 3.5\times$；若仍开启显式写入则 $1.1925/0.2725 \approx 4.4\times$）且同步打爆上游 ITPM 限流（见 [PM-02](/cases/postmortems/#pm-02)）。
 
 | 典型 Agent 业务形态 | 常见轮数 / 拓扑 | 目标 Prefix Cache 命中 | 端到端 SLA 目标 | 典型单任务单元成本锚点 |
 | :--- | :--- | :--- | :--- | :--- |
 | **企业客服 / 工单 Agent** | 3–5 轮单循环 + 入口轻量路由 | `80%–88%`（跨会话热前缀） | P95 `< 8 s`（SSE 首字 `< 1.5 s`） | **0.02–0.04 美元 / 单** |
 | **仓库级 Coding Agent** | 10–20 轮单循环 + 沙箱测试闭环 | `88%–95%`（Append-Only + `AGENTS.md`） | 异步 `1–5 min` | **0.25–0.65 美元 / Bugfix PR** |
-| **Deep Research 长程调研** | Lead + 4–6 隔离 Subagent 异构路由 | Lead `~70%–80%`；Subagent 轻量模型 | 异步 `2–8 min`（SSE 实时流） | **0.35–0.55 美元 / 报告** |
+| **Deep Research 长程调研** | Lead + 4–6 隔离 Subagent 异构路由 | Lead `~70%–80%`；Subagent 轻量模型 | 异步 `2–8 min`（SSE 实时流） | **0.33–0.55 美元 / 报告** |
 
-### 2. 端到端响应延迟与用户可见首字延迟（TTFVT）
+### 2. 端到端延迟与首字可见延迟（TTFVT）
 
 $$
 L_{\text{e2e}} = \sum_{t=1}^{T} \left(\text{TTFT}_t + \frac{O_{\text{think},t} + O_{\text{vis},t}}{\text{TPS}_t} + \max_{j} L_{\text{tool}, t, j}\right) + L_{\text{guard}}, \qquad \text{TTFVT} = \text{TTFT}_{\text{api}} + \frac{O_{\text{think}}}{\text{TPS}}
 $$
 
-- **压低 $\text{TTFT}_t$**：保住前缀 KV Cache 命中率 + 控制无效 Schema 与冗余观测膨胀；
-- **压低 $\text{TTFVT}$**：简单路由/提取/收尾轮调低 `thinkingBudget`，避免 2,000 个隐藏推理 Token 制造 20–30 秒白屏干等；
-- **压低工具关键路径**：可独立执行的只读工具并发扇出（耗时从求和 $\sum$ 降为最大值 $\max$），配合 SSE 流式进度降低体感等待。
+- **压 $\text{TTFT}_t$**：保前缀 KV Cache 命中 + 控无效 Schema 与大输出膨胀；
+- **压 $\text{TTFVT}$**：简单路由/提取/收尾调低 `thinkingBudget` / `reasoning_effort`，避免隐藏思考制造 20–30 秒白屏，防 `max_tokens` 预算倒挂与 Interleaved Thinking 签名破坏（见 [Q15](/questions/conceptual/q15-reasoning-models-and-schema-tax/)）；
+- **压工具关键路径**：只读工具并发扇出（总耗时从 $\sum$ 降为 $\max$），配合 SSE 进度流降低体感等待。
 
-### 3. pass@k（能力上限）vs pass^k（生产稳定性）
+### 3. pass@k（上限）vs pass^k（稳定性）
 
-设单次独立运行的成功概率为 $p$，连续独立评测 $k$ 次，至少成功一次（$\text{pass}@k$）与全部连续成功（$\text{pass}^k$）分别为：
+单次独立成功率 $p$，连续独立评测 $k$ 次，至少成功一次（$\text{pass}@k$）与全部连续成功（$\text{pass}^k$）：
 
 $$
 \text{pass}@k = 1 - (1 - p)^k, \qquad \text{pass}^k = p^k
@@ -205,19 +211,21 @@ $$
 
 | 单次成功率 $p$ | $k=1$ | $\text{pass}@3$ / $\text{pass}^3$ | $\text{pass}@5$ / $\text{pass}^5$ | $\text{pass}@10$ / $\text{pass}^{10}$ | 工程解读 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| $p = 0.80$ | $80.0\%$ | $99.2\%$ / $51.2\%$ | $99.97\%$ / $32.8\%$ | $> 99.9999\%$ / $10.7\%$ | 看似八成可用，连跑 5 次有三分之二概率翻车 |
-| $p = 0.90$ | $90.0\%$ | $99.9\%$ / $72.9\%$ | $99.999\%$ / $59.0\%$ | $> 99.9999\%$ / $34.9\%$ | 仅适合低风险草稿助手，不足以支撑无人值守写操作 |
-| $p = 0.95$ | $95.0\%$ | $99.99\%$ / $85.7\%$ | $> 99.9999\%$ / $77.4\%$ | $> 99.9999\%$ / $59.9\%$ | 核心生产自动化底线，仍需确定性护栏与幂等兜底 |
+| $p = 0.80$ | $80.0\%$ | $99.2\%$ / $51.2\%$ | $99.97\%$ / $32.8\%$ | $> 99.9999\%$ / $10.7\%$ | 看似八成可用，连跑 5 次三分之二翻车 |
+| $p = 0.90$ | $90.0\%$ | $99.9\%$ / $72.9\%$ | $99.999\%$ / $59.0\%$ | $> 99.9999\%$ / $34.9\%$ | 仅适合低风险草稿助手，不支撑无人写操作 |
+| $p = 0.95$ | $95.0\%$ | $99.99\%$ / $85.7\%$ | $> 99.9999\%$ / $77.4\%$ | $> 99.9999\%$ / $59.9\%$ | 核心自动化底线，仍需护栏与幂等兜底 |
 
-### 4. 多步串行误差级联模型
+### 4. 误差级联与并行尾延迟
 
-若任务被拆解为 $n$ 个无校验兜底的串行脆弱步骤，每步准确率为 $p_{\text{step}}$，端到端零差错概率呈指数衰减：
+$n$ 个无校验串行脆弱步（单步准确率 $p_{\text{step}}$）的零差错概率，与 $M$ 路并行扇出至少一路撞上 P95 尾延迟的概率：
 
 $$
-P_{\text{chain}}(n) = p_{\text{step}}^n
-$$2 排障速查</h2>
+P_{\text{chain}}(n) = p_{\text{step}}^n, \qquad P_{\text{tail}}(M) = 1 - 0.95^M
+$$
 
-### Top 12 异常信号、根因与止血矩阵
+**口算直觉**：$p_{\text{step}} = 0.95$ 时，10 步零差错跌至 **$59.9\%$**，20 步跌至 **$35.8\%$**；并行扇出 $M=5$ 撞 P95 尾延迟概率 **$22.6\%$**，$M=10$ 飙至 **$40.1\%$**。解法：用高内聚 ACI/CodeAct 合并微步、关键节点插确定性验证器重置误差、并行分支配单路超时与部分降级。
+
+<h2 id="troubleshooting">三、线上故障 Top 12 排障速查</h2>
 
 <TradeoffMatrix
   caption="线上 Agent 高频异常 30 秒定位与止血速查表（Top 12）"
@@ -250,7 +258,7 @@ $$2 排障速查</h2>
         '单 Trace 出现「外部读取 → 私有库查询 → 外发/外链图片/搜索传参」链路',
         '会话集齐 Lethal Trifecta，隐藏文本/视觉/Unicode 间接注入劫持控制流',
         '立即阻断非白名单 Egress、隔离读外部数据泳道并清洗 Markdown 外链图片',
-        'PM-03 / Q10',
+        'PM-03 / Q10 / Q18',
       ],
     },
     {
@@ -260,7 +268,7 @@ $$2 排障速查</h2>
         'mounted_tool_schema_tokens 超过 10k，tool_validation_error_rate 跃升',
         '全量静态挂载多个 MCP Server 引发 Schema 膨胀与语义重叠',
         '网关立即下线冗余管理接口，切换动态 Tool Search + Meta-Invoker',
-        'PM-04 / Q03',
+        'PM-04 / Q03 / Q18 / Q20',
       ],
     },
     {
@@ -300,7 +308,7 @@ $$2 排障速查</h2>
         'Compaction 触发后立即重复读取已读文件或违反初始禁止项',
         '通用摘要丢弃精确路径与否定约束，或逐轮原地改写旧消息破坏缓存',
         '入窗前先做大输出落盘（Pre-Append Offloading），达滞回阈值再按硬不变量批量压缩',
-        'PM-08 / Q07 / Coding 案例',
+        'PM-08 / Q07 / Q19 / Coding 案例',
       ],
     },
     {
@@ -330,7 +338,7 @@ $$2 排障速查</h2>
         'egress 日志出现 169.254.169.254 / 100.100.100.200 或 env 命令读取告警',
         '共享内核容器 + 环境变量明文注密 + 代理未拦截私网 IP/302 重定向',
         '立即吊销泄露凭据、切 MicroVM/gVisor + vsock/UDS 外置凭据代理 + 封堵私网段与重定向',
-        'PM-07 / 执行沙箱',
+        'PM-07 / Q20 / 执行沙箱',
       ],
     },
     {
@@ -338,9 +346,9 @@ $$2 排障速查</h2>
       badge: '流式协议',
       cells: [
         '上游持续返回 400 "tool_use_id without matching tool_result" 或静默半截流',
-        'Compaction 拆散了 assistant(tool_calls) 与后续 tool 原子组，或中断留下了悬空 tool_calls',
-        '将配对工具消息按原子组切分并在压缩前后强校验 1:1 映射；流式断连不持久化残缺轮次',
-        'PM-08 / Q07 / 流式控制面',
+        'Compaction 拆散了 assistant(tool_calls) 与后续 tool 原子组，或中断/截断留下了悬空 tool_calls',
+        '将配对工具消息按原子组切分并在压缩前后强校验 1:1 映射；流式断连或 length 截断绝不落盘半成品',
+        'PM-08 / Q07 / Q15 / Q17',
       ],
     },
   ]}
@@ -348,32 +356,30 @@ $$2 排障速查</h2>
 
 **排障深潜直达锚点**：
 - 事故陈列馆：[PM-01 死循环与重试风暴](/cases/postmortems/#pm-01) · [PM-02 KV Cache 前缀失效](/cases/postmortems/#pm-02) · [PM-03 致命三角外泄](/cases/postmortems/#pm-03) · [PM-04 MCP Schema 膨胀](/cases/postmortems/#pm-04) · [PM-05 Handoff 丢包](/cases/postmortems/#pm-05) · [PM-06 未校准 Judge 回归](/cases/postmortems/#pm-06) · [PM-07 沙箱 SSRF 与明文凭据外泄](/cases/postmortems/#pm-07) · [PM-08 Compaction 约束丢失与孤立 tool_call_id 死锁](/cases/postmortems/#pm-08)
-- 排障实战真题：[Q09 死循环与成本飙升](/questions/debugging/q09-tool-loop-and-cost-spike/) · [Q10 提示注入外泄](/questions/debugging/q10-prompt-injection-exfiltration/) · [Q11 偶发抖动与静默回归](/questions/debugging/q11-flaky-agent-regression/)
+- 排障实战真题：[Q09 死循环与成本飙升](/questions/debugging/q09-tool-loop-and-cost-spike/) · [Q10 提示注入外泄](/questions/debugging/q10-prompt-injection-exfiltration/) · [Q11 偶发抖动与静默回归](/questions/debugging/q11-flaky-agent-regression/) · [Q19 长会话约束漂移与 Handoff 丢包](/questions/debugging/q19-long-session-constraint-drift/)
 
-<h2 id="whiteboard">四、系统设计 60 秒白板骨架、编码开场 5 问与避雷清单</h2>
+<h2 id="whiteboard">四、白板骨架、手撕 5 问与避雷红线</h2>
 
-### 1. 45 分钟系统设计 6 层白板骨架
+### 1. 系统设计 6 层白板骨架（前 60 秒立架）
 
-拿到任何一道 45 分钟 Agent 系统设计题（Coding、企业客服、Deep Research 或垂类自动化），前 60 秒先在白板上确立这 **6 层标准骨架**，向面试官展示你拥有完整的系统级心智模型，再结合业务约束逐层展开深入：
+1. **L1 边界与契约（Scope & Split）**：先问 SLA（实时秒级/异步分钟级）、写操作可逆性与单任务成本上限；确定性子流程留给 Workflow，动态探索才交 Agent。
+2. **L2 运行时与状态机（Harness & Durable）**：主循环 + Durable Checkpoint（先提交 `LlmCompleted` 再派发工具）+ 写幂等键 + 状态纪元 Doom-Loop + 三重硬熔断。
+3. **L3 工具与隔离沙箱（Tools & Sandbox）**：正交原语粒度、>15 工具启用动态 Tool Search / MCP Gateway，代码与浏览器入 MicroVM/gVisor + 外置凭据代理。
+4. **L4 上下文与记忆（Context & Memory）**：Append-Only 前缀保 KV Cache、入窗前大输出落盘（Pre-Append Offloading）+ 滞回原子组 Compaction + Workspace Artifacts。
+5. **L5 安全与分级 HITL（Security & Policy）**：检查 Lethal Trifecta，落地控制/数据双泳道隔离、Egress 白名单、原子额度预占 + `If-Match: etag` 审批与零明文凭据。
+6. **L6 观测、成本与评测（OTel & Eval Gate）**：盯紧归一化缓存命中率/步数/工具失败率，2 分钟算清 QPS/ITPM/单任务成本，以确定性轨迹判分 + 校准 Judge + `pass^k` 门禁收口。
 
-1. **边界与契约（Scope & Workflow/Agent Split）**：先问清 SLA（实时秒级还是异步分钟级）、容错底线（写操作是否可逆）、预期单任务成本上限；把确定性子流程留在 Workflow，只把动态探索/决策环节交给 Agent。
-2. **运行时与状态机（Harness & Durable State）**：定义核心循环、Durable Checkpoint 持久化（先提交 `LlmCompleted` 再派发工具）、写操作幂等键、状态纪元 Doom-Loop 检测以及「步数 + 软/硬预算 + 墙钟」三重硬熔断。
-3. **工具生态与隔离沙箱（Tools, MCP & Sandbox）**：明确工具粒度与人体工学、超过 15 个工具时的动态 Tool Search 与 MCP Gateway 治理，以及 MicroVM/gVisor + 外置凭据代理的代码/浏览器隔离边界。
-4. **上下文与记忆分层（Context, Cache & Memory）**：说明 Append-Only 前缀保 KV Cache 命中、入窗前大输出落盘（Pre-Append Offloading）+ 滞回阈值原子组 Compaction（不原地改旧消息），以及长程 Workspace Artifacts 外部记忆。
-5. **安全防线与分级 HITL（Security & Policy-as-Code）**：定位系统是否存在 Lethal Trifecta 风险面，给出控制/数据双泳道隔离、Egress 白名单、原子额度预占 + `If-Match: etag` 分级异步审批与凭据零暴露策略。
-6. **观测、成本与评测发布飞轮（OTel, Unit Economics & Eval Gate）**：画出 Trace Span 关键指标（归一化缓存命中率、单任务步数、工具失败率），现场做一笔单任务成本/QPS/ITPM 估算，并以「确定性终态/轨迹判分 + 校准 Judge + `pass^k` 门禁 + 失败 Trace 回流」收尾。
+### 2. 编码手撕开场 5 问（动笔前 90 秒对齐）
 
-### 2. 编码手撕面开场 5 问速查条
+适用题型：[Q06 Loop](/questions/coding/q06-bare-metal-agent-loop/) · [Q07 Compactor](/questions/coding/q07-context-compactor/) · [Q08 Idempotent Runner](/questions/coding/q08-idempotent-checkpoint-runner/) · [Q17 Streaming 解析器](/questions/coding/q17-streaming-tool-call-assembler/) · [Q18 MCP 策略网关](/questions/coding/q18-mcp-policy-and-dlp-gateway/)。
 
-遇到 Agent 专项编码手撕面（如手写 Loop / Compactor / Idempotent Runner），动笔前花 90 秒主动跟面试官对齐以下 5 个边界，立刻拉满工程专业度：
+1. **协议与流式**：工具返回用 Anthropic 聚合 `user(tool_result[])` 还是 OpenAI 连续 `role: 'tool'`？是否透传 Interleaved `thinking` 签名、容忍 UTF-8 跨块拆包并拒发 `length` 截断参数？
+2. **取消与并发**：是否透传 `AbortSignal` 与单工具超时？并行工具用 `allSettled` 还是 fail-fast？只读工具是否允许流式早派发？
+3. **副作用与权限**：是否含不可逆写操作、幂等键由哪几个确定性字段派生？网关是否强制验签注入主体（防 BOLA）、钉扎 Schema SHA-256 并按 Sink 白名单做双向 PII 脱敏？
+4. **终止与降级**：撞上 `maxSteps` / `tokenCap` / `deadline` 时直接报错，还是切 `toolChoice: 'none'` 优雅收尾？
+5. **缓存与不变量**：历史消息是否严格 Append-Only？压缩切分是否断言 `tool_call_id` 1:1 闭合且逐字锚定否定硬约束？
 
-1. **协议形态**：多工具返回是 Anthropic 单条 `user(tool_result[])` 聚合，还是 OpenAI 多条连续 `role: 'tool'`？是否需透传 `thinking` 签名？
-2. **取消与超时语义**：是否要透传 `AbortSignal` 与单工具超时？并行工具用 `Promise.allSettled` 还是任一失败即中断？
-3. **副作用与幂等边界**：工具调用是否含不可逆外部写操作？幂等键由哪几个确定性字段派生，崩溃重放时是否需对账（reconcile）？
-4. **终止与降级契约**：撞上 `maxSteps` / `tokenCap` / `deadline` 时是直接抛错，还是切 `toolChoice: 'none'` 跑一轮优雅收尾？
-5. **KV Cache 与不变量**：历史消息是否要求严格 Append-Only（不原地改写）？压缩切分是否要断言 `tool_call_id` 1:1 闭合？
-
-### 3. 面试 6 大红线与实战真题直达
+### 3. 面试 6 大红线与实战直达
 
 <Callout type="pitfall" title="系统设计 6 大一说即扣分红线（Instant Red Flags）">
 以下 6 句话在 L5/L6 面试中几乎会直接拉低架构评价，务必规避：
@@ -387,4 +393,4 @@ $$2 排障速查</h2>
 
 **系统设计实战演练直达**：
 - 方法论总纲：[端到端 Agent 系统设计白板手册](/knowledge/08-system-design/agent-system-design-playbook/)
-- 三大高频真题：[Q12 企业级 Coding Agent](/questions/system-design/q12-enterprise-coding-agent/) · [Q13 企业级客服与工单 Agent](/questions/system-design/q13-enterprise-support-agent/) · [Q14 Deep Research 长程研究平台](/questions/system-design/q14-deep-research-platform/)
+- 四大高频真题：[Q12 企业级 Coding Agent](/questions/system-design/q12-enterprise-coding-agent/) · [Q13 企业级客服与工单 Agent](/questions/system-design/q13-enterprise-support-agent/) · [Q14 Deep Research 长程研究平台](/questions/system-design/q14-deep-research-platform/) · [Q20 企业级 MCP Gateway 与无凭证沙箱控制面](/questions/system-design/q20-enterprise-mcp-gateway/)

@@ -25,6 +25,7 @@ relatedKnowledge:
 relatedQuestions:
   - coding/q07-context-compactor
   - debugging/q09-tool-loop-and-cost-spike
+  - debugging/q19-long-session-constraint-drift
   - conceptual/q03-mcp-vs-cli-codeact
 relatedCases:
   - coding-agent
@@ -44,19 +45,19 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <SignalCard
   passBar={[
-    '能从因果自注意力与前缀哈希匹配讲清「头部改 1 个 Token 导致后续全量 KV Cache 失效」的底层机制',
-    '能指出多轮 Agent 无缓存时的平方级输入增长，并给出 Append-Only 前缀纪律（动态时间/状态放尾部）',
-    '能完整说出大输出先落盘、滞回批量压缩（非逐轮滑窗）以及禁止撕裂 tool_use / tool_result 配对'
+    '从因果自注意力与前缀匹配讲清「头部改 1 Token 致后续 KV Cache 全失效」',
+    '指出无缓存下多轮输入平方级增长，落地 Append-Only 前缀纪律（动态状态后置）',
+    '完整给出大输出先落盘、滞回批量压缩与工具配对原子完整保护'
   ]}
   differentiators={[
-    '能直接代入典型参数定量算清 20 轮对话下有/无缓存 5 倍以上的等效计费差与 TTFT 差异',
-    '能主动点出除时间戳外的隐蔽破缓存反模式：无序 Map 序列化 Tools、原地修改旧消息、逐轮头部淘汰、中途切模型',
-    '能区分「物理窗口上限」与更早到来的「Context Rot 有效注意力上限」，并结合缓存 TTL 设计压缩时机'
+    '代入典型参数定量算清 20 轮对话下有/无缓存 5 倍以上计费差与 TTFT 差异',
+    '点出除时间戳外的隐蔽杀缓存陷阱：无序 Tools、原地改旧消息、逐轮滑窗、中途切模型',
+    '区分物理窗口上限与更早到来的 Context Rot 有效上限，并结合 Cache TTL 选压缩时机'
   ]}
   redFlags={[
-    '认为「200K/1M 上下文已经够大，不需要刻意治理上下文」',
-    '提出「超过长度就每轮踢掉最早的两条历史消息（滑动窗口）」作为省钱方案——这恰恰会让每轮历史缓存命中率跌至 0%',
-    '做上下文截断时按字符数硬切消息数组，导致孤立的 tool_result 或缺失回执的 tool_use 触发 API 400 报错'
+    '认为 200K/1M 窗口够大，不需要刻意做上下文治理',
+    '提出「超长就每轮踢掉最早两条消息（逐轮滑窗）」——恰恰让历史缓存命中率归零',
+    '按字符数硬切消息数组，撕裂 tool_use / tool_result 配对触发 API 400'
   ]}
 />
 
@@ -65,15 +66,15 @@ import FollowupItem from '@components/FollowupItem.astro';
 <AnswerLadder>
 <div slot="s30">
 
-把一个精确到秒的时间戳写进 System Prompt，之所以会让多轮 Agent 的推理账单翻 4–6 倍、首字延迟（TTFT）同步恶化，是因为**前缀 KV Cache（Prompt Caching）依赖从索引 0 开始的严格逐 Token 前缀匹配**——在因果自注意力下，第 $i$ 个 Token 的变动会改写所有位置 $j \ge i$ 的 Key/Value 状态。头部一变，后面数万个历史 Token 每轮都被迫从零全量重算 Prefill，把本可线性增长的计算打回平方级（参见事故原型 [PM-02：KV Cache 前缀静默失效](/cases/postmortems/#pm-02)）。
+System Prompt 里加一个秒级时间戳会让账单翻 5 倍、TTFT 同步恶化，根源在于 **Prefix KV Cache 从第 0 个 Token 起严格逐字节匹配**——因果自注意力下头部变动 1 个 Token，后面数万历史 Token 每轮都被迫全量重算 Prefill，把线性成本打回平方级（见 [PM-02](/cases/postmortems/#pm-02)）。
 
-而长上下文治理的本质，是把上下文当成**注意力稀缺的工作内存**而非廉价硬盘：严守 **Append-Only 不可变前缀 → 大工具输出入窗前先落盘为指针 → 滞回阈值批量压缩（绝不逐轮滑窗）→ 严格保持 `tool_use`/`tool_result` 原子配对完整**。
+长上下文治理的核心是把窗口当**稀缺工作内存**而非硬盘：严守 **Append-Only 不可变前缀 → 大输出入窗前落盘换指针 → 滞回双水位批量压缩 → 保持 `tool_use`/`tool_result` 原子配对完整**。
 
 </div>
 
 <div slot="s180">
 
-### 1. 定量推导：为什么加个时间戳会让成本翻 5 倍以上
+### 1. 定量推导：时间戳为何让账单翻 5 倍
 
 多轮工具调用 Agent 是构建在无状态推理 API 之上的循环：第 $t$ 轮必须把「静态前缀 $S$（System Prompt + Tools Schema）+ 前 $t$ 轮累积的增量消息 $t \cdot \Delta$」整包重发给模型。
 
@@ -152,7 +153,7 @@ $$
 - **CI 前缀字节稳定性单测**：在单元测试中模拟 3 轮对话，断言第 $t+1$ 轮序列化后的请求消息前缀与第 $t$ 轮完全逐字节一致（直到第 $t$ 轮结尾），从源头拦住任何人在 System Prompt 里塞时间戳或随机 `request_id`。
 - **协议配对异常计数**：`orphaned_tool_api_400_count` 必须为 0。
 
-### 什么时候「不要迷信 KV Cache」？
+### 何时不必强求 KV Cache？
 
 - **单轮高吞吐批处理且无共享长前缀**：每个请求的 System Prompt 很短（小于 512 Token）且只调一次模型，本身低于许多厂商的最小缓存阈值，硬凑缓存并无收益。
 - **人工审批长时阻塞超过缓存 TTL**：多数推理服务的 KV 缓存存活时间在 5 分钟至 1 小时之间；如果 HITL 审批挂起 2 小时，恢复后的首轮必然冷启动重算（详见 [延迟、成本与缓存经济学](/knowledge/07-observability-ops/latency-cost-reliability/)），架构成本估算时必须如实计入。
@@ -162,12 +163,10 @@ $$
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法把时间戳问题归咎于「多了几个 Token」，并且给出的滑动窗口方案恰恰会制造二次缓存灾难；高分答法精准点破前缀逐 Token 依赖、量化平方级成本放大，并用落盘 + 滞回批量压缩 + 原子配对给出完整工程闭环。">
+<WeakStrongCompare why="平庸答法没讲清头部改 10 个 Token 为何击穿全段缓存，且给出的「每轮踢掉最早几条」正是二次缓存杀手，还漏掉了工具配对完整性与入窗前落盘；高分答法从逐 Token 前缀匹配、平方级账单公式切入，用落盘 + 滞回批量压缩 + 原子配对给出完整工程闭环。">
 <div slot="weak">
 
-上下文太长一方面会超窗口限制，另一方面 Token 多了贵，所以我们一般设置一个滑动窗口，超过 20 轮或者 3 万 Token 就每次把最早的几条消息截掉，或者用小模型把历史总结成一段摘要。至于 System Prompt 加时间戳导致成本变高，可能是因为时间戳打乱了缓存，具体的话把时间戳去掉或者换个缓存策略就行。
-
-*面试官扣分点*：没说清为什么只改头部 10 个 Token 会让后面几万 Token 全量重算；推荐的「每轮截掉最早几条」正是生产上最常见的 KV Cache 杀手；完全忽略了工具调用配对完整性和大输出入窗前落盘。
+上下文太长一方面会超窗口限制，另一方面 Token 多了贵，所以我们一般设置一个滑动窗口，超过 20 轮或者 3 万 Token 就每次把最早的几条消息截掉，或者用小模型把历史总结成一段摘要。至于 System Prompt 加时间戳导致成本变高，可能是因为时间戳打乱了缓存，把时间戳去掉或者换个缓存策略就行。
 
 </div>
 
@@ -185,7 +184,7 @@ $$
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="人工审批阻塞 20 分钟，超过推理层 KV Cache TTL（5 分钟）"
+  shift="HITL 挂起 20 分钟（超 Cache TTL）"
   question="我们的审批流经常要等人工 20 分钟才点通过，早就超过服务端 5 分钟的 KV Cache TTL 了，恢复后第一轮肯定 Miss，怎么利用这个窗口反过来优化上下文？"
 >
 
@@ -200,7 +199,7 @@ $$
 
 <FollowupItem
   round={2}
-  shift="需要在任务收尾阶段临时禁用所有写工具"
+  shift="收尾阶段需禁用写工具"
   question="当 Agent 走到最后一步准备收尾总结时，我想把写工具从 tools 列表里临时删掉防止模型乱调，这样操作会不会击穿前缀缓存？怎么无损实现？"
 >
 
@@ -215,7 +214,7 @@ $$
 
 <FollowupItem
   round={3}
-  shift="上下文只占了 35%（约 7 万 Token），但模型开始明显漏掉中段关键报错"
+  shift="35% 占用即中段失焦"
   question="模型标称支持 200K 上下文，现在才用了 7 万 Token 远没到 80% 物理上限，但准确率已经明显滑坡了，压缩阈值到底该怎么定？"
 >
 
@@ -228,7 +227,7 @@ $$
 
 <FollowupItem
   round={4}
-  shift="连续 3 次压缩后，用户最初的否定约束被摘要悄悄抹平"
+  shift="连续 3 次压缩洗掉硬约束"
   question="一个超长 Coding 任务跑了 60 轮、触发了 3 次压缩，结果第 3 次压缩后的「摘要的摘要」把第 1 轮用户说的『不要修改公开接口签名』给弄丢了，怎么彻底杜绝？"
 >
 

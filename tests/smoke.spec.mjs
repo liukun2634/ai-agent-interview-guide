@@ -95,6 +95,11 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
       0,
       'Homepage should render zero .priority-badge elements'
     );
+    assert.equal(
+      await page.locator('[data-mobile-nav-open]').isVisible(),
+      false,
+      'Mobile menu hamburger button must be hidden on desktop (>= 1024px)'
+    );
 
     const desktopSvg = page.locator('.lifecycle-map-svg');
     await desktopSvg.waitFor({ state: 'visible', timeout: 5000 });
@@ -133,6 +138,44 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     );
     console.log('[e2e] Homepage desktop SVG & all/execution/assurance switcher OK');
 
+    // Verify prominent GitHub Star button layout in light mode (horizontal pill, non-transparent bg, single row)
+    const lightStarMetrics = await page.evaluate(() => {
+      const el = document.querySelector('[data-github-star-btn]');
+      if (!el) return null;
+      const st = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const childTops = Array.from(el.children)
+        .filter((c) => getComputedStyle(c).display !== 'none')
+        .map((c) => c.getBoundingClientRect().top);
+      const maxTopSpread = childTops.length ? Math.max(...childTops) - Math.min(...childTops) : 0;
+      return {
+        display: st.display,
+        flexDirection: st.flexDirection,
+        bg: st.backgroundColor,
+        fg: st.color,
+        height: rect.height,
+        width: rect.width,
+        maxTopSpread,
+      };
+    });
+    assert.ok(lightStarMetrics, 'Header GitHub Star button should exist');
+    assert.ok(
+      lightStarMetrics.display === 'flex' || lightStarMetrics.display === 'inline-flex',
+      `Star button must render as flex/inline-flex (got ${lightStarMetrics.display})`
+    );
+    assert.equal(lightStarMetrics.flexDirection, 'row', 'Star button must lay out horizontally');
+    assert.ok(
+      lightStarMetrics.maxTopSpread < 10,
+      `Star button children must align on one horizontal row (got top spread ${lightStarMetrics.maxTopSpread}px)`
+    );
+    assert.notEqual(lightStarMetrics.bg, 'rgba(0, 0, 0, 0)', 'Star button must have opaque solid background');
+    assert.ok(
+      lightStarMetrics.height >= 30 && lightStarMetrics.height <= 44,
+      `Star button must be a single horizontal row (got height=${lightStarMetrics.height}px)`
+    );
+    const lightStarRatio = contrastRatio(parseRgb(lightStarMetrics.bg), parseRgb(lightStarMetrics.fg));
+    assert.ok(lightStarRatio >= 4.5, `Light-mode Star button contrast must be >= 4.5 (got ${lightStarRatio.toFixed(2)})`);
+
     // 3. Dark mode toggle, persistence & dark-mode CTA button WCAG contrast check
     await page.locator('[data-theme-toggle]').click();
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
@@ -156,6 +199,7 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     });
     for (const [label, pair] of Object.entries(darkBtnColors)) {
       assert.ok(pair, `${label} CTA should exist in DOM`);
+      assert.notEqual(pair.bg, 'rgba(0, 0, 0, 0)', `${label} CTA must not have transparent background`);
       const bg = parseRgb(pair.bg);
       const fg = parseRgb(pair.fg);
       assert.ok(bg && fg, `${label} CTA colors should parse as RGB`);
@@ -375,6 +419,31 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     assert.ok(
       homeOverflow <= 1,
       `Mobile homepage should have zero horizontal overflow (got ${homeOverflow}px)`
+    );
+
+    const mobileHeader = await mobilePage.evaluate(() => {
+      const brandSpan = document.querySelector('.brand-link span');
+      const starBtn = document.querySelector('[data-github-star-btn]');
+      const starRect = starBtn?.getBoundingClientRect();
+      const visibleChildren = starBtn
+        ? Array.from(starBtn.children).filter((c) => getComputedStyle(c).display !== 'none')
+        : [];
+      const tops = visibleChildren.map((c) => c.getBoundingClientRect().top);
+      return {
+        brandTruncated: brandSpan ? brandSpan.scrollWidth > brandSpan.clientWidth + 1 : true,
+        starWidth: starRect ? starRect.width : 999,
+        starHeight: starRect ? starRect.height : 999,
+        starSpread: tops.length ? Math.max(...tops) - Math.min(...tops) : 999,
+      };
+    });
+    assert.equal(
+      mobileHeader.brandTruncated,
+      false,
+      'Mobile 390px header brand title must not be truncated'
+    );
+    assert.ok(
+      mobileHeader.starWidth <= 84 && mobileHeader.starHeight <= 40 && mobileHeader.starSpread < 10,
+      `Mobile Star button should render as a compact single-row pill (got ${JSON.stringify(mobileHeader)})`
     );
 
     await mobilePage.locator('[data-map-mode="execution"]').click();

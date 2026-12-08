@@ -30,15 +30,18 @@ relatedKnowledge:
   - 07-observability-ops/latency-cost-reliability
 relatedQuestions:
   - conceptual/q05-multi-agent-vs-single
+  - conceptual/q16-agentic-search-vs-rag-and-memory
   - system-design/q14-deep-research-platform
   - conceptual/q02-context-kv-cache
   - coding/q08-idempotent-checkpoint-runner
+  - debugging/q19-long-session-constraint-drift
 relatedCases:
   - coding-agent
   - computer-use-agent
   - postmortems
 postmortems:
   - PM-02
+  - PM-03
   - PM-05
   - PM-06
 ---
@@ -51,7 +54,7 @@ import TraceTimeline from '@components/TraceTimeline.astro';
 
 Deep Research Agent 的本质，不是「多搜几次再写长一点」，而是把 **高噪音外部信息采集** 与 **高信噪比结构化综合** 在上下文与执行面上彻底解耦——这也是少数在生产中被充分证明 **Orchestrator + Subagents（主编排器 + 并行子代理）** 明确优于单循环的典型场景（参见 [多智能体拓扑权衡](/knowledge/04-planning-multi-agent/multi-agent-topologies/) 与 [单 Agent 还是多 Agent 面试真题](/questions/conceptual/q05-multi-agent-vs-single/)）。
 
-## 一、主编排器与并行隔离检索 Subagent：为什么不能把原始网页灌入主上下文
+## 一、Lead + 并行隔离 Subagent 架构
 
 假设一次深度调研需要查阅 25 篇技术博客、官方文档与 PDF 财报，每篇网页清洗后的正文仍高达 8,000–30,000 Token。如果把所有抓回的原始 HTML/Markdown 直接追加进主 Agent 的消息历史，会同时触发三重退化：
 
@@ -99,18 +102,18 @@ Deep Research Agent 的本质，不是「多搜几次再写长一点」，而是
   ]}
 />
 
-### 异构模型路由成本账本：为什么不能全链路只用旗舰推理模型
+### 异构模型路由成本账本
 
 Deep Research 的 Token 消耗重心高度不对称——超过 80% 的原始 Token 消耗发生在「吞吐原始网页、剥离噪声、抽取结构化证据」的 Search Subagent 内部。采用异构三层模型路由，可以在不损失最终综合深度的前提下把单篇调研报告成本压降 **4–5 倍**：
 
-| 执行角色 | 推荐模型层级 | 单次任务消耗量级（典型值） | 预估成本占比 | 架构职责 |
+| 执行角色 | 推荐模型层级 | 单次任务消耗量级（典型值） | 预估单篇成本（占比） | 架构职责 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Lead Orchestrator** | 强推理旗舰模型 | `~20k` 输入（含缓存） / `~4.5k` 输出 | ~0.14 美元 | 规划拆解、冲突识别、最终深度综合撰写 |
-| **Search Subagents (×6)** | 高性价比快速模型 | `~154k` 原始网页输入 / `~6k` 抽取输出 | ~0.18 美元 | 并行抓取、清洗噪声、按 `EvidenceItem` 提取 |
-| **NLI Citation Verifier** | 轻量/专用判别模型 | `~4.2k` 成对声明+原文摘录 | ~0.01 美元 | 句级蕴含核查，拦截张冠李戴与越界外推 |
-| **整篇报告合计** | **异构三层协同** | **单篇总成本 ~0.33–0.50 美元** | — | 对比全链路单一旗舰模型的 `1.80–2.60` 美元，降本 ~80% |
+| **Lead Orchestrator** | 强推理旗舰模型 | `~20k` 输入（含缓存） / `~4.5k` 输出 | ~0.14 美元（42%） | 规划拆解、冲突识别、最终深度综合撰写 |
+| **Search Subagents (×6)** | 高性价比快速模型 | `~154k` 原始网页输入 / `~6k` 抽取输出 | ~0.18 美元（55%） | 并行抓取、清洗噪声、按 `EvidenceItem` 提取 |
+| **NLI Citation Verifier** | 轻量/专用判别模型 | `~4.2k` 成对声明+原文摘录 | ~0.01 美元（3%） | 句级蕴含核查，拦截张冠李戴与越界外推 |
+| **整篇报告合计** | **异构三层协同** | **标准档合计 ~0.33 美元（常规 0.33–0.55 美元）** | **100%** | 对比全链路单一旗舰模型的 `1.80–2.60` 美元，降本 ~80% |
 
-## 二、动态查询拆解与去重前沿（Query Frontier）
+## 二、动态查询拆解与去重前沿
 
 Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的迭代查询拆解**，而不是一次性把问题拍脑袋拆成 10 个静态关键词：
 
@@ -119,7 +122,12 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
 3. **双层去重前沿（Query & URL Deduplication）**：
    - **URL 规范化去重**：剥离 UTM 追踪参数、统一域名与锚点，维护全任务级 `visited_urls` 缓存，防止 4 个并行 Subagent 反复抓取同一篇官方文档或互相转发的二手营销号。
    - **语义查询去重**：在派发新查询前，用轻量 Embedding / 词元 Jaccard 与已执行查询池比对，相似度过高且无新限定词（如时间窗、特定站内 `site:`）的查询直接合并或拒绝，避免预算空转。
-全局单调递增的 `evidence_id`（如 `E-014`）与内容 SHA-256 `snippet_hash`，写入会话工作区 `evidence_pool.jsonl`：
+
+## 三、证据池与引用哈希核验
+
+如果允许模型在长报告里直接手写 URL 并靠记忆总结数据，即使开启了联网搜索，生产线上仍会高频出现「链接真实可打开、但原文根本没说过这句话」的 **虚假归因（Misattributed Citation）** 与「把局部适用条件擅自外推为全系结论」的越界幻觉。生产级 Deep Research 通过三道结构化契约把「证据提取」与「长文撰写」彻底解耦：
+
+**步骤一：原子证据结构化入池（Evidence Pool）** — 每个 Search Subagent 禁止向主控上交模糊的自由文本摘要（防止 [PM-05 传话失真](/cases/postmortems/#pm-05) 与 [Q19 长程约束丢包](/questions/debugging/q19-long-session-constraint-drift/)），必须将每条可验证事实抽取为带原文逐字摘录（`verbatim_quote`）、来源层级（`source_tier`）与适用边界（`scope_conditions`）的原子 `EvidenceItem`，由运行时统一分配单调递增的 `evidence_id`（如 `E-014`）与内容 SHA-256 `snippet_hash`，写入会话工作区 `evidence_pool.jsonl`：
 
 ```json
 {
@@ -134,8 +142,9 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
 }
 ```
 
-2. **写作阶段强制引用证据 ID**：综合撰写阶段，模型不能自由凭记忆拼写 URL，而是在每个含具体数据、日期或对比结论的句子末尾标注 `[E-014]`；后处理层再把通过校验的 ID 映射回规范链接与原文摘录。
-3. **独立 Citation Grounding 核验器与打回改写微轨迹**：在交付最终报告前，运行确定性 ID 存在性检查 + 轻量 NLI 蕴含核查。当核验器发现偏差断言时，仅局部重写该句而非整篇重来：
+**步骤二：写作阶段强制引用证据 ID** — 综合撰写阶段禁止模型凭记忆拼写 URL，每个含具体数据、日期或对比结论的句子末尾只标注 `[E-014]`；后处理层再把通过校验的 ID 映射回规范链接与原文摘录。
+
+**步骤三：独立 Citation Grounding 核验与局部改写** — 交付前先跑确定性 ID 存在性检查，再跑轻量 NLI 蕴含核查。发现偏差断言时仅局部重写该句，无需整篇返工：
 
 ```text
 [DRAFT CLAIM]   Acme Cloud 全系用户默认并发上限已提升至 400 RPS [E-014]。
@@ -147,7 +156,7 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
 当面试官追问「如何防止 Deep Research 幻觉」时，只答「开启联网搜索 + 要求附带链接」只能拿到 L4 评价。L5/L6 级回答必须拆出三层防线：① 一手信源优先与冲突显式标注（不强行抹平矛盾数据）；② 基于 `evidence_id` 与原文 `snippet_hash` 的解耦引用机制；③ 离线评测中同时衡量 **Citation Precision（引用是否真支持该句）** 与 **Citation Recall（关键事实是否都有出处）**，避免被偏爱长文的未校准 Judge 蒙蔽（参见 [PM-06](/cases/postmortems/#pm-06)）。
 </Callout>
 
-## 四、边际收益停止准则与三重预算控制
+## 四、边际收益停止与预算控制
 
 如果只靠模型自己判断「我查够了吗」，它要么在 2 轮后草草收尾（深度不足），要么因为总觉得还能再补一条佐证而一直查到超时。因此停止条件必须由 **信息增益信号 + 硬性工程预算** 联合驱动：
 
@@ -157,7 +166,7 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
   2. **Token 与美元成本上限**：按任务分级（Quick / Standard / Deep）设定严格 Token 预算；当已消耗预算达到 80% 时，向 Lead 注入收尾信号（Graceful Wind-down），停止新检索、立即基于已有 Evidence Pool 产出报告；
   3. **墙钟 SLA 上限（Wall-Clock Timeout）**：单次网页抓取 10 秒超时熔断，全局研究阶段预留固定 60–90 秒给最终撰写与引用核验，防止前端无限等待。
 
-## 五、实战 Trace：一次 2.1 分钟长程调研的执行轨迹
+## 五、实战 Trace：长程调研执行轨迹
 
 以下轨迹记录了一次标准档（Standard Tier）深度调研的 7 个关键 Span，端到端累计耗时约 `125.7s`（约 `2.1` 分钟；开启 3–4 轮深度档或包含大型财报 PDF 解析时典型耗时为 `4–8` 分钟）：
 
@@ -223,7 +232,7 @@ Deep Research 真正拉开深度差距的环节，在于 **先广度后深度的
   ]}
 />
 
-## 六、工作区落盘（Artifacts）与 2–10 分钟长程任务的异步 SSE 体验
+## 六、工作区落盘与异步 SSE 体验
 
 Deep Research 任务的墙钟时长天然落在 2–10 分钟，绝不能用一个脆弱的同步 HTTP 请求硬扛到底——浏览器切后台、移动网络抖动或服务端滚动发布都会直接打断连接。工程落地需要把 **工作区文件系统落盘** 与 **事件流驱动的异步架构** 结合起来（详见 [Durable Execution](/knowledge/01-runtime/durable-execution/) 与 [Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)）：
 
@@ -235,7 +244,7 @@ Deep Research 任务的墙钟时长天然落在 2–10 分钟，绝不能用一�
    - 前端通过带 `Last-Event-ID` 的 SSE 连接订阅四类高价值语义事件：`plan_updated`（展示拆分出的研究子方向）、`source_verified`（实时滚动已核验的一手信源域名与数量）、`conflict_flagged`（告知用户系统正针对矛盾数据二次核查）、`section_delta`（最终报告逐段流式输出）。
    - **产品与工程双收益**：透明的中间进展把用户体感等待时间降低一半以上，同时支持中途「调整研究焦点」或「提前点击生成报告」的人机协同中断机制。
 
-## 七、面试延伸追问与关联设计
+## 七、高频追问与防线延伸
 
 在系统设计面试中（参考 [Deep Research 平台系统设计真题](/questions/system-design/q14-deep-research-platform/)），面试官常从以下两个维度继续施压：
 

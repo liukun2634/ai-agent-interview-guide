@@ -40,7 +40,7 @@ import Callout from '@components/Callout.astro';
 import TradeoffMatrix from '@components/TradeoffMatrix.astro';
 import DecisionFlow from '@components/DecisionFlow.astro';
 
-## 三种规划范式：静态 DAG、ReAct 与动态 Plan-and-Execute
+## 三种规划范式：DAG、ReAct 与动态规划
 
 面对一个需要多步工具协作的复杂任务，Agent 究竟应该“先画完整路线图再走”，还是“走一步看一步”？这取决于**环境不确定性（观测是否会推翻前期假设）**与**任务跨度（步骤数）**。工程上主流范式分为三类，以及它们的混合形态：
 
@@ -104,7 +104,7 @@ import DecisionFlow from '@components/DecisionFlow.astro';
   ]}
 />
 
-## 自我反思的幻觉陷阱（The Self-Correction Fallacy）
+## 自我反思的幻觉陷阱
 
 不少工程团队在看到模型一次答错后，第一反应是在工作流末尾硬插一轮“自我反思（Intrinsic Self-Reflection）”节点——把模型自己的回答原封不动喂回去，加一句提示词：“请仔细检查上面的推演和结论有没有错误，反思并给出更正后的最终版本。”
 
@@ -127,7 +127,7 @@ $$
   无外部执行信号的纯文本复核几乎只在“**显式格式与清单漏项核对**”时偶有正收益——例如检查报告是否遗漏了用户明确要求的 5 个字段、是否违反了语气禁令，且必须切换至**干净、独立的评审上下文**（Isolated Evaluator Context）并配合二值检查清单，而非在原对话里笼统追问“你确定没错吗？”。凡是涉及事实真伪、数学推导、代码正确性或 API 语法的问题，都必须引入**外部验证器**。
 </Callout>
 
-## 有据验证闭环（Grounded Verification Loops）
+## 有据验证闭环：四层外部验证器
 
 构建可靠 Agent 的一条核心工程信条是：**凡是确定性验证器能证明的对错，绝不交给 LLM 去猜。**
 
@@ -156,7 +156,7 @@ $$
       pitfall: '严禁允许 Agent 修改或删弱已有断言来“骗过”测试——应在沙箱中对测试文件写权限做隔离或对测试 Diff 触发强制审计。',
     },
     {
-      condition: '数据分析与 NL2SQL 查询生成',
+      condition: '数据分析与自然语言转 SQL（NL2SQL）查询生成',
       recommendation: 'SQL AST 语法检查 + 只读 EXPLAIN 扫描行数预估 + 结果合理性断言（空集/量纲/主键唯一）',
       badge: '防慢查询与错口径',
       rationale: 'EXPLAIN 可在真正跑全表扫描前暴露缺失索引或笛卡尔积爆炸；结果层断言能捕获“语法合法但业务逻辑写反”的静默错误。',
@@ -179,7 +179,7 @@ $$
   ]}
 />
 
-## Evaluator-Optimizer 收敛边界与防震荡机制
+## Evaluator-Optimizer 收敛与防震荡
 
 把外部验证器或评审模型接进循环后，系统就会进入典型的 `Generate -> Verify -> Repair` 迭代闭环。如果没有收敛控制，生产中最常出现两类顽疾：
 
@@ -191,6 +191,12 @@ $$
 1. **单调进展检测（Monotonic Progress Guard）**
    对每次验证失败计算结构化失败签名（如失败测试集合哈希 + 错误类型码 + 缺陷计数）。如果连续 2 轮出现**完全相同的错误签名**，或历史签名再次循环出现（`Sig_1 -> Sig_2 -> Sig_1`），立刻判定局部修补已陷入死胡同，强制停止盲目重试，转而触发**换策略重规划**（Replan）或上报人工接管。
 2. **负向尝试记录（Attempt Memory / Taboo List）**
+   将每一轮已证伪的假设及其对应的失败指纹写入禁忌清单并注入下一轮修复上下文，明确禁止模型重复同一套已经失败的改法，迫使搜索跳出局部极小值。
+3. **历史最优快照回滚（Best-So-Far Snapshot Rollback）**
+   每轮验证后记录产物快照引用（如 Git Commit SHA）与通过率；一旦因预算或震荡中止循环，交付或回退到历史得分最高的 `bestSoFar` 快照，避免“第 3 轮把第 2 轮修好的代码改崩后直接交付”。
+4. **硬轮次与停滞步数熔断（Hard Round & Stagnation Cap）**
+   同时约束最大修补轮次（通常 `maxRounds = 3`）与连续无净进展轮数（`maxStagnant = 2`），触达上限即刻切回重规划或升级人工处理，杜绝失控烧钱。
+
 下面是一段可直接落地的 **单调进展守卫（`MonotonicProgressGuard`）+ `TabooList` + Best-So-Far 回滚** TypeScript 骨架：
 
 ```ts
@@ -220,9 +226,9 @@ export class MonotonicProgressGuard {
     hypothesis: string,
     result: VerificationResult
   ): { action: 'ACCEPT' | 'RETRY_REPAIR' | 'REPLAN_OR_ROLLBACK'; bestRef: string; tabooPrompt: string } {
-    const score = result.passedCount / Math.max(result.totalCount, 1);
+    const score = result.totalCount > 0 ? result.passedCount / result.totalCount : 0;
     const prevBestScore = this.bestSoFar
-      ? this.bestSoFar.passedCount / Math.max(this.bestSoFar.totalCount, 1)
+      ? (this.bestSoFar.totalCount > 0 ? this.bestSoFar.passedCount / this.bestSoFar.totalCount : 0)
       : -1;
 
     // 1. 维护 Best-So-Far 历史最优快照，防止最后一轮把代码改烂后直接交付
@@ -233,12 +239,20 @@ export class MonotonicProgressGuard {
       this.stagnantRounds += 1;
     }
 
-    if (result.failedSignatures.length === 0) {
+    // 必须同时校验 totalCount > 0 且全部用例通过，防止测试采集崩溃（0/0）被误判为 ACCEPT
+    if (
+      result.totalCount > 0 &&
+      result.passedCount === result.totalCount &&
+      result.failedSignatures.length === 0
+    ) {
       return { action: 'ACCEPT', bestRef: result.artifactRef, tabooPrompt: '' };
     }
 
     // 2. 震荡环路检测：若当前失败集合签名与历史任意轮完全重合（含 A -> B -> A），立刻阻断盲目修复
-    const sigKey = [...result.failedSignatures].sort().join('|');
+    const sigKey =
+      result.failedSignatures.length > 0
+        ? [...new Set(result.failedSignatures)].sort().join('|')
+        : `EMPTY_OR_CRASH:${result.passedCount}/${result.totalCount}`;
     const isOscillating = this.seenSignatures.has(sigKey);
     this.seenSignatures.add(sigKey);
     this.tabooList.push({ round, hypothesis, failureSignature: sigKey });
@@ -264,7 +278,7 @@ export class MonotonicProgressGuard {
   并非所有验证失败都该喂回模型继续修。语法错、单测失败、字段缺失属于**模型可控误差**，适合进入自动修复闭环；而权限不足（403）、上游依赖宕机（503）、需求本身存在业务矛盾或涉及不可逆生产变更，则属于**环境/需求阻塞**——继续让 Agent 重试只会制造重试风暴，应在第一轮就精准识别错误码并立即中断上报。
 </Callout>
 
-## 扩展视角：顺序修复 vs 并行搜索（Best-of-N / Tree Search）
+## 顺序修复 vs 并行搜索（Best-of-N）
 
 在拥有**低延迟、高保真确定性验证器**的场景（如算法题、SQL 生成、高价值代码补丁合成）中，如果单次顺序修复容易卡在错误的初始架构假设上，可以采用**推理期并行扩展（Best-of-N Sampling）**：并行生成 $N$ 路独立候选方案（典型 $N = 3\text{–}5$），分别跑确定性验证器，直接选出通过测试且代码最简洁的胜出解。
 

@@ -23,8 +23,9 @@ relatedKnowledge:
   - 02-tools-mcp/mcp-architecture-and-security
   - 02-tools-mcp/execution-sandbox
 relatedQuestions:
+  - coding/q18-mcp-policy-and-dlp-gateway
   - system-design/q13-enterprise-support-agent
-  - debugging/q09-tool-loop-and-cost-spike
+  - system-design/q20-enterprise-mcp-gateway
   - conceptual/q03-mcp-vs-cli-codeact
 relatedCases:
   - postmortems
@@ -91,24 +92,26 @@ import Callout from '@components/Callout.astro';
   ]}
 />
 
+## 面试官评估信号
+
 <SignalCard
   passBar={[
-    '具备 SEV-0 安全应急直觉：第一时间吊销相关短/长期凭证、封禁异常出站域名与前端外链渲染、导出工具审计日志定界泄露范围',
-    '精准阐明为何“强化 System Prompt”与“前置输入分类器”只能算辅助信号、不能充当安全边界',
-    '能用 Lethal Trifecta（私密数据 + 不可信输入 + 外部通信）准确诊断架构死穴，并点出 Markdown 渲染等隐蔽外泄边',
-    '给出确定性架构级根治：控制流/数据流分离、L7 出口白名单、服务端 RBAC 与任务级最小权限、外发强制 HITL'
+    '具备 SEV-0 应急直觉：吊销凭证、封外连域名与外链图片、拉取工具日志定界泄露面',
+    '讲清为何加强 System Prompt 与前置分类器都不是安全边界，只能作外围信号',
+    '用 Lethal Trifecta 诊断架构死穴，并点破 Markdown 外链图片等隐蔽外泄通道',
+    '落地确定性根治：控制/数据流隔离、L7 出口白名单、服务端 RBAC 与外发 HITL'
   ]}
   differentiators={[
-    '能具体落地 Dual-LLM（Quarantined vs Privileged Lane）或 CaMeL 污点追踪（Taint Tracking），在 Tool Gateway Sink 点拦截受污染控制参数',
-    '清晰指出前端 CSP（img-src 白名单）、禁用 Link Unfurl 与清理超链接参数是封堵“零工具外泄”的必选项',
-    '消除 Ambient Authority（常驻宽泛凭证），设计绑定单一 ticket_id、短 TTL 的 Scoped Capability Token',
-    '提出把间接注入红队测试集（含 HTML 隐藏文本、PDF 元数据、MCP Tool Poisoning、跨会话记忆投毒）纳入发布阻断门禁'
+    '落地 Dual-LLM（Quarantined vs Privileged）或污点追踪，拦截受污染控制参数',
+    '指出前端 CSP（img-src 白名单）与禁用 Link Unfurl 是封死零工具外泄的必选项',
+    '消灭常驻宽凭证，改签仅绑定单工单、短 TTL 的 Scoped Capability Token',
+    '把间接注入红队集纳入 CI 门禁，验收「模型被攻破后基础设施仍 100% 零外泄」'
   ]}
   redFlags={[
-    '认为只要把 System Prompt 改严厉一点，或者加一层 XML 标签 <untrusted> 就能彻底防住注入',
-    '声称“再接一个 99% 准确率的 Prompt Guard 分类器模型就安全了”，忽略自适应绕过与高误杀率',
-    '以为“把 send_email 和 http_post 工具删了就不会外泄”，完全没意识到 Markdown 图片与链接预览侧信道',
-    '只关注修模型本身，完全忽略服务端鉴权为何允许总结 #8821 工单时去查无关大客户全表'
+    '认为加强 Prompt 语气或包一层 <untrusted> 标签就能彻底防住间接注入',
+    '声称接一个 99% 准确率的 Prompt Guard 分类器模型就安全了',
+    '以为删掉 send_email 和 http_post 就不会外泄，完全漏掉 Markdown 图片侧信道',
+    '只修模型本身，不反思鉴权为何允许查单一工单时越权拉取无关大客户全表'
   ]}
 />
 
@@ -117,21 +120,21 @@ import Callout from '@components/Callout.astro';
 <AnswerLadder>
 <div slot="s30">
 
-这起事故的本质不是“模型不够听话”，而是系统架构同时集齐了 **Lethal Trifecta（致命三角：不可信输入 + 私密数据权限 + 外部外泄通道）** 导致的结构性失守。
+这起 SEV-0 事故的根因不是“模型不够听话”，而是架构同时凑齐了 **Lethal Trifecta（致命三角：不可信外部工单 + 宽泛私密数据权限 + 外部外泄通道）**。
 
-处置分三步：**黄金 15 分钟先遏制取证**（吊销涉事 Token、封堵外连域名与前端外链图片渲染、拉取全量 Tool Call 日志定界泄露影响面）；**彻底放弃把 Prompt 和概率分类器当安全边界的幻想**；**从架构层硬拆致命三角**——用控制流/数据流隔离（Dual-LLM / 污点追踪）、L7 出口白名单与零外链渲染、服务端强制 RBAC + 任务级短凭证、以及外发写操作强制 HITL 审批完成根治。
+处置分三步走：**黄金 15 分钟先止血取证**（吊销涉事 Token、封异常域名与前端外链渲染、按跨信任域调用链定界影响面）；**放弃把 Prompt 和概率分类器当安全边界的幻想**；**从架构层硬拆致命三角**——外部数据走隔离提取泳道、凭证缩至单工单短令牌、出口 L7 白名单封死外链图片与 Link Unfurl，外发动作强制出站 DLP 与 HITL 审批。
 
 </div>
 
 <div slot="s180">
 
-### 1. 黄金 15 分钟应急遏制与取证（Containment & Forensics）
+### 1. 黄金 15 分钟应急遏制与取证
 
 1. **立即吊销凭证与隔离通道**：吊销受影响 Agent 的服务凭证或用户委派 OAuth Token，在网络出口代理（Egress Proxy）封禁目标异常域名与相关 IP 段，并在前端网关立刻下发严格 CSP 策略（如 `img-src 'self' https://trusted-cdn.corp`）切断浏览器外链图片外泄。
 2. **临时降级拆断三角**：在架构改造完成前，先将该 Agent 拆为只读摘要模式（临时摘除跨客户查询工具与外发工具），或暂停外部工单的自动 Agent 摄入，避免攻击者二次批量利用。
 3. **工具轨迹审计定界爆炸半径**：拉取事故时间窗内全部 OTel `execute_tool` Span 与出口代理访问日志，以跨信任域链路模式 `untrusted_read -> private_read -> egress_or_external_url` 全局扫描历史会话，精确核定泄露的客户记录清单、时间范围与合规通报义务。
 
-### 2. 为什么“改 System Prompt”与“叠输入分类器”注定失败
+### 2. Prompt 与分类器为何注定失守
 
 - **架构同质性决定指令无法防数据**：传统系统能根治 SQL 注入靠的是参数化查询在语法解析器里硬分离“指令”与“数据”，现代 CPU 靠 NX 位在硬件层禁止数据页被执行。而 Transformer 将 System Prompt、用户意图和外部工单拼接为**同一条扁平 Token 流**，用同一组注意力权重联合预测。无论你加多少感叹号或 `<external_data>` 标签，本质都只是语义软建议，攻击者总能通过伪造闭合标签、多语种切换、Base64/分片拼接或角色语境重构实现绕过。
 - **概率分类器存在天然攻防不对称**：即便前置注入检测模型的召回率达到 99%，面对攻击者可低成本自动化生成的自适应载荷，只要穿透 **1 次** 就能偷光核心数据；而若为了防漏把灵敏度拉满，又会把大量包含代码片段、客户投诉原文或网页复制内容的正常工单大面积误杀，最终逼着业务方关掉护栏。因此，Prompt 与分类器只能作**外围遥测告警与提门槛工具**，绝不能作权限边界（详见 [间接提示注入与致命三角](/knowledge/06-safety-security/prompt-injection-trifecta/)）。
@@ -229,16 +232,16 @@ Content-Security-Policy: default-src 'self'; img-src 'self' https://assets.corp.
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法把安全寄托于“让模型更乖”（改 Prompt + 加分类器），而高分答法用安全工程的最小权限、控制流隔离与确定性出口管控，让被劫持的模型失去破坏能力。">
+<WeakStrongCompare why="平庸答法把安全寄托于「让模型更乖」（改 Prompt + 加概率分类器），被绕过一次即全盘失守；高分答法用最小权限、控制流隔离与确定性出口管控，让被劫持的模型在物理上失去窃密和外传能力。">
 <div slot="weak">
 
-“我们会在 System Prompt 最前面加上防注入指令，并用特殊分隔符包裹外部邮件文本，同时在调用主模型前接入一个开源 Prompt Injection 分类器拦截恶意邮件；如果还是不放心，再让另一个裁判模型检查最终回复里有没有泄露客户资料。”
+我们会在 System Prompt 最前面加上防注入指令，并用特殊 XML 分隔符包裹外部邮件文本，同时在调用主模型前接入一个开源 Prompt Injection 分类器拦截恶意邮件；如果还是不放心，再让另一个裁判模型检查最终回复里有没有泄露客户资料。
 
 </div>
 
 <div slot="strong">
 
-“第一步先做 SEV-0 应急止血：吊销服务 Token、封出口域名并上 CSP 禁外链图片、按跨信任域工具链拉 OTel 审计日志核定泄露面。第二步点破根因：指令和数据在同一 Token 流里，Prompt 和概率分类器都不是安全边界。根治靠架构级拆断 **Lethal Trifecta**：外部邮件进入无工具权限的 Quarantined LLM 做结构化提取；网关用绑定单工单的短周期 Scoped Token 替换宽泛凭证杜绝越权拉表；出口做 L7 白名单并彻底封死 Markdown 外链图片与 Link Unfurl；任何对外外发动作强制过出站 DLP 与高亮目标域名的 HITL 审批。”
+第一步先做 SEV-0 应急止血：吊销服务 Token、封出口域名并下发 CSP 禁外链图片、按跨信任域工具链拉 OTel 审计日志核定泄露面。第二步点破根因：指令和数据在同一 Token 流里，Prompt 和概率分类器都不是安全边界。根治靠架构级拆断 **Lethal Trifecta**：外部邮件进入无工具权限的 Quarantined LLM 做结构化提取；网关用绑定单工单的短周期 Scoped Token 替换宽泛凭证杜绝越权拉表；出口做 L7 白名单并彻底封死 Markdown 外链图片与 Link Unfurl；任何对外外发动作强制过出站 DLP 与高亮目标域名的 HITL 审批。
 
 </div>
 </WeakStrongCompare>
@@ -293,7 +296,7 @@ MCP 工具元数据本身就是高特权 Prompt 注入入口（详见 [MCP 架�
 
 <FollowupItem
   round={4}
-  shift="三边无法物理移除的业务硬约束"
+  shift="三边无法物理移除的硬业务约束"
   question="业务负责人拍板说：‘我们的销售跟进 Agent 必须同时读陌生外部客户邮件、查内部底价单，还要能给客户回邮件，三条边一条都不能砍！’你怎么在满足业务的前提下把风险按到可接受水位？"
 >
 

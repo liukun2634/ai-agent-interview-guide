@@ -26,6 +26,7 @@ relatedKnowledge:
 relatedQuestions:
   - conceptual/q01-workflow-vs-agent
   - coding/q08-idempotent-checkpoint-runner
+  - coding/q17-streaming-tool-call-assembler
   - debugging/q09-tool-loop-and-cost-spike
 relatedCases:
   - coding-agent
@@ -44,19 +45,19 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <SignalCard
   passBar={[
-    '写代码前能主动澄清并发副作用隔离、预算熔断口径、取消传播、死循环判定与截断上限，而不是直接闷头写 while(true)',
-    '实现三重硬预算（步数、Token、墙钟时间）、单工具超时 + 可重试错误退避、以及结构化错误回传（单工具报错不炸穿整轮）',
-    '正确区分并发限流（Promise.allSettled / Semaphore）与结果顺序对齐，保证每个 tool_call_id 1:1 配对返回'
+    '写代码前先澄清并发副作用、预算熔断、取消传播、死循环口径与截断上限',
+    '落地三重硬预算（步数/Token/墙钟）、单工具超时分级重试与结构化错误回传',
+    '用并发限流与索引对齐，保证每条 tool_call_id 1:1 配对且单工具抛错不崩整轮'
   ]}
   differentiators={[
-    '主动区分只读工具（并发受限扇出）与写副作用工具（串行有序执行），同时按原顺序回填消息数组',
-    '正确处理取消传播：AbortSignal / asyncio.CancelledError 绝不被当作可重试异常吞掉，且所有定时器在 finally 释放零泄漏',
-    '设计规范化参数哈希（Canonical JSON Key 排序）做 Doom-Loop 检测，并在预算临界时预留一轮禁用工具的「优雅收尾总结」'
+    '只读工具限流并发、写工具串行且不无脑重试，整轮落完后原子提交防悬空调用',
+    'AbortSignal / asyncio.CancelledError 绝不吞掉重试，定时器与监听在 finally 清零',
+    '带 stateEpoch 的规范化参数哈希防 Doom-Loop 误杀，临界收尾轮如实回报 budget_exhausted'
   ]}
   redFlags={[
-    '用裸 Promise.all 并发调工具（一个工具抛错直接带崩整轮），或者把 tool 异常直接 throw 终止整个会话不让模型自愈',
-    '对 400 参数校验错误、权限拒绝或 AbortError/CancelledError 做无脑重试，直接放大成 PM-01 重试风暴',
-    '不做工具返回截断也不清理定时器，把几百 KB 原始返回塞回历史，导致下一轮直接爆上下文或内存泄漏'
+    '用裸 Promise.all 并发调工具（单错带崩整轮）或直接 throw 剥夺模型自愈机会',
+    '对 400 参数错、权限拒绝或 AbortError 无脑重试，直接放大成 PM-01 重试风暴',
+    '不做工具返回截断也不清理定时器，大输出撑爆上下文或造成内存泄漏'
   ]}
 />
 
@@ -65,18 +66,15 @@ import FollowupItem from '@components/FollowupItem.astro';
 <AnswerLadder>
 <div slot="s30">
 
-脱离框架裸写生产级 Agent Loop，核心不是那层 `for` 循环，而是套在循环外层的**四道硬不变量**：
+脱离框架裸写生产级 Agent Loop，真正的难点不在那层循环，而是套在循环外层的**四道硬不变量**：第一，**三重硬预算 + 诚实收尾**（同时卡死步数、Token 与全局墙钟，临界留一轮收尾汇总并如实回报预算耗尽）；第二，**读写分离的受控并发**（只读限流并发、写工具串行不盲目重试，整轮落完后原子回填，绝不留悬空 `tool_calls`）。
 
-1. **三重硬预算 + 优雅收尾**：同时卡死 `maxSteps`、`maxTotalTokens` 与全局 `wallClockTimeoutMs`，触及最后一步或余量不足时切入收尾轮，避免冷冰冰中断；
-2. **读写分离的受控并发调度**：只读工具按 `maxConcurrency` 并发扇出（`Promise.allSettled` / `asyncio.Semaphore` 兜底隔离），写副作用工具串行执行，最终严格按原 `tool_call_id` 顺序回填；
-3. **分级重试与取消穿透**：只对明确标记 `retryable` 的瞬时错误（超时/429/503）做指数退避重试，参数错/权限错立即转为可行动结构化报错喂回模型自愈；全局取消信号必须穿透到 LLM 与工具内部且绝不吞掉；
-4. **规范化 Doom-Loop 检测与大输出截断**：对 `(toolName, canonicalArgs)` 计数拦截原地打转（防 [PM-01](/cases/postmortems/#pm-01)），工具返回先截断再入窗。
+第三，**分级重试与取消穿透**——只对瞬时错误做抖动退避，参数/权限错立即转结构化提示喂回模型自愈，取消信号穿透到底层且绝不吞掉；第四，**带状态纪元的规范化 Doom-Loop 检测**与大输出入窗截断（防 [PM-01](/cases/postmortems/#pm-01)）。
 
 </div>
 
 <div slot="s180">
 
-### 第一步：动键盘前必须向面试官确认的 5 个澄清问题
+### 1. 写代码前必问的 5 个澄清问题
 
 在编码面中，先花 90 秒对齐以下 5 个边界，是区分 L4 与 L5 的第一道分水岭：
 
@@ -86,7 +84,7 @@ import FollowupItem from '@components/FollowupItem.astro';
 4. **死循环（Doom-Loop）判定口径**：是按 `(tool_name, canonical_args)` 精确重复次数拦截，还是同时监控同一工具连续报错？触发后是强制熔断中止还是注入提示要求切换策略？
 5. **输出截断与错误反馈契约**：单条工具返回的最大字符上限是多少？工具报错后是直接终止循环，还是把 `{ ok: false, retryable, code, hint }` 结构化回传给模型自愈？
 
-### 第二步：TypeScript 无框架完整实现
+### 2. TypeScript 无框架完整实现
 
 以下实现零第三方框架依赖，完整覆盖取消链接、读写分区并发限流、单工具超时+选择性指数退避、规范化参数哈希 Doom-Loop 检测、大输出截断与三重预算优雅收尾：
 
@@ -238,7 +236,7 @@ async function executeSingleTool(
       localCtrl.abort(new Error(`Tool "${call.name}" timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
-    // 显式竞态非协作工具（忽略 signal 的实现），并在 finally 清理监听且静默输家拒绝对话
+    // 显式竞态非协作工具（忽略 signal 的实现），并在 finally 清理监听且静默未胜出分支的拒绝
     let onLocalAbort: (() => void) | undefined;
     const abortRace = new Promise<never>((_, reject) => {
       onLocalAbort = () =>
@@ -483,7 +481,7 @@ export async function runAgentLoop(
 }
 ```
 
-### 第三步：Python (`asyncio`, Python 3.11+) 无框架完整实现
+### 3. Python (`asyncio`) 无框架实现
 
 Python 版需重点规避三处异步陷阱：① **`asyncio.CancelledError` 属于 `BaseException`，严禁被吞掉或重试**；② 使用 `asyncio.timeout_at(deadline)`（Python 3.11+）时必须全程统一采用事件循环时钟 `loop.time()`，切勿混用 `time.monotonic()`；③ 整轮工具全部完成后再原子写入 `assistant(tool_calls)` 与 `tool` 消息，避免全局超时在历史尾部留下悬空工具调用：
 
@@ -613,22 +611,28 @@ async def _execute_single_tool(
     max_attempts = 1 if tool.side_effect == "write" else cfg.max_tool_retries + 1
 
     for attempt in range(1, max_attempts + 1):
+        bounded_by_deadline = False
         try:
             async with sem:
                 # 统一使用 loop.time() 与 asyncio.timeout_at 同源时钟计算剩余预算
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise asyncio.TimeoutError("Global wall-clock budget exhausted")
+                bounded_by_deadline = remaining <= base_timeout
                 per_call_timeout = min(base_timeout, remaining)
                 raw = await asyncio.wait_for(tool.execute(call.args), timeout=per_call_timeout)
             return True, truncate_output(raw, cfg.max_tool_output_chars)
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
-            if loop.time() >= deadline:
+            # 防止事件循环时钟微秒级量化导致超时提前触发时误把全局墙钟耗尽当成可重试单工具超时
+            if bounded_by_deadline or loop.time() >= deadline:
                 raise
             if attempt < max_attempts:
-                backoff = min(_jittered_backoff_s(cfg.base_backoff_s, attempt), max(0.0, deadline - loop.time()))
+                remaining_after = deadline - loop.time()
+                if remaining_after <= 0:
+                    raise
+                backoff = min(_jittered_backoff_s(cfg.base_backoff_s, attempt), remaining_after)
                 await asyncio.sleep(backoff)
                 continue
             return (
@@ -820,7 +824,7 @@ async def run_agent_loop(
         raise
 ```
 
-### 第四步：复杂度与 5 个必讲的边界测试断言
+### 4. 复杂度与 5 条核心测试断言
 
 - **时间与空间复杂度**：单轮调度器管理 $M$ 个并发工具调用的时间开销为 $O(M \log K_{\text{args}})$（来自参数键排序），总内存随消息历史线性增长 $O(\text{steps} \cdot \bar{L})$，并在工具入口截断保证单条消息有界。
 - **为什么写工具默认 `maxAttempts = 1`**：在未接入端到端幂等键之前，对写操作做客户端自动重试极易引发重复扣款或重复发信；若需重试写工具，必须叠加幂等检查点（见 [手写幂等断点恢复执行器](/questions/coding/q08-idempotent-checkpoint-runner/)）。
@@ -847,7 +851,7 @@ async def run_agent_loop(
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法只写出教科书式 while 循环和简单计数器，忽略并发副作用、取消传播、重试分类与大输出防护；高分答法先做工程澄清，再用无框架代码精准守住读写分区、Abort 穿透、分级退避、规范化死循环检测与优雅收尾。">
+<WeakStrongCompare why="平庸写法单错带崩整轮、并发执行写工具引发竞态、缺墙钟/Token 硬预算与取消透传且无输出截断；高分实现先对齐五个边界，再落地读写分区、Abort 穿透、分级退避、带 stateEpoch 的死循环检测与整轮原子提交。">
 <div slot="weak">
 
 ```ts
@@ -864,17 +868,15 @@ while (steps < 10) {
 }
 ```
 
-*面试官扣分点*：任意一个工具抛错整轮直接崩溃；并发执行两个写工具引发竞态；无墙钟和 Token 硬预算；模型卡死在重复非法参数上跑满 10 轮烧钱；无工具返回截断也无取消信号透传。
-
 </div>
 
 <div slot="strong">
 
 我会先用 1 分钟向面试官对齐读写并发边界、三重预算收尾策略、取消传播、死循环口径与截断阈值，然后把无框架循环拆成四层清晰职责：
-1. **外层生命周期守卫**：把外部 `AbortSignal` 与 `wallClockTimeoutMs` 合成根取消控制器，并在 `finally` 彻底清理定时器与监听器；
-2. **三重预算 + 优雅收尾**：每轮检查步数、累计 Token 与剩余墙钟，临界时留一轮收尾输出，并校验 `stopReason === 'max_tokens'` 防半截输出冒充完成；
-3. **规范化 Doom-Loop 检测**：对工具参数递归按键名排序后生成指纹，防止键序抖动绕过检测；
-4. **读写分离调度器**：只读工具按并发度上限扇出并仅对 `retryable` 错误做可取消指数退避，写工具严禁盲目并发与无幂等键自动重试，所有非致命错误转为带 `hint` 的结构化 JSON 按原 `tool_call_id` 顺序截断回填。
+1. **外层生命周期守卫**：合成外部 `AbortSignal` 与全局墙钟超时，对非协作工具显式 `Promise.race` 并在 `finally` 清零定时器与监听；
+2. **三重预算 + 诚实收尾**：卡死步数、累计 Token 与墙钟，临界留收尾轮且如实汇报 `budget_exhausted`，同时拦截 `stopReason === 'max_tokens'` 防截断冒充完成；
+3. **带状态纪元的 Doom-Loop 检测**：规范化参数排序算指纹防键序抖动，写工具成功后递增 `stateEpoch` 避免误杀正常的「改代码 → 跑测试」循环；
+4. **读写分离与原子提交**：只读限流并发并仅对 `retryable` 错误做 Equal Jitter 退避，写工具串行且无幂等键不自动重试，整轮落完后原子写入历史杜绝悬空 `tool_calls`。
 
 </div>
 </WeakStrongCompare>
@@ -884,7 +886,7 @@ while (steps < 10) {
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="单轮混合读写（模型同一轮吐出 1 个查库存 + 2 个扣库存写工具）"
+  shift="单轮混合读写因果顺序"
   question="你的代码把只读工具和写工具分开了，但如果模型同一轮吐出的顺序是 [写A, 读B, 写C]，先并发跑了读B再跑写A，会不会破坏模型原本期望的读写因果依赖？"
 >
 
@@ -897,7 +899,7 @@ while (steps < 10) {
 
 <FollowupItem
   round={2}
-  shift="墙钟超时但下游写操作已在服务端落库"
+  shift="超时但下游写操作已落库"
   question="如果一个写工具执行到第 8 秒时触发了全局超时被你的代码 abort 了，但下游支付或工单服务器在第 8.1 秒其实已经处理成功，客户端误以为失败怎么防止状态分裂？"
 >
 
@@ -910,7 +912,7 @@ while (steps < 10) {
 
 <FollowupItem
   round={3}
-  shift="隐性死循环（模型每次把 page 从 1 改成 2、3、4 持续空查）"
+  shift="翻页微调参数软死循环"
   question="你的 Doom-Loop 检测器是按精确 (tool, canonicalArgs) 哈希判重的，但如果模型每次把参数微调成 page=1、page=2、page=3 连续 8 轮都查回空数组，精确哈希完全抓不住，怎么升级？"
 >
 
@@ -923,7 +925,7 @@ while (steps < 10) {
 
 <FollowupItem
   round={4}
-  shift="流式交互体验（SSE 实时推送中间进度并支持用户点击“停止”）"
+  shift="SSE 流式进度与用户中途停止"
   question="线上用户不可能对着转圈等 60 秒才看到最终结果，如何把你刚写的同步返回函数改造成支持 SSE 流式输出 Token 与工具进度、且用户点停止能秒级回收资源的架构？"
 >
 

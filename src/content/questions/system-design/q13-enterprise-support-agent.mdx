@@ -27,8 +27,8 @@ relatedKnowledge:
 relatedQuestions:
   - conceptual/q01-workflow-vs-agent
   - coding/q08-idempotent-checkpoint-runner
+  - coding/q18-mcp-policy-and-dlp-gateway
   - debugging/q10-prompt-injection-exfiltration
-  - conceptual/q04-eval-pass-at-k
 relatedCases:
   - postmortems
 postmortems:
@@ -54,43 +54,43 @@ import Callout from '@components/Callout.astro';
 
 <RubricMatrix
   whiteboard60s={[
-    '先划清自治红线：资金流转与合规资格绝不交给纯自主 Agent，采用“确定性业务策略状态机 + 受限 LLM 槽位/工具提取”混合架构',
-    '报出量级与 SLA：日均 5 万单、3 倍晚高峰到达率约 1.74 单/秒、按 180 秒均长算出峰值并发约 313 路、LLM 稳态峰值约 7 QPS（分钟级脉冲约 14 QPS）、TTFT < 1.5s、单单 0.02–0.04 美元',
-    '画清安全与鉴权边界：Tool Policy Gateway 服务端强注入 tenant_id/user_id（Schema 彻底剔除主体字段），双向 DLP 脱敏 PII，锁死回复目标拆断致命三角',
-    '拆解分级退款与防漂移 HITL：不超过 20 美元且过 Policy-as-Code 自动退；超过 20 美元挂起 Durable Checkpoint + 捕获订单 ETag，主管审批恢复时重验 ETag 与实时额度',
-    '补齐账务幂等与人工无缝接管：写操作强制确定性 Idempotency-Key + Outbox 防重试双退（PM-01）；触发熔断或高危升级时带结构化诊断卡直转人工坐席',
-    '收口金融级门禁与审计：放弃单次 pass@1，强制以 pass^5 >= 0.98 + 100% 政策红线确定性断言作上线门禁，全链路策略决策与支付回执落不可篡改 WORM 审计库'
+    '划清自治红线：资金裁决绝不交给纯 ReAct，落地「确定性 Policy-as-Code 状态机 + 受限 LLM」混合架构',
+    '报量级与 SLA：日均 5 万单、晚高峰 313 并发会话、LLM 7 QPS（脉冲 14 QPS）、TTFT < 1.5s、单单 2–4 美分',
+    '锁死鉴权与 DLP：Tool Gateway 剔除主体字段改由验签 JWT 注入，双向 PII 令牌化，回复锁死原会话拆三角',
+    '画分级退款与 HITL：<= 20 美元且过滚动限额自动退；超限挂起 Durable Checkpoint + 捕获 ETag，审批恢复前重验',
+    '补齐幂等与人工交接：写操作强制 Idempotency-Key + Outbox 防双退（PM-01），升级带结构化诊断卡直转坐席',
+    '定金融门禁与审计：弃 pass@1 改强制 pass^5 >= 0.98 + 100% 红线断言，全决策与回执落不可篡改 WORM 库'
   ]}
   dimensions={[
     {
-      name: '混合策略状态机与自治边界（Hybrid Policy State Machine）',
-      l4: '把全部退款条款写入 System Prompt，让通用 ReAct Agent 自行判断资格并调用退款工具。',
-      l5: '用确定性业务状态机接管资格判定与资金流转（Policy-as-Code），保持静态工具前缀不变以保 KV Cache，同时在 Tool Policy Gateway 与状态尾部指令层按状态门控可执行工具，LLM 仅负责意图消歧、槽位抽取与共情回复。',
-      l6: '将政策规则抽离为可版本化灰度、可单测的 OPA/规则引擎，实现“新退款政策 5 分钟热发布零 Prompt 重调”，并精确界定自动闭环、审批挂起与直转人工三类路由边界。'
+      name: '混合策略状态机与自治边界',
+      l4: '把全部退款条款塞进 System Prompt，由通用 ReAct Agent 自行判断资格并调退款接口。',
+      l5: '确定性 Policy-as-Code 状态机接管资格与资金流转，保持静态工具前缀保缓存并由 Gateway 按状态门控执行。',
+      l6: '规则外置为可版本化灰度与单测的 OPA/决策引擎，实现新政策 5 分钟热发布，清晰界定自动、HITL 与直转人工边界。'
     },
     {
-      name: '致命三角拆断与服务端 RBAC 隔离（Lethal Trifecta & RBAC Isolation）',
-      l4: '在 Prompt 中强调不要泄露他人订单，把 user_id 作为工具必填参数交给模型从对话里提取后传入。',
-      l5: 'Tool Schema 彻底剔除 user_id/tenant_id，由 Tool Gateway 从验签会话 JWT 强制注入并校验订单归属；工单附件走隔离提取，禁用 Markdown 外链图片，回复锁死原会话。',
-      l6: '实施双向确定性 DLP（入模前对银行卡/手机号/身份证做可逆 Tokenization，出站阻断敏感泄露），叠加短周期 Scoped Capability Token 与防社工/注入的红队阻断测试。'
+      name: '服务端 RBAC 与致命三角拆断',
+      l4: '靠 Prompt 强调不泄露他人订单，把 user_id 留作工具入参由模型从对话提取。',
+      l5: 'Schema 彻底剔除主体字段改由验签 JWT 强注入；附件走隔离提取，禁外链 Markdown 图片，输出锁死原会话。',
+      l6: '双向确定性 DLP（入模前 PII 可逆令牌化、出站拦截外泄）叠加短周期 Scoped Token 与红队零外泄门禁。'
     },
     {
-      name: '分级 HITL 与幂等退款事务（Tiered HITL & Idempotent Refund Transactions）',
-      l4: '高金额弹窗让主管确认后直接调支付退款接口，遇网络超时在应用层自动重试。',
-      l5: '分级设定自动上限（20 美元）与 24 小时滚动累计上限；超限走 Durable Checkpoint 异步挂起释放算力，恢复提交前强校验订单 ETag 防状态漂移，退款请求强制携带确定性幂等键。',
-      l6: '设计反审批疲劳的结构化 Diff 决策卡（高亮历史退货频次、欺诈分与条款命中点）、审批 TTL 自动作废、以及基于数据库 Outbox + 支付网关唯一幂等键的端到端至多一次入账保障。'
+      name: '分级 HITL 与幂等退款事务',
+      l4: '超额弹窗让主管点确认后直接调退款接口，遇网络超时在应用层自动重试。',
+      l5: '同时校验单笔 20 美元与 24h/30d 滚动累计；超限异步挂起释放算力，恢复强检订单 ETag，支付全链路带幂等键。',
+      l6: '设计防疲劳一屏 Diff 决策卡、审批 TTL 作废机制，结合数据库 Outbox + 支付唯一幂等键确保至多一次入账。'
     },
     {
-      name: '实时延迟与单单成本控制（Latency & Cost Optimization）',
-      l4: '所有会话统一走旗舰推理模型，串行调用订单、物流与政策查询工具，未关注前缀缓存。',
-      l5: '严守 Append-Only 前缀保 85%+ KV Cache 命中，单轮只读查单/物流/历史记录并行扇出取关键路径 max，SSE 流式推进度压低感知等待，稳控单单 0.02–0.04 美元。',
-      l6: '入口按意图分层路由（常见自助查询走确定性卡片/轻量快速模型，复杂争议交强模型）；设置推理思考预算与同厂商多 Region 故障转移，绝不在对话中途跨厂商硬切击穿缓存。'
+      name: '实时延迟与单单成本控制',
+      l4: '全量会话走旗舰推理模型，串行查订单、物流与政策，未关注前缀缓存。',
+      l5: 'Append-Only 前缀保 85%+ 缓存，只读查单/物流并行扇出取关键路径 max，SSE 流式推进度，单单稳在 2–4 美分。',
+      l6: '入口按意图分层路由（自助查询走零 LLM 卡片/轻量模型），配置同厂商多 Region 容灾，严禁会话中途跨厂商碎缓存。'
     },
     {
-      name: 'pass^k 合规一致性与审计溯源（pass^k Policy Consistency & Audit）',
-      l4: '抽样 50 条工单跑一次 pass@1 叠加未校准 LLM Judge 打分，留存普通应用文本日志。',
-      l5: '离线评测采用沙箱 DB Post-State Diff 断言 + Trajectory 前置鉴权顺序校验 + pass^5 连续一致率门禁；将所有策略决策、审批人与幂等键写入防篡改审计日志。',
-      l6: '打通线上人工接管单与客诉 Trace 自动脱敏回流黄金集，对跨政策版本做 Shadow 影子对比评估资损率变化，满足 SOC2/PCI-DSS 级全链路不可抵赖稽核。'
+      name: 'pass^k 门禁与合规审计',
+      l4: '抽 50 条工单跑单次 pass@1 加未校准 LLM Judge 打分，留普通应用文本日志。',
+      l5: '沙箱 DB 终态断言 + Trajectory 顺序不变量 + pass^5 >= 0.98 门禁；决策、审批人与幂等键全入 WORM 审计库。',
+      l6: '打通人工接管与客诉 Trace 回流黄金集，跨政策版本跑 Shadow 影子对比评估资损率，满足 SOC2/PCI-DSS 稽核。'
     }
   ]}
 />
@@ -100,9 +100,9 @@ import Callout from '@components/Callout.astro';
 <AnswerLadder>
 <div slot="s30">
 
-企业级退款客服 Agent 的头号架构铁律是：**绝不让纯自主 Agent 自由裁决资金政策**。单次合规率哪怕高达 95%，连续 5 次一致率也只有 $0.95^5 \approx 77.4\%$，放到日均 5 万单的线上流量里每天就是上千笔违规资损。
+涉及真金白银的退款客服 Agent，头号铁律是**绝不让纯自主 Agent 自由裁决资金政策**——哪怕单次合规率高达 95%，连续 5 次一致率也仅剩 $0.95^5 \approx 77.4\%$，日均 5 万单下每天就是上千笔资损。
 
-正确架构是 **Hybrid Policy State Machine（确定性业务策略状态机 + 受限 LLM）**：外层由可单测的 **Policy-as-Code** 状态机与 **Tool Policy Gateway** 硬控身份鉴权、订单归属、分级退款上限（低于 20 美元自动 / 超过 20 美元主管异步 HITL）和幂等账务；LLM 只在状态机允许的狭窄围栏内做意图理解、槽位澄清、多源事实汇总与友好沟通，并由 **Durable Checkpoint + ETag 防漂移校验 + 双向 DLP + `pass^5` 门禁** 兜住生产底线。
+正确架构是 **确定性 Policy-as-Code 状态机 + 受限 LLM**：代码网关锁死身份鉴权、订单归属、单笔 20 美元与滚动限额、以及幂等退款事务；LLM 仅在状态机围栏内负责意图澄清与沟通，叠加 **Durable Checkpoint + ETag 防漂移审批 + 双向 PII 脱敏 + `pass^5` 门禁** 兜住金融底线。
 
 </div>
 
@@ -114,7 +114,7 @@ import Callout from '@components/Callout.astro';
 - **延迟预算**：同步在线聊天要求 **TTFT 小于 1.5 秒**、单轮端到端 P95 小于 6 秒。通过“只读工具单轮并行扇出（订单 + 物流 + 退款历史并发查，耗时取 $\max T_{\text{tool}}$ 而非求和）+ 轻量模型入口路由 + SSE 流式进度卡片”实现。
 - **成本模型**：静态规则前缀与精简工具集 $S_0 \approx 5{,}500\text{ tokens}$，平均 $N = 4$ 轮、每轮增量 $\Delta \approx 1{,}200\text{ tokens}$，总输入 $4 \times 5{,}500 + 6 \times 1{,}200 = 29{,}200\text{ tokens}$。严守 Append-Only 前缀保住 **85% KV Cache 命中率**（避开 [PM-02](/cases/postmortems/#pm-02)），单工单推理成本可稳控在 **0.02–0.04 美元**（月推理预算约 3 万–6 万美元，远低于同等人工坐席成本）。
 
-### 2. 混合策略状态机：把资金红线锁死在确定性代码里
+### 2. 混合策略状态机与状态门控
 
 不要把退款规则写成冗长 Prompt 祈祷模型遵守，而是显式建模确定性状态机，并实现**不破坏前缀缓存的状态门控工具执行（State-Gated Tool Execution）**——对外层 LLM 保持精简、排序冻结的静态 `tools` 前缀不变（从而保住 85% 以上的 KV Cache 命中率），同时在每轮末尾注入当前允许状态提示，并在 **Tool Policy Gateway** 硬性校验“当前状态是否允许执行该工具”（或对纯回复态直接下发 `tool_choice: "none"`）：
 
@@ -140,13 +140,13 @@ interface PolicyEvalResult {
 }
 ```
 
-### 3. 服务端 RBAC 隔离、拆断致命三角与双向 PII 脱敏
+### 3. RBAC 隔离、防外泄与双向 DLP
 
 - **彻底根除跨租户/越权访问（BOLA / IDOR）**：面向 LLM 暴露的 `get_order(order_id)` 和 `issue_refund(order_id, reason_code)` **严禁包含 `user_id`、`tenant_id` 或 `override_cap` 参数**。Tool Policy Gateway 直接从经过验签的登录态 JWT / SSO 会话上下文中提取 `PrincipalContext`，强制在数据查询与写操作层拼接 `WHERE tenant_id = ? AND owner_user_id = ?`。即使模型遭遇提示注入想查别人的订单号，网关也会直接返回 `ORDER_NOT_FOUND_IN_SCOPE`。
 - **拆断 [PM-03 致命三角](/cases/postmortems/#pm-03)**：客户上传的投诉邮件正文、物流凭证 OCR 文本等外部内容一律视为不可信数据，经过隔离提取泳道转成受限槽位；出站通道硬锁死为当前已认证用户的客服会话窗口，前端 Markdown 渲染器彻底禁用外部图片加载与自动 Link Unfurl，彻底堵死侧信道外泄。
 - **双向确定性 DLP 与 PII 令牌化（Tokenization）**：用户在对话中输入手机号、银行卡号、身份证号或邮箱时，网关在送入第三方 LLM 之前用确定性规则替换为会话内临时脱敏令牌（如 `[CARD_TOK_1]`、`[PHONE_TOK_1]`），仅在需要调内部支付/查单服务时由网关边界安全还原——既避免敏感 PII 落入模型供应商日志，又防止跨会话泄漏。
 
-### 4. 分级退款、防状态漂移 HITL 与全链路幂等账务
+### 4. 分级退款、HITL 防漂移与幂等
 
 <TradeoffMatrix
   caption="客服与退款动作四级风控路由与状态一致性保障"
@@ -276,7 +276,7 @@ interface PolicyEvalResult {
 
 <FollowupItem
   round={4}
-  shift="黑五大促 10 倍流量洪峰 + 上游旗舰模型 429 限流"
+  shift="大促 10× 洪峰 + 主模型 429"
   question="大促当天并发从 310 暴涨到 3,100，主力模型接口大面积报 429 限流、延迟飙到 20 秒。你们如何在不引发缓存崩溃和资金事故的前提下保住客服 SLA？"
 >
 

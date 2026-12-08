@@ -26,8 +26,8 @@ relatedKnowledge:
   - 05-eval-posttraining/agent-evaluation
 relatedQuestions:
   - conceptual/q05-multi-agent-vs-single
+  - conceptual/q16-agentic-search-vs-rag-and-memory
   - coding/q08-idempotent-checkpoint-runner
-  - debugging/q10-prompt-injection-exfiltration
   - system-design/q12-enterprise-coding-agent
 relatedCases:
   - deep-research-agent
@@ -55,43 +55,43 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
 
 <RubricMatrix
   whiteboard60s={[
-    '先做交互澄清与异步定界：启动前先跑 1 轮快速澄清确认范围/时间窗/受众（避免跑偏白烧 8 分钟），随后签发 job_id 切入异步执行',
-    '画出核心隔离拓扑：Lead Orchestrator（强推理模型，只持提纲与精炼证据）+ 有界并行 Search Subagents（独立短上下文 + 快速模型，就地消化 95% 原始网页噪音）',
-    '引入去重前沿与不可变 Evidence Pool：URL 规范化 + 语义查询去重防重复抓取；抓回正文落盘生成唯一 evidence_id + SHA-256 snippet_hash + 信源权威分层',
-    '补齐长程可恢复体验：Durable Event Log 持久化每步检查点并递增 seq_id，前端凭 Last-Event-ID 断点续传 SSE/WebSocket，支持中途纠偏（steer）与取消',
-    '设计预算与早停机制：整棵子代理树共享总预算，引入边际信息增益率（Novel Evidence Ratio）早停准则；报告后置 Claim-Level 蕴含核验杜绝“真链接假数字”',
-    '封死外部爬虫安全与评测闭环：纯外部无内网凭证沙箱防 SSRF 与间接注入（PM-03），内部/外部检索物理分泳道，离线以 Citation Precision + 校准 Judge（PM-06）护航'
+    '前置澄清与异步定界：先 1 轮快速澄清范围/时间窗防跑偏，再签发 job_id 切入 5–10 分钟异步执行',
+    '画并行隔离拓扑：Lead Orchestrator（强模型）+ 有界并行 Search Subagents（快模型，就地消化 95% 网页噪音）',
+    '立去重与不可变证据池：URL 规范化 + 语义去重防重复抓取，抓取即落盘唯一 evidence_id + snippet_hash + 权威分级',
+    '打通断线续传体验：Durable Event Log 写单调 seq_id，前端凭 Last-Event-ID 续传 SSE 并支持中途 steer/cancel',
+    '设预算早停与声明核验：整棵树共享费用硬上限 + 边际信息增益早停；写完后置 Claim-Level 蕴含核验治真链假数',
+    '封死安全与评测门禁：纯外部零凭证沙箱防 SSRF/注入（PM-03），以 Citation Precision + 校准 Judge（PM-06）验收'
   ]}
   dimensions={[
     {
-      name: '主编排与并行子代理隔离（Orchestrator-Worker Fan-out & Isolation）',
-      l4: '用单个 Agent 串行循环调用搜索和抓网页工具，将抓回的完整网页正文全部追加进主对话窗口后统一总结。',
-      l5: '采用 Lead Planner + 有界并行 Search Subagents（如 max 4–6 并发）物理隔离原始 HTML 噪音；Subagent 按严格结构化 Artifact Schema 上交证据，防范 PM-05 传话失真。',
-      l6: '实现两阶段“广度框架扫描 -> 缺口与数字冲突定向深挖”动态规划，建立全局 URL 规范化与语义查询去重前沿，按子任务角色实施主强子轻的模型成本分层。'
+      name: '主编排与并行子代理隔离',
+      l4: '单 Agent 串行搜抓网页，把完整 HTML 正文全部灌进主对话窗口后统一总结。',
+      l5: 'Lead Planner + 有界并行 Search Subagents（4–6 并发）隔离网页噪音，强制结构化 Artifact 上交防 PM-05。',
+      l6: '两阶段「广度扫描 → 缺口/冲突深挖」规划 + 全局 URL/语义去重前沿，按主强子轻做模型分层控本。'
     },
     {
-      name: '持久检查点与可恢复流式传输（Durable Checkpoint & Resumable Streaming）',
-      l4: '由后端单个长 HTTP 请求同步跑完 8 分钟任务再返回全文，页面刷新或网络抖动即丢失进度重头再来。',
-      l5: '任务异步入队并由 Durable Event Log 持久化阶段检查点，通过带单调 seq_id 的 SSE/WebSocket 推送进度，客户端断连凭 Last-Event-ID 追平事件不重算。',
-      l6: '支持长程运行中的双向人机协同（中途 steer 调整调研侧重、动态增删来源约束或优雅 cancel 结算已收集证据），并在 Worker 滚动发布时无缝迁移接管任务。'
+      name: '持久检查点与断点续传 SSE',
+      l4: '单个长 HTTP 请求同步跑满 8 分钟返回全文，断网或刷新即丢全部进度。',
+      l5: 'Durable Event Log 落盘阶段事件与单调 seq_id，前端凭 Last-Event-ID 断线无感续传，后端零重算。',
+      l6: '支持运行中双向控制（中途 steer 纠偏、优雅 cancel 结算已有证据），Worker 滚动发版无缝迁移接管。'
     },
     {
-      name: '结构化证据池与引用溯源（Evidence Store & Citation Grounding）',
-      l4: '让大模型在写报告时凭记忆直接拼出网页 URL 与引用编号，上线前仅检查 URL 是否返回 HTTP 200。',
-      l5: '代码层抓取即落盘结构化 Evidence Pool，为每个原文切片分配不可伪造的 evidence_id 与 SHA-256 snippet_hash，限定写手仅引用池内 ID 并保留原文逐字摘录。',
-      l6: '在写作后置独立 Claim-Level Faithfulness Verification Pass，逐条抽取含数据/日期/因果声明对照 snippet_hash 做蕴含核验，按信源权威度与发布日期自动裁决冲突。'
+      name: '不可变证据池与引用溯源',
+      l4: '由模型凭记忆直接吐 URL 与引用编号，上线仅检查链接是否返回 HTTP 200。',
+      l5: '抓取即落盘 Evidence Pool，分配不可伪造 evidence_id 与 snippet_hash；合成器仅引 ID，代码层反查渲染链接。',
+      l6: '写完后置独立 Claim-Level 蕴含核验通道，逐条对照原文摘录查数字与限定前提，按权威度与日期裁决冲突。'
     },
     {
-      name: '成本预算与边际收益早停（Cost/Budget & Diminishing-Returns Stop）',
-      l4: '固定写死搜索 15 轮或抓取 30 篇网页，简单题白烧预算、难题又搜不够，无子代理全局总费用控制。',
-      l5: '整棵 Orchestrator + Subagents 调用树共享统一 Token/费用总预算与墙钟 SLA，80% 软预算自动收拢进入最终写作；结合 Novel Evidence Ratio 实现边际收益早停。',
-      l6: '构建跨任务短时网页解析缓存与热门主题证据片段复用池，针对长篇多万字报告设计 Outline-First 分节协同与轻量一致性润色通道，兼顾质量与单单 0.35–0.90 美元成本。'
+      name: '预算控本与边际收益早停',
+      l4: '写死搜 15 轮或抓 30 篇网页，简单题白烧钱、难题搜不透，缺子代理总费用封顶。',
+      l5: '整棵子代理树共享统一总预算与墙钟 SLA（80% 软水位收拢写作），结合 Novel Evidence Ratio 边际收益早停。',
+      l6: '加跨任务热门网页解析缓存复用；万字长报走 Outline-First + 真值表分节协同，单单压至 0.35–0.90 美元。'
     },
     {
-      name: '事实忠实度评测与信源安全（Factuality Eval & Source Security）',
-      l4: '靠人工看几篇样例觉得文笔流畅就上线，直接从应用主服务器抓公网 URL 且允许网页正文混入内部数据。',
-      l5: '爬虫与解析运行在零内网凭证、禁私网 IP（防 SSRF）的纯外部沙箱，清洗隐藏 HTML/CSS 注入文本（PM-03）；离线自动检测 Citation Precision 与 Claim Coverage。',
-      l6: '对公网与企业内网混合调研实施物理双泳道隔离（外网 Subagent 零内网权限、前端禁用外链 Markdown 图片）；以专家盲评校准的原子 Rubric Judge 防范 PM-06 冗长偏置。'
+      name: '事实忠实度评测与爬虫安全',
+      l4: '人工抽看几篇觉得流畅即上线，从主业务服务器直抓公网 URL 且混读内网数据。',
+      l5: '爬虫运行在零内网凭证、禁私网 IP（防 SSRF）纯外沙箱并清洗隐藏注入（PM-03），离线测 Citation Precision。',
+      l6: '公私混合调研走物理双泳道隔离 + 零外发合成器；二值原子 Rubric Judge 每月专家盲评校准（Kappa >= 0.80）。'
     }
   ]}
 />
@@ -101,11 +101,9 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
 <AnswerLadder>
 <div slot="s30">
 
-设计支持 5–10 分钟异步执行与严格证据溯源的 Deep Research 平台，核心架构决策是**把“高噪音网页采集”与“高密度综合写作”在上下文和信任域上双重解耦**：
+5–10 分钟异步 Deep Research 平台的核心，是把**高噪音网页采集**与**高密度综合写作**在上下文和信任域上双重解耦。
 
-1. **隔离并行拓扑**：由 **Lead Orchestrator**（强推理模型）拆解子课题并动态驱动 **有界并行 Search Subagents**（短命独立上下文 + 高性价比模型），把 95% 原始 HTML/PDF 噪音锁死在子代理内部随结束销毁，仅回传带原文摘录的结构化证据包（规避 [PM-02](/cases/postmortems/#pm-02) 与 [PM-05](/cases/postmortems/#pm-05)）；
-2. **不可变 Evidence Pool + 声明级核验**：抓取即落盘生成唯一 `evidence_id` 与 `snippet_hash`，合成后置独立 Claim-Level 忠实度核验，根治“真链接 + 假数字”；
-3. **Durable Event Log + 断点续传 SSE**：彻底摆脱长连接脆弱性，支持页面刷新无缝追平、边际收益早停与外部抓取防注入隔离（[PM-03](/cases/postmortems/#pm-03)）。
+落地抓三根主线：**① Lead Orchestrator + 有界并行隔离 Search Subagents**——短命轻量模型就地消化 95% 网页噪音，只按强 Schema 上交带原文摘录的证据包（防 [PM-02](/cases/postmortems/#pm-02)/[PM-05](/cases/postmortems/#pm-05)）；**② 不可变 Evidence Pool + 后置 Claim-Level 蕴含核验**，合成器只引 `evidence_id`，根治“真链接假数字”；**③ Durable Event Log + 凭 `Last-Event-ID` 断点续传 SSE**，配合边际信息增益早停与零内网凭证防注入沙箱（[PM-03](/cases/postmortems/#pm-03)）。
 
 </div>
 
@@ -118,7 +116,7 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
   - 若塞进单主上下文：累计原文高达 375k Tokens，多轮 Prefill 既触发严重 Context Rot 又让单单成本直逼数美元、串行耗时破 12 分钟。
   - **切分为 Lead + 隔离 Subagent 后**：每个 Subagent 用高性价比模型消化约 40k 原始网页文本，只向主控上交约 1,200 Token 结构化证据包；Lead 强推理模型全程只面对 15k–25k 高信噪比证据池做 3–4 轮规划、缺口核查与报告综合，单次深度调研总推理成本可稳控在 **0.35–0.90 美元**，端到端压缩至 **3–6 分钟**。
 
-### 2. 核心子系统一：Lead Orchestrator + 并行隔离 Subagents 与去重前沿
+### 2. 并行隔离 Subagent 与去重前沿
 
 <TradeoffMatrix
   caption="Deep Research 编排层核心机制与防失效契约"
@@ -151,7 +149,7 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
   ]}
 />
 
-### 3. 核心子系统二：不可变 Evidence Pool 与 Claim-Level 忠实度核验
+### 3. 证据池与声明级忠实度核验
 
 深度报告最危险的幻觉不是“编出一个 404 链接”，而是**“贴着真实的官方文档链接，正文里却把两篇来源的数字张冠李戴”**。必须用确定性数据层硬隔离“证据存储”与“报告写作”：
 
@@ -173,7 +171,7 @@ Deep Research 是少数在工程实践中明确证明 **Orchestrator + 并行隔
 2. **ID 绑定生成与 URL 零手写**：报告合成器在正文里只能输出 `[E-024]` 引用标记，严禁自己生成或改写 URL；最终渲染阶段由确定性代码根据 `evidence_id` 查表替换成真实 URL、标题与悬停原文摘录卡片。
 3. **后置声明级核验通道（Claim-Level Verification Pass）**：初稿完成后，由独立轻量核验器逐条抽取含具体数字、发布时间、价格或强因果断言的句子，拉取所引用 `snippet_hash` 对应的原始 `verbatim_quote` 执行**蕴含校验（Entailment Check）**——凡无法被原文直接推导、或遗漏了 `scope_conditions` 限定条件的句子，自动打回局部改写或降级标注“缺乏一手来源直接佐证”。
 
-### 4. 核心子系统三：Durable Event Log 与可恢复 SSE 流式传输
+### 4. Durable Event Log 与断点续传 SSE
 
 5–10 分钟的长程作业绝不能绑定在单条 HTTP 连接或无状态 Web Pod 内存上（移动端切 Wi-Fi、用户刷新页面或服务端滚动发版都会直接中断）：
 
@@ -239,7 +237,7 @@ data: {"job_id":"job_9a1","seq":43,"section":"pricing","delta":"据官方文档 
 <FollowupChain title="面试官连环追问：融合内网、信源对抗与极致降本">
 <FollowupItem
   round={1}
-  shift="企业融合版：同时调研公开互联网与公司内部机密财报"
+  shift="公网 + 内部机密财报混合调研"
   question="大客户提出新需求：希望 Deep Research 一边搜公开互联网竞品动态，一边读取公司内部 Confluence、CRM 与未公开财报做对比分析。怎么防止公开网页里的间接注入把内部财报偷走？"
 >
 
@@ -266,7 +264,7 @@ data: {"job_id":"job_9a1","seq":43,"section":"pricing","delta":"据官方文档 
 
 <FollowupItem
   round={3}
-  shift="2 万字超长报告触碰单次输出上限与章节口径割裂"
+  shift="2 万字长报告防口径割裂"
   question="金融投研客户要求生成 2 万字、包含 80 个引用的行业深度研报，不仅远超单次 LLM max_output_tokens 上限，而且按章节拆开并行写又经常出现前言后语重复、前后数据口径打架，怎么架构？"
 >
 
@@ -280,7 +278,7 @@ data: {"job_id":"job_9a1","seq":43,"section":"pricing","delta":"据官方文档 
 
 <FollowupItem
   round={4}
-  shift="免费版用户接入，单任务成本上限砍到 0.15 美元"
+  shift="免费版预算硬砍至 0.15 美元"
   question="产品决定把 Deep Research 下放到免费版拉新，要求单次任务预算从 0.80 美元硬砍到 0.15 美元以内，你如何在不彻底退化成普通 3 秒 RAG 的前提下做降配架构？"
 >
 

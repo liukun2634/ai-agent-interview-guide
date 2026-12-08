@@ -50,7 +50,7 @@ import Callout from '@components/Callout.astro';
 下面是一条从事故窗口抽样抓出的典型执行轨迹（OTel GenAI Trace 摘要）：
 
 <TraceTimeline
-  title="故障抽样 Trace #9f2c（前缀缓存失效 + 工具参数死循环叠加，单会话燃烧 364k 全价输入 Token）"
+  title="故障抽样 Trace #9f2c（前缀缓存失效 + 工具参数死循环叠加，单会话燃烧 364.9k 全价输入 Token）"
   steps={[
     {
       step: 'Turn 1 · chat（System Prompt 头部拼入动态秒级时间戳）',
@@ -71,7 +71,7 @@ import Callout from '@components/Callout.astro';
       step: 'Turn 2 · chat（重试同一工具，全价重算 Prefill）',
       actor: 'llm',
       duration: '2.6s',
-      tokens: 'in: 16,450 | cache_read: 0 | out: 210',
+      tokens: 'in: 16,025 | cache_read: 0 | out: 210',
       status: 'warn',
       detail: '头部时间戳刷新再次击穿缓存；模型误判为瞬时错误，仅微调注释字段后再次传入 start_date="12/01/2026" 发起调用。'
     },
@@ -86,39 +86,41 @@ import Callout from '@components/Callout.astro';
       step: 'Turn 3 ~ Turn 13 · 死循环空转（无 Doom-Loop 拦截与软硬预算熔断）',
       actor: 'llm',
       duration: '58.4s',
-      tokens: '累计 in: 292,800 | cache_read: 0 | out: 2,640',
+      tokens: '累计 in: 296,725 | cache_read: 0 | out: 2,640',
       status: 'fail',
-      detail: '模型连续 11 轮在 query_billing_ledger 与空转反思间反复横跳，上下文从 18k 滚雪球膨胀至 41k，且每轮全额支付未缓存 Prefill 费用。'
+      detail: '模型连续 11 轮在 query_billing_ledger 与空转反思间反复横跳，上下文从 17.9k 滚雪球膨胀至 36.1k，且每轮全额支付未缓存 Prefill 费用。'
     },
     {
       step: 'Turn 14 · 上游网关强制断连（504 Gateway Timeout）',
       actor: 'guard',
       duration: '9.96s',
-      tokens: 'in: 41,200 | cache_read: 0 | aborted',
+      tokens: 'in: 37,925 | cache_read: 0 | aborted',
       status: 'fail',
-      detail: '累计耗时达 75.0s 触发网关墙钟上限被直接掐断，用户拿到空白报错；单次会话烧掉约 364.7k 全价输入 Token（正常热前缀基线 ~13k 等效输入的 28 倍），零有效交付。'
+      detail: '累计耗时达 75.0s 触发网关墙钟上限被直接掐断，用户拿到空白报错；单次会话烧掉约 364.9k 全价输入 Token（正常热前缀基线 ~13k 等效输入的 28 倍），零有效交付。'
     }
   ]}
 />
 
+## 面试官评估信号
+
 <SignalCard
   passBar={[
-    '先止血再排查：明确提出租户/全局预算 Kill-Switch、临时下调 max_steps 与回滚近期 Prompt/Tool 变更',
-    '基于 OTel Trace 指标做多因定界，能一眼看出该案例同时叠中工具死循环（PM-01）与 KV Cache 失效（PM-02）',
-    '能用多轮二次方输入增长公式解释为何死循环叠缓存失效会把账单放大几十倍',
-    '根治方案落在确定性 Harness 代码层（错误契约、指纹熔断、三重预算、前缀纪律），而非靠修改提示词祈祷'
+    '先止血再定界：拉下租户预算 Kill-Switch、收紧 max_steps 并核查近期发布一键回滚',
+    '用 OTel 指标定界：一眼识别本例叠中工具死循环（PM-01）与 KV Cache 击穿（PM-02）',
+    '用多轮平方级输入公式解释死循环叠缓存失效为何将单会话成本放大 28 倍',
+    '根治落在确定性代码层（错误契约、指纹熔断、三重预算、前缀纪律），绝不靠改 Prompt 祈祷'
   ]}
   differentiators={[
-    '能系统区分工具死循环、KV Cache 崩溃、子代理扇出爆炸与隐式 Reasoning Token 暴涨四种账单飙升指纹',
-    '提出 85% 软预算保留最后 1 轮“无工具强制汇总”优雅降级，避免烧完预算只给用户抛 504 空白页',
-    '强调 Doom-Loop 检测需兼顾精确参数哈希与“参数微变但错误签名无收敛”的软循环，且不误杀合法迭代（如 Coding 单测修复）',
-    '将前缀字节稳定性与最大步数回归校验固化进 CI 单测，阻断未来再次静默破缓存'
+    '精准区分死循环、缓存击穿、Subagent 扇出失控与隐式 Reasoning 暴涨四种账单指纹',
+    '设计 85% 软预算保持静态前缀不变并触发 1 轮无工具收尾总结，消灭空白 504',
+    'Doom-Loop 检测兼顾精确参数哈希与「零进展软循环」，且不误杀合法单测迭代',
+    '将前缀字节稳定性单测固化进 CI 门禁，源头阻断未来静默破缓存'
   ]}
   redFlags={[
-    '一上来就说“在 System Prompt 里加一句：失败两次就不要再重试了”',
-    '只盯业务日志里的 HTTP 500，不知道看 gen_ai.usage.cache_read.input_tokens 与 steps_per_session 分布',
-    '把所有账单暴涨归因于“模型变贵了”或“流量涨了”，没有做单会话 Token 结构拆解',
-    '提出“给循环加个无限重试加长超时”，反而让重试风暴与配额耗尽雪上加霜'
+    '一上来就说「在 System Prompt 加一句：失败两次就停止重试」',
+    '只翻 HTTP 500 业务日志，不查 cache_read 占比与 steps_per_session 分布',
+    '把账单暴涨笼统归因于流量或模型涨价，不做单会话 Token 结构拆解',
+    '提出放宽超时并加大自动重试次数，直接把故障升级成重试风暴'
   ]}
 />
 
@@ -127,15 +129,15 @@ import Callout from '@components/Callout.astro';
 <AnswerLadder>
 <div slot="s30">
 
-遇到线上 Agent 账单暴涨叠加延迟雪崩，核心处置节奏是 **「3 分钟止血 → 10 分钟 OTel 轨迹定界 → 架构级确定性免疫」**。
+面对账单暴涨叠加延迟雪崩，处置铁律是 **「3 分钟止血 → 10 分钟 OTel 定界 → 运行时架构免疫」**。
 
-首先必须用配置热更新拉下租户预算闸门、临时收紧 `max_steps` 并核查最近 2 小时的发布回滚；接着通过 OTel GenAI Span 的 `steps_per_session`、`cache_read / input_tokens`、`repeated_tool_ratio` 和 `child_span_count` 四个核心指纹，精准切分到底是 **工具重试死循环（[PM-01](/cases/postmortems/#pm-01)）**、**KV Cache 前缀崩溃（[PM-02](/cases/postmortems/#pm-02)）**、**Subagent 扇出失控** 还是 **隐式推理 Token 暴涨**（本例正是前两者叠加）；最后通过可行动错误契约、Doom-Loop 指纹熔断器、Append-Only 前缀纪律与三重硬熔断从运行时根治，绝不依赖改 Prompt 补丁。
+先通过配置热更压低租户费用上限与 `max_steps`、排查近 2 小时发布一键回滚；再拉 OTel 看板核对**步数分布、缓存命中率、重复调用比与子代理 Span 数**四组指纹，切分到底是死循环（[PM-01](/cases/postmortems/#pm-01)）、KV Cache 失效（[PM-02](/cases/postmortems/#pm-02)）、扇出失控还是推理 Token 暴涨（本例正中前两者叠加）。最终全部在代码层根治：可行动错误契约、Doom-Loop 熔断、三重软硬预算与前缀稳定性 CI 单测，绝不靠改 Prompt 打补丁。
 
 </div>
 
 <div slot="s180">
 
-### 1. Phase 1（0–5 分钟）：先止血，切断资金失血与噪声邻居扩散
+### 1. 0–5 分钟紧急止血
 
 线上烧钱事故的第一优先级永远不是“慢悠悠看懂每一行代码”，而是先把单小时失血量按住、防止异常流量打垮全集群 TPM/RPM 配额：
 
@@ -143,7 +145,7 @@ import Callout from '@components/Callout.astro';
 2. **定位并隔离异常流量源**：按 `tenant_id`、`app.prompt.version` 与 `tool.name` 聚合最近 15 分钟 Token 消耗 Top 10；若是单个工具集中报错引发全网重试，立刻在 Tool Gateway 对该工具实施快速失败（Fail-Fast 熔断）或降级为明确不可用提示。
 3. **排查近期变更一键回滚**：比对账单拐点时间与发布流水线，若刚上线过 System Prompt 修改、MCP 工具注册表变更或模型版本切换，优先执行无脑回滚验证缓存命中率与步数是否瞬间恢复。
 
-### 2. Phase 2（5–15 分钟）：用 OTel Trace 做四因精准定界
+### 2. 5–15 分钟 OTel 四因定界
 
 很多团队看到账单暴涨只猜“是不是死循环了”，但生产中至少有四类截然不同的根因都能把账单拉高 5 倍以上。应直接在 OTel 看板拉出四组核心指标对照定界（详见 [OTel GenAI 追踪规范](/knowledge/07-observability-ops/observability-and-tracing/) 与 [延迟与成本建模](/knowledge/07-observability-ops/latency-cost-reliability/)）：
 
@@ -215,7 +217,7 @@ WHERE timestamp >= NOW() - INTERVAL '30 minutes'
 GROUP BY 1 ORDER BY p99_steps DESC;
 ```
 
-### 3. Phase 3：四项架构级永久根治（让同类故障物理上不再复发）
+### 3. 四项运行时架构级根治
 
 1. **建立可行动错误契约（Actionable Error Contract）**：工具网关严禁把裸 400/500 堆栈直接喂给模型。所有错误统一封装为结构化字段：`retryable`（布尔值，4xx 校验/鉴权错为 `false`，严禁 HTTP 客户端自动重试）、`error_code`、`field_diagnostics` 以及 `suggested_next_action`，通常能在第 2 轮把 80% 以上的参数错误直接收敛：
 
@@ -256,16 +258,16 @@ GROUP BY 1 ORDER BY p99_steps DESC;
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="面试官用这道题区分“只会对着日志猜 Prompt 的调包侠”和“真正操盘过线上高并发 Agent 的系统工程师”：前者把止血寄托于改提示词，后者用 OTel 指纹精确拆因并用确定性 Harness 兜住所有资金与延迟边界。">
+<WeakStrongCompare why="平庸答法把止血寄托于改提示词、盲换小模型和调大超时（反而加剧 504 堆积与重试风暴）；高分答法先压闸止血，用 OTel 四指纹精准拆出双因叠加，并在代码层用错误契约、指纹熔断与前缀单测实现永久免疫。">
 <div slot="weak">
 
-“遇到这种情况我会先去翻应用日志看看是哪个接口报错了，然后在 System Prompt 里明确加上一条规则：‘如果同一个工具失败两次就停止调用并告知用户’。账单变贵的话我会把模型换成更便宜的小模型，再把超时时间从 60 秒调大到 180 秒防止 504 报错。”
+遇到这种情况我会先去翻应用日志看看是哪个接口报错了，然后在 System Prompt 里明确加上一条规则：「如果同一个工具失败两次就停止调用并告知用户」。账单变贵的话我会把模型换成更便宜的小模型，再临时把网关超时从 60 秒放宽到 180 秒，先把 504 降下来。
 
 </div>
 
 <div slot="strong">
 
-“先止血后定界：第一分钟下发热更新收紧全局与单会话费用上限、压低 `max_steps` 并排查近 2 小时发布回滚；紧接着拉 OTel GenAI 面板对比 `steps_per_session`、`cache_read` 占比、`repeated_tool_ratio` 和子代理 Span 数，快速定位到这是 **PM-01 死循环叠加 PM-02 前缀缓存崩溃**。永久根治全落在代码层：工具层改造成区分可重试与字段级修正指引的错误契约，Harness 挂上基于规范化参数与错误签名的 Doom-Loop 熔断器与 85% 软预算优雅收尾，修复头部动态时间戳并给前缀稳定性补上 CI 字节级单测。”
+先止血后定界：第一分钟下发热更新收紧全局与单会话费用上限、压低 `max_steps` 并排查近 2 小时发布回滚；紧接着拉 OTel GenAI 面板对比 `steps_per_session`、`cache_read` 占比、`repeated_tool_ratio` 和子代理 Span 数，快速定位到这是 **PM-01 死循环叠加 PM-02 前缀缓存崩溃**（单会话烧掉 364.9k 全价输入，达基线 28 倍）。永久根治全落在代码层：工具层改造成区分 `retryable` 与字段级修正指引的错误契约，Harness 挂上规范化指纹 Doom-Loop 熔断器与 85% 软预算优雅收尾，修复头部动态时间戳并给前缀稳定性补上 CI 字节级单测。
 
 </div>
 </WeakStrongCompare>

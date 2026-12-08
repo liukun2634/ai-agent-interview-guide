@@ -27,6 +27,7 @@ relatedQuestions:
   - conceptual/q02-context-kv-cache
   - coding/q06-bare-metal-agent-loop
   - debugging/q09-tool-loop-and-cost-spike
+  - debugging/q19-long-session-constraint-drift
 relatedCases:
   - coding-agent
   - postmortems
@@ -45,19 +46,19 @@ import FollowupItem from '@components/FollowupItem.astro';
 
 <SignalCard
   passBar={[
-    '明确区分「不可变前缀（System + Tools + 锚定硬约束）」与「可压缩对话体」，压缩绝不改写前缀区',
-    '正确实现原子消息组（Atomic Turn Group）切分，把 assistant(tool_use) 与其全部对应 tool_result 绑定为不可分割单元',
-    '采用滞回双水位批量压缩（如 80% 压到 45%）并在工具大输出入窗前先落盘为 Artifact 指针，而非逐轮头部淘汰'
+    '区分「不可变前缀（System + 锚定硬约束）」与可压缩对话体，压缩绝不改写前缀',
+    '按原子交互组切分，将 assistant(tool_calls) 与其全部 tool_result 绑定为不可分割单元',
+    '用滞回双水位批量压缩（如 80% 压到 45%）+ 大输出入窗前落盘，替代逐轮滑窗'
   ]}
   differentiators={[
-    '额外写出协议完整性校验器（validatePairing），显式断言零孤立 tool_result、零悬空 tool_use',
-    '对摘要模型超时/报错或「摘要反而比原文更长」设计确定性结构化降级兜底，确保压缩器永不拖垮主循环',
-    '把 Artifact 指针与硬约束单独保留在结构化摘要骨架里，避免多轮连续压缩造成递归失真'
+    '手写协议校验器 validatePairing，断言连续头部 system 纪律且零孤立/悬空调用',
+    '摘要模型异常或装配后体积不降反增时切有界确定性降级，压缩器永不崩或膨胀',
+    '跨多轮压缩自动继承 preservedArtifacts 指针，并对压后仍超水位输出 thrashWarning'
   ]}
   redFlags={[
-    '按消息条数或字符数直接 slice 截取后半段，刚好切在 assistant(tool_use) 和 tool_result 中间导致下游 API 报 400',
-    '每超长一轮就踢掉头部 1–2 条历史消息（逐轮滑窗），导致后续每轮历史部分 KV Cache 命中率归零（PM-02）',
-    '事后回头修改第 3 轮的旧 tool_result 做截断（In-Place Mutation），静默击穿第 3 轮之后全部已热缓存'
+    '按条数或字符数直接 slice 截取，劈开 tool_use 与 tool_result 引发 API 400（PM-08）',
+    '超长就每轮踢掉最早 1–2 条消息（逐轮滑窗），导致后续历史 KV Cache 命中归零（PM-02）',
+    '事后原地截断旧 tool_result，静默击穿该轮之后的全部热缓存'
   ]}
 />
 
@@ -66,18 +67,15 @@ import FollowupItem from '@components/FollowupItem.astro';
 <AnswerLadder>
 <div slot="s30">
 
-一个生产级上下文压缩器不是简单的「超长就删前面、调 LLM 总结」，而是严格维护**四条硬不变量**的数据结构与状态变换：
+生产级上下文压缩器不是「超长就截前面、让 LLM 总结」，而是围绕**两条硬不变量**的状态变换：**前缀 KV Cache 零扰动**，以及 **工具调用配对零撕裂**（见 [PM-02](/cases/postmortems/#pm-02) 与 [PM-08](/cases/postmortems/#pm-08)）。
 
-1. **不可变前缀锁定（Immutable Prefix Pinning）**：System Prompt、冻结工具定义与用户核心硬约束永不参与压缩改写；
-2. **入窗前大输出落盘（Pre-Append Offloading）**：大工具结果在首次写入历史前即落盘到 Artifact Store，只把紧凑预览与 `artifact://` 指针追加入历史，绝不事后原地篡改旧消息；
-3. **原子交互组边界切分（Atomic Group Partitioning）**：单个 `assistant(tool_calls)` 及其后续全部对应 `tool_result` 绑定为最小切分单元，绝不劈开制造孤立回执；
-4. **滞回双水位批量压缩（Hysteresis Batch Compaction）**：低于高水位（如 80%）原样返回吃满 KV Cache；越线时一次性将旧原子组压回低水位（如 45%），并配备摘要失败确定性降级兜底（背景原理见 [上下文工程与 KV Cache](/knowledge/03-context-memory/context-engineering/)、[PM-02](/cases/postmortems/#pm-02) 与 [PM-08](/cases/postmortems/#pm-08)）。
+实现上紧扣四招：锁定头部不可变前缀与用户硬约束；超大工具返回在**入窗前先落盘换指针**，严守 Append-Only；按 `assistant(tool_calls)` + 对应 `tool_result` 的**原子组**边界切分；采用 **80% 压到 45% 的滞回批量压缩**，并配齐摘要异常时的有界确定性降级与跨轮 Artifact 继承。
 
 </div>
 
 <div slot="s180">
 
-### 第一步：写代码前必须向面试官确认的 5 个澄清问题
+### 1. 写代码前必问的 5 个澄清问题
 
 1. **不可变前缀边界**：除了 `system` 消息与静态 `tools` 定义，用户的首轮核心硬约束（如「严禁修改公开 API」）是否也锁在不可变前缀内，确保多轮压缩永不丢失？
 2. **并发工具配对规则**：一条 `assistant` 消息可能并发包含 3 个 `tool_calls`，紧跟 3 条 `tool` 消息——切分点是否必须严格落在完整原子交互组边界，宁可多留或全压也不拆散？
@@ -99,7 +97,7 @@ import FollowupItem from '@components/FollowupItem.astro';
   └── KV 前缀命中 ──┘ └─────────────────────────── 单条结构化摘要 ──────────────────────────┘ └──── 近期推理原文完整保留 ────┘
 ```
 
-### 第二步：TypeScript 无框架完整实现
+### 2. TypeScript 无框架完整实现
 
 完整包含「入窗前大输出落盘」「原子交互组切分」「头部连续 `system` + 配对强校验器」「滞回阈值批量压缩」「跨多轮 Artifact 指针继承」与「摘要异常确定性预算兜底」六大模块：
 
@@ -336,11 +334,14 @@ export async function compactContext(
   summarizer: Summarizer,
   estimateTokens: TokenEstimator = defaultTokenEstimator
 ): Promise<CompactionResult> {
-  // 1. 分离头部不可变前缀（连续的 system 与显式 pinned 的 user 约束）
+  // 1. 分离头部不可变前缀：严格按「连续 system -> 连续 pinned user」顺序扫描，与 validatePairing 不变量对齐
   let prefixEnd = 0;
+  while (prefixEnd < messages.length && messages[prefixEnd].role === 'system') {
+    prefixEnd++;
+  }
   while (prefixEnd < messages.length) {
     const head = messages[prefixEnd];
-    if (head.role === 'system' || (head.role === 'user' && head.pinned === true)) {
+    if (head.role === 'user' && head.pinned === true) {
       prefixEnd++;
     } else {
       break;
@@ -445,6 +446,19 @@ export async function compactContext(
     );
   }
 
+  // 若极端情况下连最小降级墓碑都不比被淘汰组更短，放弃本次压缩以保住前缀 KV Cache 且绝不膨胀 Token
+  if (estimateTokens(summaryMessage) >= evictedTokens) {
+    return {
+      compacted: false,
+      prefixPreserved: true,
+      evictedGroupCount: 0,
+      beforeTokens,
+      afterTokens: beforeTokens,
+      thrashWarning: `Skipped compaction: minimal summary is not shorter than evicted tokens (${evictedTokens}).`,
+      messages,
+    };
+  }
+
   const nextMessages: ContextMessage[] = [
     ...pinnedPrefix,
     summaryMessage,
@@ -472,7 +486,7 @@ export async function compactContext(
 }
 ```
 
-### 第三步：Python 完整实现
+### 3. Python 完整实现
 
 ```python
 from __future__ import annotations
@@ -676,11 +690,14 @@ async def compact_context(
     summarizer: Summarizer,
     estimate_tokens: TokenEstimator = default_token_estimator,
 ) -> CompactionResult:
-    # 1. 锁定头部不可变前缀：严格限定 system 或显式 pinned 的 user，严禁把 assistant(tool_calls) 拆离其 tool_result
+    # 1. 锁定头部不可变前缀：严格按「连续 system -> 连续 pinned user」扫描，与 validate_pairing 不变量对齐
     prefix_end = 0
-    while prefix_end < len(messages) and (
-        messages[prefix_end].role == "system"
-        or (messages[prefix_end].role == "user" and messages[prefix_end].pinned)
+    while prefix_end < len(messages) and messages[prefix_end].role == "system":
+        prefix_end += 1
+    while (
+        prefix_end < len(messages)
+        and messages[prefix_end].role == "user"
+        and messages[prefix_end].pinned
     ):
         prefix_end += 1
 
@@ -773,6 +790,19 @@ async def compact_context(
             evicted_groups, preserved_artifacts, evicted_tokens, estimate_tokens
         )
 
+    if estimate_tokens(summary_msg) >= evicted_tokens:
+        return CompactionResult(
+            compacted=False,
+            prefix_preserved=True,
+            evicted_group_count=0,
+            before_tokens=before_tokens,
+            after_tokens=before_tokens,
+            thrash_warning=(
+                f"Skipped compaction: minimal summary is not shorter than evicted tokens ({evicted_tokens})."
+            ),
+            messages=list(messages),
+        )
+
     next_messages = [*pinned_prefix, summary_msg, *[m for g in kept_groups for m in g]]
     validate_pairing(next_messages)
 
@@ -797,7 +827,7 @@ async def compact_context(
 
 > **严格交替角色 API 适配提示（如 Anthropic Messages API）**：压缩后若 `pinnedPrefix` 尾部是 `pinned` `user` 消息、紧跟 `summaryMessage`（`user`）且 `keptGroups[0]` 也以 `user` 开头，绝不能把 `summaryMessage` 拼回 `pinnedPrefix`（否则会污染不可变前缀击穿 KV Cache），而应通过上文的 `normalizeAdjacentUsersForProvider` 仅在发送适配层合并**非 pinned** 的相邻 `user` 消息，或对 `pinnedPrefix` 与正文段之间插入由厂商原生支持的 cache breakpoint 边界。
 
-### 第四步：复杂度与 5 个必讲的边界测试用例
+### 4. 复杂度与 5 条核心边界用例
 
 - **时间与空间复杂度**：`partitionAtomicGroups`、`compactContext` 与 `validatePairing` 均为单遍线性扫描 $O(M)$（$M$ 为消息条数）；相邻两次压缩之间若有 $K$ 轮对话，单次可控 Cache Miss 的摊还开销为 $O(1/K)$。
 - **面试收尾时主动写出 5 个核心边界用例（极强加分项）**：
@@ -820,7 +850,7 @@ async def compact_context(
 - **`orphaned_tool_api_400_count == 0`**：任何工具配对校验异常都必须在发送给上游 LLM 前被本地捕获。
 - **`artifact_rehydration_rate`**：观察 Agent 调用 `read_artifact` 回读落盘数据的频率——若超过 60% 的落盘文件下一轮又立刻被全量读回，说明 `offloadCharThreshold` 设得太激进，把真正必需的摘要信息也过早清掉了。
 
-### 什么时候不该用有损 LLM 摘要压缩？
+### 何时不该用有损 LLM 摘要压缩？
 
 在**法律条款逐字核对、精确财务对账单或合规取证**等对逐字保真度零容忍的场景中，绝不能用有损自然语言摘要去替换原始单据——应当把原始文档全部存放在工作区文件中（[Files-as-Memory](/knowledge/03-context-memory/files-and-memory-systems/)），主上下文仅保留精简索引与明确引用指针，按需精确检索原文片段。
 
@@ -829,7 +859,7 @@ async def compact_context(
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法把消息数组当普通聊天字符串切片，一刀切穿 tool_use/tool_result 协议且每轮破坏前缀缓存；高分答法用入窗前落盘、原子交互组切分、滞回双水位、确定性降级与引用指针补录把上下文工程落到代码级严谨。">
+<WeakStrongCompare why="平庸写法每轮踢 1 条导致 KV Cache 连续归零，且 splice 直接切穿 tool_use/tool_result 引发 API 400、遗漏大输出入窗前落盘；高分实现以入窗前落盘、原子组切分、滞回双水位、有界降级与跨轮 Artifact 继承落地代码级严谨。">
 <div slot="weak">
 
 ```ts
@@ -842,15 +872,13 @@ function trimMessages(messages: Message[], maxTokens: number) {
 }
 ```
 
-*面试官扣分点*：每次只踢 1 条导致 KV Cache 连续归零；直接 `splice(1, 1)` 会把 `assistant(tool_use)` 删掉却把紧随其后的 `tool_result` 留在原地，直接触发模型 API 400 拒绝请求；也没有处理超大工具输出入窗前的落盘问题。
-
 </div>
 
 <div slot="strong">
 
 我的实现围绕两条不可妥协的系统不变量展开：**KV 前缀零扰动**与**工具配对零撕裂**。
 
-在写入侧，`prepareMessageForAppend` 在新消息首次进入历史前就拦截超大工具输出并落盘为 `artifact://` 指针，绝不事后原地篡改旧历史；在压缩侧，先锁死头部 `pinnedPrefix`，未越过 80% 滞回高水位直接原样返回，越线后通过 `partitionAtomicGroups` 把每条 `assistant(tool_calls)` 与其对应的全部 `tool_result` 绑定成原子块，从尾部反向保留至 45% 低水位，一次性批量摘要旧块。最后在代码层自动补录被淘汰块里的所有 `artifactRef`，为摘要模型异常或输出膨胀提供确定性降级账本，并用 `validatePairing` 强校验后再返回。
+写入侧由 `prepareMessageForAppend` 在新消息入历史前拦截超大工具输出并落盘换 `artifact://` 指针，绝不事后原地篡改旧历史；压缩侧锁死头部 `pinnedPrefix`（连续 `system` + `pinned` 硬约束），未越 80% 滞回高水位原样返回，越线后经 `partitionAtomicGroups` 按原子交互组切分、从尾部反向保留至 45% 低水位再批量摘要。代码层自动继承被淘汰组与往轮摘要的 `preservedArtifacts`，为摘要异常或输出膨胀配备有界降级兜底，经 `validatePairing` 强校验后再返回，并在压后仍超水位时产出 `thrashWarning` 防抖动重压。
 
 </div>
 </WeakStrongCompare>
@@ -860,7 +888,7 @@ function trimMessages(messages: Message[], maxTokens: number) {
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="超长任务触发第 3 次连续压缩（摘要的摘要逐渐失真）"
+  shift="连续 3 次递归摘要失真"
   question="你的代码把旧历史压成了一条 [COMPACTED_HISTORY] 消息，等再跑 15 轮触发第 2、第 3 次压缩时，上一轮的摘要又会被喂进 summarizer 做二次压缩，关键细节会不会越压越糊？"
 >
 
@@ -873,7 +901,7 @@ function trimMessages(messages: Message[], maxTokens: number) {
 
 <FollowupItem
   round={2}
-  shift="落盘细节需要按需回读（Artifact Rehydration）"
+  shift="落盘细节按需切片回读"
   question="你把 50KB 的测试日志在写入前落盘成了 artifact://log_17，结果 3 轮之后模型排查根因时真的需要看这份日志第 180 到 240 行的堆栈，怎么设计回读机制又不把整个 50KB 再次灌爆窗口？"
 >
 
@@ -886,7 +914,7 @@ function trimMessages(messages: Message[], maxTokens: number) {
 
 <FollowupItem
   round={3}
-  shift="多模态 Computer-Use 场景（消息中夹带 15 张高分辨率截图）"
+  shift="多模态截图挤爆上下文"
   question="如果这个压缩器用在浏览器/桌面 Computer-Use Agent 上，每轮工具返回都带一张 1920x1080 截图，你默认的 `content.length / 3.5` 估算器彻底失效，而且图片把窗口撑爆得极快，怎么改造？"
 >
 
@@ -899,7 +927,7 @@ function trimMessages(messages: Message[], maxTokens: number) {
 
 <FollowupItem
   round={4}
-  shift="底层切换为带 Thinking 签名块的推理模型"
+  shift="推理模型带加密 Thinking 块"
   question="如果主循环用的是支持 Interleaved Thinking 的推理模型，assistant 消息里除了 toolCalls 还有带加密签名的 thinking 块，你的压缩器能不能直接删掉旧轮次的 thinking 块省 Token？"
 >
 

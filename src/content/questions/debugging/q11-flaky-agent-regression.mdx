@@ -24,6 +24,7 @@ relatedKnowledge:
   - 05-eval-posttraining/data-flywheel-and-posttraining
 relatedQuestions:
   - conceptual/q04-eval-pass-at-k
+  - conceptual/q15-reasoning-models-and-schema-tax
   - debugging/q09-tool-loop-and-cost-spike
   - system-design/q13-enterprise-support-agent
 relatedCases:
@@ -47,24 +48,26 @@ import Callout from '@components/Callout.astro';
 
 多步 Agent 的回归之所以远比传统微服务难排查，是因为它叠加了三层非确定性：① **推理侧固有方差**（即便设置 `temperature = 0`，MoE 专家路由与 GPU 批处理浮点累加顺序仍会引入微小漂移）；② **外部动态工具噪声**（实时检索排序变动、下游接口偶发 429 或库存状态漂移）；③ **多步级联放大效应**——单步准确率从 $0.96$ 微微跌到 $0.92$（肉眼几乎看不出），在 6 步串联循环里就会把整条链路的成功率从 $0.96^6 \approx 78.3\%$ 砸穿到 $0.92^6 \approx 60.6\%$。
 
+## 面试官评估信号
+
 <SignalCard
   passBar={[
-    '拒绝凭单次试跑体感下结论，能用多试次 pass^k 与统计显著性（置信区间/成对检验）区分随机抖动与真实回归',
-    '提出 Deterministic Tool VCR（录播回放）冻结外部 API 与时钟状态，把外部环境噪声从模型行为漂移中剥离出来',
-    '不只比最终回答文本，能做跨版本的 Trajectory Diffing（工具选型、步数、Schema 报错、思考 Token 与终止原因分布）',
-    '能点出模型升级最常见的隐形回归凶手（Strict Schema 税、工具调用偏好变化、前缀缓存失效与未校准 Judge 偏置 PM-06）'
+    '拒绝凭单次重跑下结论，用多试次 pass^k 与成对检验区分随机方差与真回归',
+    '提出 Deterministic Tool VCR 冻结外部 API 与时钟，100% 隔离环境噪声',
+    '做跨版本 Trajectory Diffing（工具选型/步数/Schema 错/思考量/终止原因）',
+    '点破四大隐形回归元凶：Strict Schema 税、工具偏好偏移、缓存击穿与 Judge 偏置（PM-06）'
   ]}
   differentiators={[
-    '能定量演示 pass^k 如何把细微单步退化放大成清晰统计信号，并正确区分二值 pass^5（0/1）用成对 McNemar 检验、连续 0–5 次通过计数用 Paired Bootstrap / Wilcoxon 检验',
-    '指出上线不能用可变模型别名（如 -latest），强制锁定不可变快照 ID 并引入 Canary Shadow-Eval 与自动回滚门禁',
-    '明确点出 Tool VCR 在新模型改变探索路径时的“缓存分支失配”边界，并给出沙箱终态断言 + Shadow 流量互补解法',
-    '识别出“模型升级 + 改 Prompt 同时发版”违反控制变量法，能通过 2x2 消融矩阵快速定位单一罪魁祸首'
+    '正确匹配检验口径：二值 pass^5 用成对 McNemar，0–5 通过次数用 Paired Bootstrap / Wilcoxon',
+    '强调锁定不可变模型快照（禁用 -latest），并建 Canary Shadow-Eval 自动回滚门禁',
+    '点明 Tool VCR 遇到新模型走新路径时的 Cache Miss 边界，用冻结索引 + 沙箱终态互补',
+    '指出模型升级与改 Prompt 打包发布违反控制变量，先用 2×2 消融拆因'
   ]}
   redFlags={[
-    '说“把 temperature 设成 0 就 100% 确定可复现了”，不了解推理批处理浮点与外部环境的非确定性',
-    '盯着单次 LLM Judge 92 分坚称“离线都涨分了肯定是业务数据变难了”，未反思裁判偏置（PM-06）',
-    '用 5–10 条手工 Case 反复微调 Prompt 直到恰好全过，陷入过拟合与打地鼠循环',
-    '只看最终输出文本 Diff，完全不对比中间工具调用轨迹、Schema 校验报错率和 finish_reason 分布'
+    '声称「把 temperature 设 0 就 100% 确定可复现」，忽视推理批处理与外部噪声',
+    '盯着未校准 Judge 92 分一口咬定「离线涨分肯定是线上数据变难了」（PM-06）',
+    '拿 5–10 条手工 Case 反复改 Prompt 凑全过，陷入过拟合与打地鼠循环',
+    '只看最终输出文本 Diff，不查工具调用序列、Schema 校验报错率与 finish_reason'
   ]}
 />
 
@@ -73,13 +76,15 @@ import Callout from '@components/Callout.astro';
 <AnswerLadder>
 <div slot="s30">
 
-排查模型升级或 Prompt 改动引发的“偶发波动、难复现回归”，绝不能靠单次重跑碰运气，必须执行四步对照隔离：**① 统计定性**（用多试次 `pass^k` 与配对置信区间剥离抽样随机性）；**② 环境冻结**（用 **Deterministic Tool VCR** 锁死外部 API 返回与时钟，100% 隔离模型行为变化）；**③ 轨迹解剖**（做 **Trajectory Diffing** 与 2×2 消融，定位 Schema 税、工具偏好漂移、缓存击穿或未校准 Judge 偏置）；**④ 门禁固化**（锁定不可变模型快照 + Canary Shadow-Eval 自动回滚）。
+排查模型升级或 Prompt 改动引发的“偶发波动、难复现回归”，绝不能靠单次重跑碰运气，必须执行四步对照隔离：先做**统计定性**，用多试次 `pass^k` 与成对检验剥离随机噪音，并用 2×2 消融拆开模型与 Prompt 两个自变量。
+
+再做**环境冻结与轨迹解剖**：用 **Deterministic Tool VCR** 锁死外部返回与时钟，再靠 **Trajectory Diffing** 揪出 Schema 税、工具漏调、缓存击穿或未校准 Judge 偏置（[PM-06](/cases/postmortems/#pm-06)）；长期则靠锁定不可变快照 + Shadow 流量比对 + 灰度自动回滚兜底。
 
 </div>
 
 <div slot="s180">
 
-### 1. 第一步：用多试次 `pass^k` 与配对检验区分“真回归”与“随机噪音”
+### 1. 统计定性：`pass^k` 与成对检验
 
 在 40 条测试集上只跑 1 次，单次比例的 95% 置信区间宽度可达 $\pm 12\%$ 以上——看似“涨了 2.5%”完全可能只是掷硬币噪音。正确做法分两步：
 
@@ -92,14 +97,14 @@ $$
 
 同时对相同样本做**成对统计检验（Paired Analysis）**——注意按指标数据类型严格选用检验方法：**对每条样本的二值 `pass^5` 结果（`1 = 5/5 全过`，`0 = 至少失败 1 次`）使用 McNemar 检验**，精准抓住「旧版全过、新版失败」的净退化对；**对每条样本的 `0..5` 通过次数组内差异则使用 Paired Bootstrap 置信区间或 Wilcoxon 符号秩检验**，避免被无关题目的微弱涨分掩盖定向退化集群。
 
-### 2. 第二步：用 Deterministic Tool VCR（Record-Replay）冻结外部世界
+### 2. 环境冻结：Deterministic Tool VCR
 
 本地重跑“时好时坏”的另一半根源在于外部环境在持续漂移（检索排序微变、下游偶尔超时、业务记录状态更新）。排查模型行为回归前，必须先用 **Tool VCR 录播代理层**把环境完全冻成确定性常量：
 
 - **录制（Record）**：在线上抽样或基准环境执行时，Tool Gateway 拦截所有只读与外部依赖调用，将脱敏后的 `(tool_name, canonical_args_hash)` 映射到确定性的 `(response_body, status_code, simulated_latency)` 存入版本化磁带（Cassette），同时固化请求上下文中的虚拟系统时钟 `frozen_clock` 与初始 DB 快照。
 - **回放（Replay）**：针对同一盘磁带分别回放旧配置与新配置。一旦所有外部工具返回逐字节一致，新旧版本之间出现的所有轨迹分化与成功率下跌，就 100% 锁定在**模型权重或 Prompt/Harness 改动**本身。
 
-### 3. 第三步：Trajectory Diffing——揪出四大“模型升级隐形凶手”
+### 3. 轨迹解剖：四大隐形回归凶手
 
 下面是一组在同一盘 VCR 磁带上回放出的真实成对轨迹对比（Case `#T-104`），直观展示「为何新版未校准 Judge 涨了 4 分，线上却触发严重静默回归」：
 
@@ -185,7 +190,7 @@ $$
   ]}
 />
 
-### 4. 第四步：锁定快照、Canary Shadow-Eval 与自动回滚门禁
+### 4. 快照锁定、Shadow 与自动回滚
 
 1. **彻底禁止生产使用浮标别名**：将所有线上调用从 `model-latest` 锁定为不可变日期快照（如 `model-2026-10-15`），并要求“模型升级”与“Prompt 改造”严禁打包进同一次发布。
 2. **离线三层金字塔 + 线上 Shadow-Eval**：离线先过确定性状态/轨迹断言与 `pass^5` 门禁；上线前将 5% 真实线上脱敏流量镜像复制到 **Shadow 影子通道**（只跑推理与只读工具或 Dry-Run，不落真实写副作用），24 小时内自动对比线上真实分布下的轨迹偏离度、步数、成本与缓存命中率。
@@ -209,16 +214,16 @@ $$
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸候选人停留在手工重跑和改 Prompt 碰运气，而高分候选人用统计实验设计（pass^k + 消融）、确定性隔离（Tool VCR）、轨迹级结构化 Diff 和灰度自动回滚建立起可复制的工程排查流水线。">
+<WeakStrongCompare why="平庸答法把 temperature=0 当 100% 确定性且凭少数坏案例加 Few-Shot 刷 Judge 分数，极易过拟合打地鼠；高分答法用 2×2 消融、pass^5 配对统计检验、Tool VCR 冻结环境、轨迹级 Diff 与灰度自动回滚建立可复制的排查流水线。">
 <div slot="weak">
 
-“遇到难复现波动我会先把 temperature 调成 0，把用户反馈的几个坏案例加到测试集里反复跑，看看新模型哪里答得不好，就在 System Prompt 里针对这几个案例加上 Few-Shot 示例，直到离线 LLM Judge 分数比之前更高再上线。”
+遇到难复现波动我会先把 temperature 调成 0，把用户反馈的几个坏案例加到测试集里反复跑，看看新模型哪里答得不好，就在 System Prompt 里针对这几个案例加上 Few-Shot 示例，直到离线 LLM Judge 分数比之前更高再上线。
 
 </div>
 
 <div slot="strong">
 
-“先把‘模型升级’和‘Prompt 改动’拆开做 2×2 消融。第一步在大于等于 100 条黄金集上跑 `pass^5`（对二值 `pass^5` 做成对 McNemar 检验、对 0–5 试次计数做 Paired Bootstrap / Wilcoxon 检验），用统计方法剥离随机抖动并揪出‘旧过新挂’子集；第二步引入确定性 **Tool VCR** 冻结外部 API 返回与时钟，100% 隔离环境噪声；第三步对新旧 OTel Trace 做 **Trajectory Diffing**，依次核查 Strict Schema 报错、关键工具漏调、Reasoning 截断、Prefix Cache 失效，以及未校准 Judge 是否因冗长偏置放行了回归（PM-06）。长期靠锁定不可变模型快照、Shadow 流量轨迹比对与按租户灰度自动回滚根治。”
+先把「模型升级」和「Prompt 改动」拆开做 2×2 消融。第一步在大于等于 100 条黄金集上跑 `pass^5`（对二值 `pass^5` 做成对 McNemar 检验、对 0–5 试次计数做 Paired Bootstrap / Wilcoxon 检验），用统计方法剥离随机抖动并揪出「旧过新挂」子集；第二步引入确定性 **Tool VCR** 冻结外部 API 返回与时钟，100% 隔离环境噪声；第三步对新旧 OTel Trace 做 **Trajectory Diffing**，依次核查 Strict Schema 报错、关键工具漏调、Reasoning 截断、Prefix Cache 失效，以及未校准 Judge 是否因冗长偏置放行了回归（PM-06）。长期靠锁定不可变模型快照、Shadow 流量轨迹比对与按租户灰度自动回滚根治。
 
 </div>
 </WeakStrongCompare>

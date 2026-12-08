@@ -25,6 +25,7 @@ relatedKnowledge:
 relatedQuestions:
   - coding/q06-bare-metal-agent-loop
   - conceptual/q05-multi-agent-vs-single
+  - conceptual/q15-reasoning-models-and-schema-tax
   - system-design/q13-enterprise-support-agent
 relatedCases:
   - coding-agent
@@ -44,19 +45,19 @@ import DecisionFlow from '@components/DecisionFlow.astro';
 
 <SignalCard
   passBar={[
-    '能用「控制流归属（代码编排 vs 模型动态决策）」而非「是否接了工具」定义 Workflow 与 Agent 的本质区别',
-    '能举出至少两个「用开放式 Agent 反而劣化 SLA、成本或合规审计」的真实业务反例',
-    '能提出外层确定性状态机 + 内层受限 LLM 节点的混合工程架构'
+    '以「控制流归属（代码编排 vs 模型决策）」定义边界，而非是否接工具',
+    '给出至少两个强上开放式 Agent 反而劣化 SLA、成本或审计的业务反例',
+    '提出外层确定性状态机 + 内层受限 LLM 节点的混合架构'
   ]}
   differentiators={[
-    '给出误差复利公式（单步准确率在长链上指数衰减）与延迟/成本长尾方差的定量判据',
-    '明确提出「最小自主权原则（Principle of Minimum Autonomy）」以及从 Agent 轨迹反向编译收敛回 Workflow 的演进闭环',
-    '能界定反向边界：清楚说出在哪些环境不可穷举场景下硬写 Workflow 会触发分支组合爆炸'
+    '给出单步准确率 p^n 误差复利公式与 P99 步数长尾方差的定量判据',
+    '提出「最小自主权原则」与从 Agent 轨迹反向编译回 Workflow 的演进闭环',
+    '界定反向边界：指出环境不可穷举时硬写 Workflow 会触发分支爆炸'
   ]}
   redFlags={[
-    '泛泛回答「简单任务用 Workflow，复杂任务用 Agent」，给不出可执行的工程判据',
-    '认为「Workflow 已经过时、Agent 是终极形态」，忽视合规可复现性与 P99 延迟兜底',
-    '把「节点里调了大模型」当成 Agent，或把「给 Agent 写了个超长 Prompt 流程」误认为确定性工作流'
+    '泛泛答「简单用 Workflow，复杂用 Agent」，缺乏可执行工程判据',
+    '认为 Agent 是终极形态，忽视合规可复现性与 P99 延迟兜底',
+    '把「节点调了大模型」当 Agent，或把超长 Prompt 当确定性工作流'
   ]}
 />
 
@@ -65,15 +66,15 @@ import DecisionFlow from '@components/DecisionFlow.astro';
 <AnswerLadder>
 <div slot="s30">
 
-判断该用确定性 Workflow 还是开放式 Agent，唯一核心准则是**最小自主权原则（Principle of Minimum Autonomy）**：**只要控制流（下一步走哪条边、何时校验、何时终止）能由业务代码静态决定，就绝不把控制权让渡给模型的概率循环。**
+判断用确定性 Workflow 还是开放式 Agent，唯一核心准则是**最小自主权原则**：**只要控制流（走哪条边、何时校验、何时终止）能由代码静态决定，就绝不让渡给模型的概率循环。**
 
-两者真正的分界线不是「有没有调用 LLM 或外部工具」，而是**谁拥有状态迁移控制权**——Workflow 由确定性代码掌控 DAG/状态机，LLM 只在局部节点充当语义算子；开放式 Agent 则是让模型根据上一轮环境观测动态规划下一步动作。在**路径可枚举、SLA 严格、强合规审计或高危写操作**场景里强上开放式 Agent，会把 100% 可单测的控制逻辑降级为概率事件，同时引入长尾延迟与不可控成本（参见 [PM-01：死循环与重试风暴](/cases/postmortems/#pm-01)）。
+两者分界线不在「有没有调工具」，而在**谁掌控状态迁移**——Workflow 由代码锁死 DAG，LLM 只做局部语义算子；Agent 由模型根据环境反馈动态规划。在**路径可枚举、SLA 严苛、强合规或高危写操作**场景硬上 Agent，会把确定性逻辑降级为概率事件，叠加误差复利与长尾重试风险（见 [PM-01](/cases/postmortems/#pm-01)）。
 
 </div>
 
 <div slot="s180">
 
-### 1. 用量化模型说明：为什么「能不用 Agent 就不用」
+### 1. 量化模型：误差复利与长尾方差
 
 开放式 Agent 的隐性税来自**误差复利（Compounding Error）**与**步数重尾分布（Heavy-Tail Steps）**。
 
@@ -87,13 +88,13 @@ $$
 
 同理看**延迟与成本方差**：固定 3 步 DAG 的端到端耗时与 Token 消耗都在窄区间内可预测；而开放循环往往呈显著右偏分布——均值 4 步，但 P99 可能飙到 20 步以上，一旦工具返回模糊报错还会叠加重试风暴，瞬间打穿 P95 SLA 与租户 TPM 配额（详见 [延迟、成本与可靠性建模](/knowledge/07-observability-ops/latency-cost-reliability/)）。
 
-### 2. 三个「上开放式 Agent 反而是负优化」的典型反例
+### 2. 三类「用 Agent 反成负优化」反例
 
 - **强合规财务审批与发票核验**：标准链路是「OCR 提取 → 查 ERP 订单 → 校验税号与白名单 → 超过金额阈值转人工」。如果交给开放式 Agent，模型可能某次跳过税号核验直接放行，既无法通过审计回放，也无法向监管证明规则被 100% 强制执行。
 - **高 QPS、严苛 SLA 的在线路由/风控决策**：例如电商客服首轮意图分流或交易反欺诈预检，要求端到端 P95 延迟低于 1.5 秒。开放式 Agent 多跳思考与串行工具往返天然破坏延迟上界，远不如「确定性规则引擎 + 单次结构化分类 + 并行预取」。
 - **高危写操作与资金结算流水线**：退款入账、数据库 DDL 变更、批量外发通知等不可逆动作，每一步前置核验（身份校验、余额锁定、审批签名）必须由代码锁死顺序，绝不能指望 System Prompt 里的文字叮嘱去约束概率采样。
 
-### 3. 生产黄金范式：确定性状态机包裹受限微代理
+### 3. 混合范式：状态机包裹受限微代理
 
 真正扛过生产流量的系统很少是「纯写死脚本」或「纯自由大循环」的两个极端，而是**混合拓扑（Deterministic Shell + Bounded Micro-Agent Core）**：
 
@@ -159,7 +160,7 @@ type MicroAgentExit =
 - **确定性护栏拦截率**：外层状态机校验出的非法状态跳转与 Schema 校验失败次数，用来验证有多少潜在故障被代码兜住而没流向用户。
 - **高频路径覆盖率**：分析线上开放 Agent 的成功 Trace，如果 Top-5 固定工具序列就覆盖了超过 70% 的流量，说明这些高频路径理应被固化回确定性 Workflow。
 
-### 反向边界：什么时候「硬用确定性 Workflow」反而是灾难？
+### 反向边界：何时必须用开放式 Agent？
 
 架构克制不等于因噎废食。在 **Coding Agent 修 Bug**（见 [Coding Agent 生产案例](/cases/coding-agent/)）、**线上排障**或**开放式深度研究**场景下，模型必须先读堆栈、跑单测、看编译报错再决定改哪个文件——环境反馈空间是开放无穷的。此时硬用确定性流程图穷举所有异常分支，只会导致成百上千条脆弱的 `if/else` 胶水代码，维护成本极高且面对新错误立刻瘫痪；这才是开放式 Agent 不可替代的主场。
 
@@ -168,12 +169,10 @@ type MicroAgentExit =
 
 ## 平庸答法 vs 高分答法
 
-<WeakStrongCompare why="平庸答法停留在模糊的「简单/复杂」形容词，无法指导团队落地；高分答法从控制流归属、误差指数衰减、长尾方差与混合架构边界切入，给出可量化、可审计的工程标准。">
+<WeakStrongCompare why="平庸答法把选型偷换为主观的「简单 vs 复杂」，甚至给出「先上 Agent 再降级」的高风险路径；高分答法以控制流归属、误差复利、长尾方差与「外层状态机 + 内层微代理」给出可量化、可审计的工程标准。">
 <div slot="weak">
 
 我觉得简单、步骤固定的任务就用确定性 Workflow，比如数据清洗或者固定审批流，因为速度快、便宜、不容易出错。复杂的、需要推理和调很多工具的任务就用 Agent，因为 Agent 更智能，能自己规划步骤。我们一般先试试 Agent，如果觉得太慢或者太贵，再改成 Workflow。
-
-*面试官扣分点*：把选型标准偷换成了主观的「简单 vs 复杂」，既没说清复杂任务为什么也会在开放循环里误差复利暴跌，也没提出「外层状态机 + 内层微代理」的组合解法；甚至给出「先上 Agent 再降级」的反向高风险实践。
 
 </div>
 
@@ -193,7 +192,7 @@ type MicroAgentExit =
 <FollowupChain title="面试官连环追问：当约束条件变化时">
 <FollowupItem
   round={1}
-  shift="业务规则爆炸（分支从 5 条涨到 60 条且每周迭代）"
+  shift="规则爆炸：分支增至 60 条且周更"
   question="你前面说路径可枚举就用 Workflow，但如果业务运营规则涨到 60 条且每周都在加新特例，写死 DAG 维护成本极高，这时是不是该直接换成全自主 Agent？"
 >
 
@@ -208,7 +207,7 @@ type MicroAgentExit =
 
 <FollowupItem
   round={2}
-  shift="延迟 SLA 收紧（端到端 P95 必须低于 1.5 秒）"
+  shift="延迟 SLA 收紧：P95 < 1.5s"
   question="业务要求端到端 P95 延迟卡死在 1.5 秒以内，但回答一个问题确实需要查 3 个后台接口，开放式 Agent 循环显然超标，你打算怎么改造？"
 >
 
@@ -222,7 +221,7 @@ type MicroAgentExit =
 
 <FollowupItem
   round={3}
-  shift="金融/医疗强合规审计（要求任意历史裁决可 100% 复现）"
+  shift="强合规审计：要求 100% 复现"
   question="如果监管要求过去 6 个月任意一笔被拒绝或放行的业务，都必须能 100% 确定性复现决策链路，混合架构里哪怕只用了一小段 LLM，怎么过审计？"
 >
 
@@ -236,7 +235,7 @@ type MicroAgentExit =
 
 <FollowupItem
   round={4}
-  shift="架构演进（已经上线了开放式 Agent，如何逐步降本提稳）"
+  shift="存量演进：从 Agent 收敛回 Workflow"
   question="如果我们接手的是一个已经跑在生产上的开放式 Agent，每天跑几万次但成本高、偶发跑偏，怎么在不推倒重来的前提下向确定性 Workflow 收敛？"
 >
 
