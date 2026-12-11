@@ -3,46 +3,51 @@ import BaseLayout from '@layouts/BaseLayout.astro';
 import {
   DOMAIN_MAP,
   QUESTION_TYPES,
+  QUESTION_TYPE_COMPACT,
   extractQuestionCode,
   formatCodeLanguages,
   formatLevels,
   getAllContent,
 } from '@lib/navigation';
-import { entryHref } from '@lib/paths';
+import { entryHref, withBase } from '@lib/paths';
 
 const bundle = await getAllContent();
+const knowledgeMap = new Map(bundle.knowledge.map((k) => [k.id, k]));
 ---
 
 <BaseLayout
-  title="实战面试真题库"
-  description="覆盖概念辨析、编码手撕、线上排障与端到端系统设计四类 AI Agent 高频真题，支持自测遮罩模式与多轮追问练习。"
+  title="按面试轮次刷题库"
+  description="按概念辨析、编码手撕、线上排障与系统设计四类真实面试轮次归类的 AI Agent 高频真题库，支持自测遮罩与一跳回看核心原理。"
 >
-  <div class="mx-auto max-w-[1160px] px-4 sm:px-6 py-8 sm:py-10">
-    <header class="mb-8">
-      <div class="font-mono text-xs font-semibold uppercase tracking-wider mb-1.5" style="color: var(--accent)">
-        INTERVIEW Q&amp;A BANK · 4 QUESTION ARCHETYPES
-      </div>
+  <div class="mx-auto max-w-[1080px] px-4 sm:px-6 py-8 sm:py-10">
+    <header class="pb-6 mb-7 border-b" style="border-color: var(--border-subtle)">
       <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight m-0 mb-2" style="color: var(--text-primary)">
-        高频实战真题库
+        按面试轮次刷题库（{bundle.questions.length} 题）
       </h1>
       <p class="text-sm leading-relaxed m-0 max-w-2xl" style="color: var(--text-secondary)">
-        每道题均包含 30 秒定调 → 3 分钟深度展开 → 生产边界与反例、平庸 vs 高分答法对照以及条件变化追问链；进入题目页可开启「自测遮罩」进行模拟口述。
+        专为考前专项突击与模拟口述整理：每题包含 30 秒定调 → 3 分钟深度展开、平庸/高分对照、连环追问与自测遮罩。想先按模块系统学原理，请看 <a href={withBase('/knowledge/')} class="font-semibold underline underline-offset-2" style="color: var(--accent)">8 大学习模块</a>。
       </p>
 
-      <div class="mt-4 flex flex-wrap gap-2">
-        {QUESTION_TYPES.map((qt) => (
-          <a
-            href={`#type-${qt.id}`}
-            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium"
-            style="border-color: var(--border-subtle); background-color: var(--bg-surface); color: var(--text-secondary)"
-          >
-            {qt.label}
-          </a>
-        ))}
-      </div>
+      <nav class="mt-4 flex flex-wrap gap-1.5" aria-label="面试题型锚点">
+        {QUESTION_TYPES.map((qt) => {
+          const count = bundle.questions.filter((q) => q.data.questionType === qt.id).length;
+          return (
+            <a
+              href={`#type-${qt.id}`}
+              class="qt-chip inline-flex items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium"
+            >
+              <span class:list={['qtype-pill', `qtype-pill--${qt.id}`]}>
+                {QUESTION_TYPE_COMPACT[qt.id]}
+              </span>
+              <span>{qt.label}</span>
+              <span class="font-mono text-[11px]" style="color: var(--text-muted)">{count}</span>
+            </a>
+          );
+        })}
+      </nav>
     </header>
 
-    <div class="space-y-8">
+    <div class="space-y-7">
       {QUESTION_TYPES.map((qt) => {
         const items = bundle.questions
           .filter((q) => q.data.questionType === qt.id)
@@ -50,59 +55,84 @@ const bundle = await getAllContent();
         return (
           <section
             id={`type-${qt.id}`}
-            class="scroll-mt-[84px] surface-card p-5 sm:p-6"
+            class="scroll-mt-[84px] surface-card overflow-hidden"
           >
-            <div class="flex flex-wrap items-start justify-between gap-3 pb-4 mb-4 border-b" style="border-color: var(--border-subtle)">
-              <div>
-                <h2 class="text-lg sm:text-xl font-bold m-0" style="color: var(--text-primary)">
+            <div class="qt-head flex flex-wrap items-baseline justify-between gap-2 px-5 py-3.5 border-b" style="border-color: var(--border-subtle)">
+              <div class="flex flex-wrap items-baseline gap-2.5">
+                <span class:list={['qtype-pill', `qtype-pill--${qt.id}`]}>
+                  {QUESTION_TYPE_COMPACT[qt.id]}
+                </span>
+                <h2 class="text-base sm:text-lg font-bold m-0" style="color: var(--text-primary)">
                   {qt.label}
                 </h2>
-                <p class="text-xs sm:text-sm m-0 mt-1" style="color: var(--text-muted)">
+                <span class="text-xs" style="color: var(--text-muted)">
                   {qt.description}
-                </p>
+                </span>
               </div>
-              <span class="font-mono text-xs" style="color: var(--text-muted)">
-                {items.length} 道真题
+              <span class="font-mono text-xs shrink-0" style="color: var(--text-muted)">
+                {items.length} 题
               </span>
             </div>
 
             {items.length > 0 ? (
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div class="divide-y" style="border-color: var(--border-subtle)">
                 {items.map((entry) => {
                   const qCode = extractQuestionCode(entry.id, entry.data.order);
                   const lvl = formatLevels(entry.data.targetLevels);
                   const codeLangs = formatCodeLanguages(entry.data.codeLanguages);
+                  const primaryKnowledgeId = entry.data.relatedKnowledge?.[0];
+                  const primaryKnowledge = primaryKnowledgeId ? knowledgeMap.get(primaryKnowledgeId) : undefined;
+                  const domainMeta = DOMAIN_MAP[entry.data.domain];
+
                   return (
-                    <a
-                      href={entryHref('questions', entry.id)}
-                      class="rounded-xl border p-4 block transition-colors hover:border-[var(--accent-border)]"
-                      style="border-color: var(--border-subtle); background-color: var(--bg-page)"
-                    >
-                      <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                        <div class="flex items-center gap-2">
+                    <div class="q-row px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <a
+                        href={entryHref('questions', entry.id)}
+                        class="q-row-main flex-1 min-w-0 block"
+                      >
+                        <div class="flex flex-wrap items-center gap-2 mb-1">
                           <span class="progress-dot" data-progress-dot={`questions/${entry.id}`}></span>
-                          <span class="index-num text-xs" style="color: var(--accent)">{qCode}</span>
-                          <span class="text-[11px]" style="color: var(--text-muted)">
-                            {DOMAIN_MAP[entry.data.domain]?.shortLabel ?? entry.data.domain}
-                          </span>
+                          <span class="index-num text-xs shrink-0" style="color: var(--accent)">{qCode}</span>
+                          <h3 class="text-sm sm:text-[15px] font-bold m-0" style="color: var(--text-primary)">
+                            {entry.data.title}
+                          </h3>
                         </div>
+                        <p class="text-xs leading-relaxed m-0 line-clamp-2 pl-6" style="color: var(--text-secondary)">
+                          {entry.data.summary}
+                        </p>
+                      </a>
+
+                      <div class="flex flex-wrap sm:flex-col sm:items-end justify-between gap-1.5 shrink-0 pl-6 sm:pl-0">
                         <div class="flex items-center gap-1.5">
                           {codeLangs && <span class="meta-chip meta-chip--code">{codeLangs}</span>}
                           {lvl && <span class="meta-chip meta-chip--mono">{lvl}</span>}
+                          <span class="font-mono text-[11px]" style="color: var(--text-muted)">
+                            {entry.data.estimatedMinutes}m
+                          </span>
                         </div>
+                        {primaryKnowledge ? (
+                          <a
+                            href={entryHref('knowledge', primaryKnowledge.id)}
+                            class="principle-backlink text-[11px] font-medium"
+                            title={`先读对应原理：${primaryKnowledge.data.title}`}
+                          >
+                            原理：{primaryKnowledge.data.shortTitle ?? primaryKnowledge.data.title} →
+                          </a>
+                        ) : domainMeta ? (
+                          <a
+                            href={withBase(`/knowledge/#domain-${domainMeta.id}`)}
+                            class="principle-backlink text-[11px] font-medium"
+                          >
+                            模块：{domainMeta.num} {domainMeta.shortLabel} →
+                          </a>
+                        ) : null}
                       </div>
-                      <h3 class="text-sm sm:text-[15px] font-bold m-0 mb-1" style="color: var(--text-primary)">
-                        {entry.data.title}
-                      </h3>
-                      <p class="text-xs leading-relaxed m-0 line-clamp-2" style="color: var(--text-secondary)">
-                        {entry.data.summary}
-                      </p>
-                    </a>
+                    </div>
                   );
                 })}
               </div>
             ) : (
-              <p class="text-xs m-0" style="color: var(--text-muted)">
+              <p class="text-xs p-5 m-0" style="color: var(--text-muted)">
                 该题型真题正在装配中。
               </p>
             )}
@@ -112,3 +142,47 @@ const bundle = await getAllContent();
     </div>
   </div>
 </BaseLayout>
+
+<style>
+  .qt-chip {
+    border-color: var(--border-subtle);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    text-decoration: none;
+    transition: border-color 0.14s ease, color 0.14s ease;
+  }
+  .qt-chip:hover {
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+  }
+
+  .qt-head {
+    background-color: var(--bg-subtle);
+  }
+
+  .q-row {
+    border-color: var(--border-subtle);
+    transition: background-color 0.12s ease;
+  }
+  .q-row:hover {
+    background-color: var(--bg-subtle);
+  }
+
+  .q-row-main {
+    text-decoration: none;
+  }
+  .q-row-main:hover h3 {
+    color: var(--accent);
+  }
+
+  .principle-backlink {
+    color: var(--text-muted);
+    text-decoration: none;
+    transition: color 0.12s ease;
+  }
+  .principle-backlink:hover {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+</style>

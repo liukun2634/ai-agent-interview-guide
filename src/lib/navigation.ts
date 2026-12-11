@@ -67,6 +67,8 @@ export interface NavItem {
   estimatedMinutes: number;
   domain?: DomainId;
   questionType?: QuestionType;
+  code?: string;
+  typeBadge?: string;
 }
 
 export interface SidebarGroup {
@@ -77,6 +79,22 @@ export interface SidebarGroup {
   collection: CollectionKey;
   href: string;
   items: NavItem[];
+  questions?: NavItem[];
+}
+
+export interface DomainUnit extends DomainMeta {
+  href: string;
+  knowledge: CollectionEntry<'knowledge'>[];
+  questions: CollectionEntry<'questions'>[];
+  postmortems: Array<PostmortemMeta & { href: string }>;
+}
+
+export interface CrossTrackLink {
+  code: string;
+  title: string;
+  badge: string;
+  badgeKind: 'knowledge' | QuestionType;
+  href: string;
 }
 
 export interface AllContentBundle {
@@ -338,6 +356,113 @@ export function getDomainSummaries(bundle: AllContentBundle): DomainSummary[] {
   });
 }
 
+export const QUESTION_TYPE_COMPACT: Record<QuestionType, string> = {
+  conceptual: '概念',
+  coding: '手撕',
+  debugging: '排障',
+  'system-design': '设计',
+};
+
+const QUESTION_TYPE_RANK: Record<QuestionType, number> = {
+  conceptual: 0,
+  coding: 1,
+  debugging: 2,
+  'system-design': 3,
+};
+
+function sortQuestionsForDomain(
+  items: CollectionEntry<'questions'>[]
+): CollectionEntry<'questions'>[] {
+  return [...items].sort((a, b) => {
+    const ra = QUESTION_TYPE_RANK[a.data.questionType] ?? 99;
+    const rb = QUESTION_TYPE_RANK[b.data.questionType] ?? 99;
+    return ra !== rb ? ra - rb : a.data.order - b.data.order;
+  });
+}
+
+export function getDomainUnits(bundle: AllContentBundle): DomainUnit[] {
+  const publishedPMs = new Map(
+    getPublishedPostmortems(bundle).map((pm) => [pm.id, pm])
+  );
+
+  return DOMAINS.map((domain) => {
+    const knowledge = bundle.knowledge
+      .filter((k) => k.data.domain === domain.id)
+      .sort((a, b) => a.data.order - b.data.order);
+    const questions = sortQuestionsForDomain(
+      bundle.questions.filter((q) => q.data.domain === domain.id)
+    );
+
+    const pmIds = new Set<PostmortemId>();
+    for (const k of knowledge) {
+      for (const pm of k.data.postmortems ?? []) pmIds.add(pm as PostmortemId);
+    }
+    for (const q of questions) {
+      for (const pm of q.data.postmortems ?? []) pmIds.add(pm as PostmortemId);
+    }
+    const postmortems = Array.from(pmIds)
+      .sort()
+      .map((id) => publishedPMs.get(id))
+      .filter((pm): pm is PostmortemMeta & { href: string } => Boolean(pm));
+
+    const firstEntry = knowledge[0];
+    const href = firstEntry
+      ? entryHref('knowledge', firstEntry.id)
+      : withBase(`/knowledge/#domain-${domain.id}`);
+
+    return {
+      ...domain,
+      firstSlug: firstEntry ? firstEntry.id : domain.firstSlug,
+      href,
+      knowledge,
+      questions,
+      postmortems,
+    };
+  });
+}
+
+export function getCrossTrackLinks(
+  collection: CollectionKey,
+  refs: {
+    relatedKnowledge?: string[];
+    relatedQuestions?: string[];
+  },
+  bundle: AllContentBundle
+): CrossTrackLink[] {
+  const links: CrossTrackLink[] = [];
+
+  if (collection === 'knowledge' || collection === 'cases') {
+    const qMap = new Map(bundle.questions.map((q) => [q.id, q]));
+    for (const id of refs.relatedQuestions ?? []) {
+      const q = qMap.get(id);
+      if (!q) continue;
+      links.push({
+        code: extractQuestionCode(q.id, q.data.order),
+        title: q.data.shortTitle ?? q.data.title,
+        badge: QUESTION_TYPE_COMPACT[q.data.questionType] ?? '真题',
+        badgeKind: q.data.questionType,
+        href: entryHref('questions', q.id),
+      });
+    }
+  } else if (collection === 'questions') {
+    const kMap = new Map(bundle.knowledge.map((k) => [k.id, k]));
+    for (const id of refs.relatedKnowledge ?? []) {
+      const k = kMap.get(id);
+      if (!k) continue;
+      const d = DOMAIN_MAP[k.data.domain];
+      links.push({
+        code: d?.num ?? '原理',
+        title: k.data.shortTitle ?? k.data.title,
+        badge: '原理精讲',
+        badgeKind: 'knowledge',
+        href: entryHref('knowledge', k.id),
+      });
+    }
+  }
+
+  return links;
+}
+
 function toNavItem<K extends CollectionKey>(
   collection: K,
   entry: CollectionEntry<K>
@@ -359,6 +484,8 @@ function toNavItem<K extends CollectionKey>(
     const q = entry as CollectionEntry<'questions'>;
     base.domain = q.data.domain;
     base.questionType = q.data.questionType;
+    base.code = extractQuestionCode(q.id, q.data.order);
+    base.typeBadge = QUESTION_TYPE_COMPACT[q.data.questionType];
   }
   return base;
 }
@@ -382,6 +509,10 @@ export function buildSidebarGroups(bundle: AllContentBundle): SidebarGroup[] {
       .filter((k) => k.data.domain === domain.id)
       .sort((a, b) => a.data.order - b.data.order)
       .map((e) => toNavItem('knowledge', e));
+    const questions = sortQuestionsForDomain(
+      bundle.questions.filter((q) => q.data.domain === domain.id)
+    ).map((e) => toNavItem('questions', e));
+
     groups.push({
       id: `domain-${domain.id}`,
       label: `${domain.num} · ${domain.shortLabel}`,
@@ -390,6 +521,7 @@ export function buildSidebarGroups(bundle: AllContentBundle): SidebarGroup[] {
       collection: 'knowledge',
       href: withBase(`/knowledge/#domain-${domain.id}`),
       items,
+      questions,
     });
   }
 
@@ -401,21 +533,6 @@ export function buildSidebarGroups(bundle: AllContentBundle): SidebarGroup[] {
       collection: 'cases',
       href: withBase('/cases/'),
       items: bundle.cases.map((e) => toNavItem('cases', e)),
-    });
-  }
-
-  for (const qt of QUESTION_TYPES) {
-    const items = bundle.questions
-      .filter((q) => q.data.questionType === qt.id)
-      .sort((a, b) => a.data.order - b.data.order)
-      .map((e) => toNavItem('questions', e));
-    groups.push({
-      id: `qtype-${qt.id}`,
-      label: `真题 · ${qt.shortLabel}`,
-      shortLabel: qt.shortLabel,
-      collection: 'questions',
-      href: withBase(`/questions/#type-${qt.id}`),
-      items,
     });
   }
 

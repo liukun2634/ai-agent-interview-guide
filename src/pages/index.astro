@@ -2,18 +2,19 @@
 import BaseLayout from '@layouts/BaseLayout.astro';
 import HomepageVisualMap from '@components/HomepageVisualMap.astro';
 import {
-  DOMAINS,
   QUESTION_TYPES,
+  QUESTION_TYPE_COMPACT,
   extractQuestionCode,
-  formatCodeLanguages,
   getAllContent,
   getDomainSummaries,
+  getDomainUnits,
   getPublishedPostmortems,
 } from '@lib/navigation';
 import { entryHref, withBase } from '@lib/paths';
 
 const bundle = await getAllContent();
 const domainSummaries = getDomainSummaries(bundle);
+const domainUnits = getDomainUnits(bundle);
 
 const totalKnowledge = bundle.knowledge.length;
 const totalQuestions = bundle.questions.length;
@@ -43,21 +44,11 @@ const cheatHref = cheatGuide
   ? entryHref('guides', cheatGuide.id)
   : withBase('/guides/');
 
-const syllabusDomains = DOMAINS.map((domain) => ({
-  ...domain,
-  chapters: bundle.knowledge
-    .filter((k) => k.data.domain === domain.id)
-    .sort((a, b) => a.data.order - b.data.order),
-}));
-
-const questionGroups = QUESTION_TYPES.map((qt) => {
-  const items = bundle.questions
-    .filter((q) => q.data.questionType === qt.id)
-    .sort((a, b) => a.data.order - b.data.order);
+const roundSummaries = QUESTION_TYPES.map((qt) => {
+  const items = bundle.questions.filter((q) => q.data.questionType === qt.id);
   return {
     ...qt,
-    total: items.length,
-    preview: items.slice(0, 3),
+    count: items.length,
     href: withBase(`/questions/#type-${qt.id}`),
   };
 });
@@ -65,18 +56,18 @@ const questionGroups = QUESTION_TYPES.map((qt) => {
 
 <BaseLayout
   title="AI Agent 工程面试指南 · 从运行时循环到生产系统设计"
-  description="面向 AI 应用工程师与 Agent 架构师的开源工程面试知识库：18 篇核心知识精讲、20 道实战真题、3 个生产案例与 8 类线上故障复盘。"
+  description="面向 AI 应用工程师与 Agent 架构师的开源工程面试知识库：8 大模块覆盖 18 篇核心原理精讲、20 道实战真题、3 个生产案例与 8 类线上故障复盘。"
   isHome={true}
 >
-  <div class="mx-auto max-w-[1060px] px-4 sm:px-6">
-    <!-- Minimal, Learning-First Hero -->
-    <section class="pt-9 pb-8 sm:pt-12 sm:pb-10 border-b" style="border-color: var(--border-subtle)">
+  <div class="mx-auto max-w-[1080px] px-4 sm:px-6">
+    <!-- Compact, Learning-First Hero -->
+    <section class="pt-9 pb-8 sm:pt-11 sm:pb-9 border-b" style="border-color: var(--border-subtle)">
       <h1 class="text-2xl sm:text-4xl font-extrabold tracking-tight leading-[1.2] m-0 mb-3" style="color: var(--text-primary)">
         AI Agent 工程面试指南
       </h1>
 
       <p class="text-sm sm:text-base leading-relaxed m-0 mb-6 max-w-2xl" style="color: var(--text-secondary)">
-        面向中高级与架构师面试的开源实战手册：覆盖运行时循环、MCP 与 CodeAct、KV Cache、多智能体、安全沙箱、pass^k 评测与系统设计——共 {totalKnowledge} 篇知识精讲、{totalQuestions} 道真题与 {postmortemList.length} 类故障复盘。
+        面向中高级与架构师面试的开源实战手册：按 <strong style="color: var(--text-primary)">8 大工程模块</strong>组织，每个模块同屏直达<strong style="color: var(--text-primary)">底层原理精讲</strong>（{totalKnowledge} 篇）与<strong style="color: var(--text-primary)">配套面试真题</strong>（{totalQuestions} 题），也可按面试轮次专项刷题。
       </p>
 
       <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
@@ -92,7 +83,7 @@ const questionGroups = QUESTION_TYPES.map((qt) => {
           href={withBase('/questions/')}
           class="hero-cta-secondary inline-flex items-center gap-1.5 rounded-lg border px-4 py-2.5 text-sm font-semibold"
         >
-          <span>直达 {totalQuestions} 道实战真题</span>
+          <span>按轮刷 {totalQuestions} 道真题</span>
         </a>
 
         <a
@@ -111,9 +102,9 @@ const questionGroups = QUESTION_TYPES.map((qt) => {
       <!-- Quiet Single-Line Quick Links -->
       <nav class="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs" style="color: var(--text-muted)" aria-label="快捷入口">
         <span>快捷路径：</span>
-        <a href={sprintHref} class="quick-link">7 天核心速通</a>
+        <a href={sprintHref} class="quick-link">7 天速通</a>
         <span aria-hidden="true">·</span>
-        <a href={deepHref} class="quick-link">30 天系统攻坚</a>
+        <a href={deepHref} class="quick-link">30 天攻坚</a>
         <span aria-hidden="true">·</span>
         <a href={cheatHref} class="quick-link">考前 15 分钟速查</a>
         <span aria-hidden="true">·</span>
@@ -123,162 +114,217 @@ const questionGroups = QUESTION_TYPES.map((qt) => {
       </nav>
     </section>
 
-    <!-- Section 1: Immediate Book-Style Chapter Syllabus (Above the Fold) -->
-    <section class="py-8 sm:py-10 border-b" style="border-color: var(--border-subtle)" aria-labelledby="syllabus-heading">
-      <div class="flex items-baseline justify-between gap-3 mb-6">
+    <!-- Section 1: Unified 8 Engineering Modules (Principles + Paired Interview Questions, 1-Click Direct) -->
+    <section class="py-8 sm:py-10 border-b" style="border-color: var(--border-subtle)" aria-labelledby="modules-heading">
+      <div class="flex flex-wrap items-baseline justify-between gap-3 mb-5">
         <div>
-          <h2 id="syllabus-heading" class="text-lg sm:text-xl font-bold tracking-tight m-0" style="color: var(--text-primary)">
-            核心知识目录 · 点击即学
+          <h2 id="modules-heading" class="text-lg sm:text-xl font-bold tracking-tight m-0" style="color: var(--text-primary)">
+            8 大学习模块 · 原理与真题一跳直达
           </h2>
           <p class="text-xs sm:text-sm m-0 mt-1" style="color: var(--text-muted)">
-            按 8 大工程模块循序展开，每篇包含底层机制、裸写代码与生产权衡
+            左栏学底层机制与架构取舍，右栏直接刷该模块对应面试真题（附 30s→3min 答法与自测遮罩）
           </p>
         </div>
         <a href={withBase('/knowledge/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
-          完整介绍 →
+          模块详览 →
         </a>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-7">
-        {syllabusDomains.map((domain) => (
-          <div class="syllabus-group">
-            <div class="flex items-baseline gap-2.5 pb-2 mb-2 border-b" style="border-color: var(--border-subtle)">
-              <span class="index-num text-xs" style="color: var(--accent)">{domain.num}</span>
-              <h3 class="text-sm font-bold m-0" style="color: var(--text-primary)">
-                {domain.label}
-              </h3>
-            </div>
-            <ul class="m-0 p-0 list-none space-y-0.5">
-              {domain.chapters.map((chapter) => (
-                <li>
+      <div class="space-y-3.5">
+        {domainUnits.map((unit) => (
+          <article class="module-unit surface-card overflow-hidden">
+            <!-- Module Header Strip -->
+            <div class="module-head flex flex-wrap items-baseline justify-between gap-2 px-4 sm:px-5 py-3 border-b" style="border-color: var(--border-subtle)">
+              <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                <span class="index-num text-xs" style="color: var(--accent)">{unit.num}</span>
+                <h3 class="text-sm sm:text-[15px] font-bold m-0" style="color: var(--text-primary)">
+                  {unit.label}
+                </h3>
+                <span class="hidden sm:inline text-xs truncate" style="color: var(--text-muted)">
+                  — {unit.tagline}
+                </span>
+              </div>
+
+              <div class="flex items-center gap-2 shrink-0">
+                {unit.postmortems.slice(0, 2).map((pm) => (
                   <a
-                    href={entryHref('knowledge', chapter.id)}
-                    class="syllabus-link flex items-baseline justify-between gap-3 py-1.5 px-2 -mx-2 rounded-md"
+                    href={pm.href}
+                    class="pm-micro-link font-mono"
+                    title={`${pm.id}：${pm.title}`}
                   >
-                    <span class="text-sm font-medium" style="color: var(--text-primary)">
-                      {chapter.data.shortTitle ?? chapter.data.title}
-                    </span>
-                    <span class="font-mono text-[11px] shrink-0" style="color: var(--text-muted)">
-                      {chapter.data.estimatedMinutes}m
-                    </span>
+                    {pm.id}
                   </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
-    </section>
-
-    <!-- Section 2: Practical Interview Q&A + Production Cases & Postmortems -->
-    <section class="py-8 sm:py-10 border-b" style="border-color: var(--border-subtle)">
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-        <!-- Left 7 cols: 4 Interview Round Groups -->
-        <div class="lg:col-span-7">
-          <div class="flex items-baseline justify-between gap-3 mb-5">
-            <div>
-              <h2 class="text-lg sm:text-xl font-bold tracking-tight m-0" style="color: var(--text-primary)">
-                实战面试真题（{totalQuestions} 题）
-              </h2>
-              <p class="text-xs sm:text-sm m-0 mt-1" style="color: var(--text-muted)">
-                每题附 30s→3min 阶梯答法、平庸/高分对照、连环追问与自测遮罩
-              </p>
+                ))}
+                <span class="font-mono text-[11px]" style="color: var(--text-muted)">
+                  {unit.knowledge.length} 精讲 · {unit.questions.length} 真题
+                </span>
+              </div>
             </div>
-            <a href={withBase('/questions/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
-              全部真题 →
-            </a>
-          </div>
 
-          <div class="space-y-5">
-            {questionGroups.map((group) => (
-              <div>
-                <div class="flex items-baseline justify-between gap-2 pb-1.5 mb-1.5 border-b" style="border-color: var(--border-subtle)">
-                  <h3 class="text-xs font-bold uppercase tracking-wide m-0" style="color: var(--text-muted)">
-                    {group.label} · {group.total} 题
-                  </h3>
-                  <a href={group.href} class="text-xs font-medium" style="color: var(--accent)">
-                    查看全部 →
-                  </a>
-                </div>
+            <!-- 2-Column Unified Body: Left = Principles, Right = Paired Questions -->
+            <div class="grid grid-cols-1 md:grid-cols-12">
+              <!-- Left 5 cols: Principles -->
+              <div class="md:col-span-5 px-4 sm:px-5 py-3.5 md:border-r" style="border-color: var(--border-subtle)">
+                <div class="col-kicker mb-1.5">原理精讲</div>
                 <ul class="m-0 p-0 list-none space-y-0.5">
-                  {group.preview.map((q) => {
+                  {unit.knowledge.map((chapter) => (
+                    <li>
+                      <a
+                        href={entryHref('knowledge', chapter.id)}
+                        class="unit-link flex items-center justify-between gap-2.5 py-1.5 px-2 -mx-2 rounded-md"
+                      >
+                        <span class="flex items-center gap-2 min-w-0">
+                          <span class="progress-dot" data-progress-dot={`knowledge/${chapter.id}`}></span>
+                          <span class="text-sm font-medium truncate" style="color: var(--text-primary)">
+                            {chapter.data.shortTitle ?? chapter.data.title}
+                          </span>
+                        </span>
+                        <span class="font-mono text-[11px] shrink-0" style="color: var(--text-muted)">
+                          {chapter.data.estimatedMinutes}m
+                        </span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <!-- Right 7 cols: Paired Interview Questions -->
+              <div class="md:col-span-7 px-4 sm:px-5 py-3.5 border-t md:border-t-0" style="border-color: var(--border-subtle)">
+                <div class="col-kicker mb-1.5">配套面试真题</div>
+                <ul class="m-0 p-0 list-none space-y-0.5">
+                  {unit.questions.map((q) => {
                     const qCode = extractQuestionCode(q.id, q.data.order);
-                    const langs = formatCodeLanguages(q.data.codeLanguages);
+                    const qBadge = QUESTION_TYPE_COMPACT[q.data.questionType];
                     return (
                       <li>
                         <a
                           href={entryHref('questions', q.id)}
-                          class="syllabus-link flex items-baseline gap-2.5 py-1.5 px-2 -mx-2 rounded-md"
+                          class="unit-link flex items-center gap-2 py-1.5 px-2 -mx-2 rounded-md"
                         >
+                          <span class="progress-dot" data-progress-dot={`questions/${q.id}`}></span>
                           <span class="index-num text-xs w-7 shrink-0" style="color: var(--accent)">{qCode}</span>
                           <span class="text-sm font-medium flex-1 min-w-0 truncate" style="color: var(--text-primary)">
                             {q.data.shortTitle ?? q.data.title}
                           </span>
-                          {langs && (
-                            <span class="font-mono text-[11px] shrink-0" style="color: var(--text-muted)">
-                              {langs}
-                            </span>
-                          )}
+                          <span class:list={['qtype-pill', `qtype-pill--${q.data.questionType}`]}>
+                            {qBadge}
+                          </span>
                         </a>
                       </li>
                     );
                   })}
                 </ul>
               </div>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+
+    <!-- Section 2: Interview Round Sprint + Production Cases & Postmortems -->
+    <section class="py-8 sm:py-10 border-b" style="border-color: var(--border-subtle)">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+        <!-- Left 6 cols: Drill by Interview Round -->
+        <div class="lg:col-span-6">
+          <div class="flex items-baseline justify-between gap-3 mb-4">
+            <div>
+              <h2 class="text-base sm:text-lg font-bold tracking-tight m-0" style="color: var(--text-primary)">
+                按面试轮次突击刷题
+              </h2>
+              <p class="text-xs m-0 mt-0.5" style="color: var(--text-muted)">
+                跳出模块顺序，按真实面试题型集中演练与自测
+              </p>
+            </div>
+            <a href={withBase('/questions/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
+              全部 {totalQuestions} 题 →
+            </a>
+          </div>
+
+          <div class="surface-card divide-y" style="border-color: var(--border-subtle)">
+            {roundSummaries.map((rt) => (
+              <a
+                href={rt.href}
+                class="round-row flex items-center justify-between gap-3 px-4 py-3"
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class:list={['qtype-pill', `qtype-pill--${rt.id}`]}>
+                      {QUESTION_TYPE_COMPACT[rt.id]}
+                    </span>
+                    <span class="text-sm font-semibold" style="color: var(--text-primary)">
+                      {rt.label}
+                    </span>
+                  </div>
+                  <p class="text-xs m-0 mt-1 truncate" style="color: var(--text-muted)">
+                    {rt.description}
+                  </p>
+                </div>
+                <span class="font-mono text-xs shrink-0" style="color: var(--accent)">
+                  {rt.count} 题 →
+                </span>
+              </a>
             ))}
           </div>
         </div>
 
-        <!-- Right 5 cols: Production Cases + Postmortem Quick List -->
-        <div class="lg:col-span-5 space-y-7">
+        <!-- Right 6 cols: Production Cases & Postmortems -->
+        <div class="lg:col-span-6 space-y-6">
           <div>
             <div class="flex items-baseline justify-between gap-3 mb-3.5">
-              <h2 class="text-lg font-bold tracking-tight m-0" style="color: var(--text-primary)">
-                生产案例拆解
-              </h2>
+              <div>
+                <h2 class="text-base sm:text-lg font-bold tracking-tight m-0" style="color: var(--text-primary)">
+                  端到端生产案例
+                </h2>
+                <p class="text-xs m-0 mt-0.5" style="color: var(--text-muted)">
+                  完整 Trace 轨迹、成本核算与系统设计落地素材
+                </p>
+              </div>
               <a href={withBase('/cases/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
-                全部 →
+                全部案例 →
               </a>
             </div>
-            <ul class="m-0 p-0 list-none space-y-0.5">
-              {casebooks.map((c) => (
-                <li>
-                  <a
-                    href={entryHref('cases', c.id)}
-                    class="syllabus-link flex items-baseline justify-between gap-3 py-1.5 px-2 -mx-2 rounded-md"
-                  >
-                    <span class="text-sm font-medium" style="color: var(--text-primary)">
+            <div class="surface-card divide-y" style="border-color: var(--border-subtle)">
+              {casebooks.map((c, idx) => (
+                <a
+                  href={entryHref('cases', c.id)}
+                  class="round-row flex items-center justify-between gap-3 px-4 py-2.5"
+                >
+                  <div class="flex items-baseline gap-2.5 min-w-0">
+                    <span class="index-num text-[11px] shrink-0" style="color: var(--accent)">
+                      0{idx + 1}
+                    </span>
+                    <span class="text-sm font-medium truncate" style="color: var(--text-primary)">
                       {c.data.shortTitle ?? c.data.title}
                     </span>
-                    <span class="text-xs shrink-0" style="color: var(--text-muted)">→</span>
-                  </a>
-                </li>
+                  </div>
+                  <span class="font-mono text-[11px] shrink-0" style="color: var(--text-muted)">
+                    {c.data.estimatedMinutes}m →
+                  </span>
+                </a>
               ))}
-            </ul>
+            </div>
           </div>
 
           <div>
-            <div class="flex items-baseline justify-between gap-3 mb-3.5">
-              <h2 class="text-lg font-bold tracking-tight m-0" style="color: var(--text-primary)">
+            <div class="flex items-baseline justify-between gap-3 mb-3">
+              <h2 class="text-base font-bold tracking-tight m-0" style="color: var(--text-primary)">
                 线上事故复盘（PM-01 ~ PM-0{postmortemList.length}）
               </h2>
               <a href={withBase('/cases/postmortems/')} class="text-xs font-semibold shrink-0" style="color: var(--accent)">
                 完整解剖 →
               </a>
             </div>
-            <ul class="m-0 p-0 list-none space-y-0.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               {postmortemList.map((pm) => (
-                <li>
-                  <a
-                    href={pm.href}
-                    class="syllabus-link flex items-baseline gap-2.5 py-1.5 px-2 -mx-2 rounded-md"
-                  >
-                    <span class="index-num text-xs shrink-0" style="color: var(--fail-fg)">{pm.id}</span>
-                    <span class="text-sm truncate" style="color: var(--text-primary)">{pm.title}</span>
-                  </a>
-                </li>
+                <a
+                  href={pm.href}
+                  class="pm-list-item flex items-baseline gap-2 px-2.5 py-1.5 rounded-md border"
+                >
+                  <span class="index-num text-[11px] shrink-0" style="color: var(--fail-fg)">{pm.id}</span>
+                  <span class="text-xs truncate" style="color: var(--text-secondary)">{pm.title}</span>
+                </a>
               ))}
-            </ul>
+            </div>
           </div>
         </div>
       </div>
@@ -357,11 +403,58 @@ const questionGroups = QUESTION_TYPES.map((qt) => {
     text-underline-offset: 3px;
   }
 
-  .syllabus-link {
+  .module-head {
+    background-color: var(--bg-subtle);
+  }
+
+  .col-kicker {
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+
+  .unit-link {
     text-decoration: none;
     transition: background-color 0.12s ease;
   }
-  .syllabus-link:hover {
+  .unit-link:hover {
+    background-color: var(--bg-subtle);
+  }
+
+  .pm-micro-link {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.08rem 0.36rem;
+    border-radius: 4px;
+    border: 1px solid var(--fail-border);
+    background-color: var(--fail-bg);
+    color: var(--fail-fg);
+    text-decoration: none;
+    transition: opacity 0.12s ease;
+  }
+  .pm-micro-link:hover {
+    opacity: 0.82;
+    color: var(--fail-fg);
+  }
+
+  .round-row {
+    text-decoration: none;
+    border-color: var(--border-subtle);
+    transition: background-color 0.12s ease;
+  }
+  .round-row:hover {
+    background-color: var(--bg-subtle);
+  }
+
+  .pm-list-item {
+    border-color: var(--border-subtle);
+    background-color: var(--bg-surface);
+    text-decoration: none;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+  }
+  .pm-list-item:hover {
+    border-color: var(--fail-border);
     background-color: var(--bg-subtle);
   }
 </style>

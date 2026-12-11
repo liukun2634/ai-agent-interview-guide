@@ -104,6 +104,21 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     const desktopSvg = page.locator('.lifecycle-map-svg');
     await desktopSvg.waitFor({ state: 'visible', timeout: 5000 });
 
+    // Verify unified 8-module homepage exposes all principles & questions in 1 click
+    assert.equal(
+      await page.locator('.module-unit').count(),
+      8,
+      'Homepage should render all 8 unified learning modules'
+    );
+    assert.ok(
+      (await page.locator('.module-unit a[href*="/questions/"]').count()) >= 20,
+      'Homepage unified modules should expose all 20 interview questions in 1 click'
+    );
+    assert.ok(
+      (await page.locator('.module-unit a[href*="/knowledge/"]').count()) >= 18,
+      'Homepage unified modules should expose all 18 knowledge articles in 1 click'
+    );
+
     await page.locator('[data-map-mode="execution"]').click();
     assert.equal(
       await page.locator('[data-homepage-map]').getAttribute('data-active-mode'),
@@ -262,7 +277,20 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     assert.equal(aliasRes?.status(), 200, '/priority-index/ alias should return 200');
     console.log('[e2e] /explorer/ tabs, level filter, mastered persistence & /priority-index/ alias OK');
 
-    // 6. Pick a knowledge page for CodeBlock bar + Deep-Dive fold + Lightbox zoom/reset + ScrollSpy TOC
+    // 5b. /knowledge/ unified module index (1-click to questions) & /questions/ principle backlinks
+    await page.goto(`${baseUrl}knowledge/`, { waitUntil: 'networkidle' });
+    assert.ok(
+      (await page.locator('section[id^="domain-"] a[href*="/questions/"]').count()) >= 20,
+      '/knowledge/ should expose all 20 paired questions directly without a second hop'
+    );
+    await page.goto(`${baseUrl}questions/`, { waitUntil: 'networkidle' });
+    assert.ok(
+      (await page.locator('.principle-backlink').count()) >= 15,
+      '/questions/ should expose 1-click principle backlinks'
+    );
+    console.log('[e2e] /knowledge/ 1-click questions & /questions/ principle backlinks OK');
+
+    // 6. Pick a knowledge page for CodeBlock bar + Deep-Dive fold + Lightbox zoom/reset + ScrollSpy TOC + Cross-Track Strip
     const knowledgeRec =
       records.find((r) => r.id === 'knowledge/01-runtime/agent-loop') ??
       records.find((r) => r.collection === 'knowledge');
@@ -272,6 +300,14 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
         await page.locator('.priority-badge').count(),
         0,
         'Knowledge page should render zero .priority-badge elements'
+      );
+      assert.ok(
+        (await page.locator('.cross-track-strip a[href*="/questions/"]').count()) >= 1,
+        'Knowledge page should render 1-click paired questions right at the top'
+      );
+      assert.ok(
+        (await page.locator('.doc-sidebar-col details[open] a[href*="/questions/"]').count()) >= 1,
+        'Unified sidebar should show paired questions inside the open active module'
       );
 
       // Code-block non-scrolling header bar + language pill + copy button
@@ -360,6 +396,10 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
     const questionRec = records.find((r) => r.collection === 'questions');
     if (questionRec) {
       await page.goto(`${origin}${questionRec.href}`, { waitUntil: 'networkidle' });
+      assert.ok(
+        (await page.locator('.cross-track-strip a[href*="/knowledge/"]').count()) >= 1,
+        'Question page should render 1-click principle links right at the top'
+      );
       const scope = page.locator('[data-recall-scope]');
       assert.equal(
         await scope.getAttribute('data-recall-mode'),
@@ -452,16 +492,20 @@ export async function runSmokeTests({ origin, base, baseUrl }) {
       'execution'
     );
 
-    // Check mobile zero overflow on /explorer/ and a doc page
-    await mobilePage.goto(`${baseUrl}explorer/`, { waitUntil: 'networkidle' });
-    await mobilePage.locator('.exp-row').first().waitFor({ state: 'visible', timeout: 5000 });
-    const expOverflow = await mobilePage.evaluate(
-      () => document.documentElement.scrollWidth - window.innerWidth
-    );
-    assert.ok(
-      expOverflow <= 1,
-      `Mobile /explorer/ should have zero horizontal overflow (got ${expOverflow}px)`
-    );
+    // Check mobile zero overflow on /knowledge/, /questions/, /explorer/ and a doc page
+    for (const route of ['knowledge/', 'questions/', 'explorer/']) {
+      await mobilePage.goto(`${baseUrl}${route}`, { waitUntil: 'networkidle' });
+      if (route === 'explorer/') {
+        await mobilePage.locator('.exp-row').first().waitFor({ state: 'visible', timeout: 5000 });
+      }
+      const routeOverflow = await mobilePage.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      assert.ok(
+        routeOverflow <= 1,
+        `Mobile /${route} should have zero horizontal overflow (got ${routeOverflow}px)`
+      );
+    }
 
     if (knowledgeRec) {
       await mobilePage.goto(`${origin}${knowledgeRec.href}`, { waitUntil: 'networkidle' });

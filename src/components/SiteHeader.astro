@@ -9,15 +9,10 @@ const { hasSidebar = false } = Astro.props;
 const currentPath = stripBase(Astro.url.pathname);
 
 const NAV_LINKS = [
-  { label: '首页', href: withBase('/'), match: (p: string) => p === '/' },
-  { label: '知识体系', href: withBase('/knowledge/'), match: (p: string) => p.startsWith('/knowledge') },
-  { label: '实战真题', href: withBase('/questions/'), match: (p: string) => p.startsWith('/questions') },
+  { label: '学习模块', href: withBase('/knowledge/'), match: (p: string) => p.startsWith('/knowledge') },
+  { label: '按轮刷题', href: withBase('/questions/'), match: (p: string) => p.startsWith('/questions') },
   { label: '生产案例', href: withBase('/cases/'), match: (p: string) => p.startsWith('/cases') },
-  {
-    label: '全站索引',
-    href: withBase('/explorer/'),
-    match: (p: string) => p.startsWith('/explorer') || p.startsWith('/priority-index'),
-  },
+  { label: '备考路线', href: withBase('/guides/'), match: (p: string) => p.startsWith('/guides') },
 ];
 ---
 
@@ -150,6 +145,9 @@ const NAV_LINKS = [
 
     <div class="flex-1 overflow-y-auto p-4">
       <nav class="flex flex-col gap-1 pb-4 mb-4 border-b" style="border-color: var(--border-subtle)" aria-label="移动端主导航">
+        <a href={withBase('/')} class:list={['mobile-top-link', currentPath === '/' && 'is-active']} aria-current={currentPath === '/' ? 'page' : undefined}>
+          首页
+        </a>
         {NAV_LINKS.map((item) => {
           const active = item.match(currentPath);
           return (
@@ -162,8 +160,11 @@ const NAV_LINKS = [
             </a>
           );
         })}
-        <a href={withBase('/guides/')} class:list={['mobile-top-link', currentPath.startsWith('/guides') && 'is-active']}>
-          备考路线
+        <a
+          href={withBase('/explorer/')}
+          class:list={['mobile-top-link', (currentPath.startsWith('/explorer') || currentPath.startsWith('/priority-index')) && 'is-active']}
+        >
+          全站索引
         </a>
         <a
           href="https://github.com/liukun2634/ai-agent-interview-guide"

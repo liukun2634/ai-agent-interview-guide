@@ -6,6 +6,7 @@ import {
   QUESTION_TYPE_MAP,
   buildSidebarGroups,
   getAllContent,
+  getCrossTrackLinks,
   getPrevNext,
   resolveRelatedItems,
 } from '@lib/navigation';
@@ -28,6 +29,7 @@ const bundle = await getAllContent();
 const { Content, headings } = await render(entry);
 const sidebarGroups = buildSidebarGroups(bundle);
 const relatedItems = resolveRelatedItems(entry.data, bundle);
+const crossTrackLinks = getCrossTrackLinks('questions', entry.data, bundle);
 const { prev, next } = getPrevNext('questions', bundle.questions, entry.id);
 
 const qtMeta = QUESTION_TYPE_MAP[entry.data.questionType];
@@ -35,7 +37,7 @@ const domainMeta = DOMAIN_MAP[entry.data.domain];
 
 const breadcrumbs = [
   { label: '首页', href: withBase('/') },
-  { label: '实战真题', href: withBase('/questions/') },
+  { label: '按轮刷题', href: withBase('/questions/') },
   {
     label: qtMeta?.shortLabel ?? entry.data.questionType,
     href: withBase(`/questions/#type-${entry.data.questionType}`),
@@ -58,10 +60,12 @@ const breadcrumbs = [
   prev={prev}
   next={next}
   showRecallToggle={true}
-  metaPill={`${qtMeta?.shortLabel ?? entry.data.questionType} · ${domainMeta?.shortLabel ?? entry.data.domain}`}
+  metaPill={`面试真题 · ${qtMeta?.shortLabel ?? entry.data.questionType}${domainMeta ? ` · ${domainMeta.num} ${domainMeta.shortLabel}` : ''}`}
   targetLevels={entry.data.targetLevels}
   codeLanguages={entry.data.codeLanguages}
   interviewerSignal={entry.data.interviewerSignal}
+  crossTrackLabel="对应原理"
+  crossTrackLinks={crossTrackLinks}
 >
   <Content />
 </DocLayout>

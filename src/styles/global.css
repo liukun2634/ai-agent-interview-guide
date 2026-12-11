@@ -296,6 +296,52 @@ a:hover {
   color: var(--warn-fg);
 }
 
+/* Compact Question Archetype & Track Pills (Calm Editorial Contrast) */
+.qtype-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.12rem 0.38rem;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qtype-pill--knowledge {
+  background-color: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.qtype-pill--conceptual {
+  background-color: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.qtype-pill--coding {
+  background-color: var(--diag-data-fill);
+  border-color: color-mix(in srgb, var(--diag-data-stroke) 32%, transparent);
+  color: var(--diag-data-stroke);
+}
+
+.qtype-pill--debugging {
+  background-color: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-fg);
+}
+
+.qtype-pill--system-design {
+  background-color: var(--diag-guard-fill);
+  border-color: color-mix(in srgb, var(--diag-guard-stroke) 32%, transparent);
+  color: var(--diag-guard-stroke);
+}
+
 /* Open Editorial Hero Band with Subtle Blueprint Dot-Grid */
 .hero-band {
   position: relative;

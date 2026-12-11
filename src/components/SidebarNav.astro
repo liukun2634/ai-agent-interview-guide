@@ -1,5 +1,6 @@
 ---
 import type { SidebarGroup } from '@lib/navigation';
+import { withBase } from '@lib/paths';
 
 interface Props {
   groups: SidebarGroup[];
@@ -13,46 +14,97 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
 
 <nav class="sidebar-nav" aria-label="文档导航">
   {groups.map((group) => {
-    if (group.items.length === 0) return null;
-    const hasActive = group.items.some((i) => i.href === normalizedCurrent);
+    const questions = group.questions ?? [];
+    if (group.items.length === 0 && questions.length === 0) return null;
+    const hasActive =
+      group.items.some((i) => i.href === normalizedCurrent) ||
+      questions.some((q) => q.href === normalizedCurrent);
     return (
       <details class="sidebar-group" open={hasActive}>
         <summary class="sidebar-group-summary">
           <span class="truncate">{group.label}</span>
-          <svg class="sidebar-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="m6 9 6 6 6-6" />
-          </svg>
+          <span class="flex items-center gap-1.5 shrink-0">
+            {questions.length > 0 && (
+              <span class="sidebar-group-count font-mono" title={`${group.items.length} 精讲 · ${questions.length} 真题`}>
+                {group.items.length}+{questions.length}
+              </span>
+            )}
+            <svg class="sidebar-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </span>
         </summary>
-        <ul class="sidebar-list">
-          {group.items.map((item) => {
-            const active = item.href === normalizedCurrent;
-            return (
-              <li
-                class="sidebar-nav-item"
-                data-active={active ? 'true' : 'false'}
-              >
-                <a
-                  href={item.href}
-                  class:list={['sidebar-link', active && 'is-active']}
-                  aria-current={active ? 'page' : undefined}
-                >
-                  <span class="sidebar-link-label">{item.shortTitle}</span>
-                  <span class="progress-dot mt-[6px]" data-progress-dot={item.itemId}></span>
-                </a>
-              </li>
-            );
-          })}
-        </ul>
+
+        <div class="sidebar-group-body">
+          {group.items.length > 0 && (
+            <ul class="sidebar-list">
+              {group.items.map((item) => {
+                const active = item.href === normalizedCurrent;
+                return (
+                  <li
+                    class="sidebar-nav-item"
+                    data-active={active ? 'true' : 'false'}
+                  >
+                    <a
+                      href={item.href}
+                      class:list={['sidebar-link', active && 'is-active']}
+                      aria-current={active ? 'page' : undefined}
+                    >
+                      <span class="sidebar-link-label">{item.shortTitle}</span>
+                      <span class="progress-dot mt-[6px]" data-progress-dot={item.itemId}></span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {questions.length > 0 && (
+            <div class="sidebar-q-section">
+              <div class="sidebar-sublabel">配套真题</div>
+              <ul class="sidebar-list sidebar-list--questions">
+                {questions.map((q) => {
+                  const active = q.href === normalizedCurrent;
+                  return (
+                    <li
+                      class="sidebar-nav-item"
+                      data-active={active ? 'true' : 'false'}
+                    >
+                      <a
+                        href={q.href}
+                        class:list={['sidebar-link sidebar-link--question', active && 'is-active']}
+                        aria-current={active ? 'page' : undefined}
+                      >
+                        {q.code && (
+                          <span class="sidebar-qcode font-mono">{q.code}</span>
+                        )}
+                        <span class="sidebar-link-label">{q.shortTitle}</span>
+                        <span class="progress-dot mt-[6px]" data-progress-dot={q.itemId}></span>
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
       </details>
     );
   })}
+
+  <div class="sidebar-foot">
+    <a href={withBase('/questions/')} class="sidebar-foot-link">
+      <span>按面试轮次刷全部真题</span>
+      <span aria-hidden="true">→</span>
+    </a>
+  </div>
 </nav>
 
 <style>
   .sidebar-nav {
     display: flex;
     flex-direction: column;
-    gap: 0.72rem;
+    gap: 0.45rem;
   }
 
   .sidebar-group-summary {
@@ -60,10 +112,10 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    padding: 0.34rem 0.5rem;
-    font-size: 0.74rem;
+    padding: 0.36rem 0.5rem;
+    font-size: 0.76rem;
     font-weight: 700;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.015em;
     color: var(--text-muted);
     cursor: pointer;
     list-style: none;
@@ -81,6 +133,17 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
     background-color: var(--bg-subtle);
   }
 
+  .sidebar-group[open] > .sidebar-group-summary {
+    color: var(--text-primary);
+  }
+
+  .sidebar-group-count {
+    font-size: 0.66rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    opacity: 0.8;
+  }
+
   .sidebar-chevron {
     flex-shrink: 0;
     transition: transform 0.18s ease;
@@ -90,26 +153,46 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
     transform: rotate(-90deg);
   }
 
+  .sidebar-group-body {
+    margin-left: 0.55rem;
+    border-left: 1px solid var(--border-subtle);
+    padding: 0.1rem 0 0.25rem;
+  }
+
   .sidebar-list {
     list-style: none;
-    margin: 0.2rem 0 0 0.55rem;
-    padding: 0.1rem 0 0.1rem 0;
-    border-left: 1px solid var(--border-subtle);
+    margin: 0.15rem 0 0;
+    padding: 0;
     display: flex;
     flex-direction: column;
     gap: 1px;
+  }
+
+  .sidebar-q-section {
+    margin-top: 0.42rem;
+    padding-top: 0.38rem;
+    border-top: 1px dashed var(--border-subtle);
+  }
+
+  .sidebar-sublabel {
+    padding: 0 0.6rem 0.2rem 0.72rem;
+    font-size: 0.67rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    opacity: 0.85;
   }
 
   .sidebar-link {
     position: relative;
     display: flex;
     align-items: flex-start;
-    gap: 0.5rem;
-    padding: 0.36rem 0.6rem 0.36rem 0.72rem;
+    gap: 0.44rem;
+    padding: 0.34rem 0.55rem 0.34rem 0.72rem;
     margin-left: -1px;
     border-left: 2px solid transparent;
     border-radius: 0 7px 7px 0;
-    font-size: 0.825rem;
+    font-size: 0.82rem;
     line-height: 1.4;
     color: var(--text-secondary);
     transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
@@ -127,6 +210,14 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
     font-weight: 600;
   }
 
+  .sidebar-qcode {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--accent);
+    margin-top: 0.12rem;
+    flex-shrink: 0;
+  }
+
   .sidebar-link-label {
     flex: 1 1 auto;
     min-width: 0;
@@ -134,5 +225,30 @@ const normalizedCurrent = currentHref.endsWith('/') ? currentHref : `${currentHr
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .sidebar-foot {
+    margin-top: 0.65rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .sidebar-foot-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.42rem 0.6rem;
+    border-radius: 7px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--accent);
+    background-color: var(--accent-soft);
+    text-decoration: none;
+    transition: background-color 0.14s ease, color 0.14s ease;
+  }
+
+  .sidebar-foot-link:hover {
+    background-color: var(--bg-subtle);
+    color: var(--accent-hover);
   }
 </style>

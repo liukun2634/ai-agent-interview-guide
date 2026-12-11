@@ -5,6 +5,7 @@ import {
   DOMAIN_MAP,
   buildSidebarGroups,
   getAllContent,
+  getCrossTrackLinks,
   getPrevNext,
   resolveRelatedItems,
 } from '@lib/navigation';
@@ -27,6 +28,7 @@ const bundle = await getAllContent();
 const { Content, headings } = await render(entry);
 const sidebarGroups = buildSidebarGroups(bundle);
 const relatedItems = resolveRelatedItems(entry.data, bundle);
+const crossTrackLinks = getCrossTrackLinks('cases', entry.data, bundle);
 const { prev, next } = getPrevNext('cases', bundle.cases, entry.id);
 
 const domainLabel = entry.data.domains
@@ -60,6 +62,8 @@ const breadcrumbs = [
       ? '线上故障复盘库'
       : domainLabel || '生产级架构拆解'
   }
+  crossTrackLabel="关联真题"
+  crossTrackLinks={crossTrackLinks}
 >
   <Content />
 </DocLayout>

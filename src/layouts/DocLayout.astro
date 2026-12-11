@@ -9,6 +9,7 @@ import {
   formatLevels,
   type CodeLanguage,
   type CollectionKey,
+  type CrossTrackLink,
   type NavItem,
   type Priority,
   type RelatedLinkCard,
@@ -41,6 +42,8 @@ interface Props {
   codeLanguages?: CodeLanguage[];
   mentalHurdle?: string;
   interviewerSignal?: string;
+  crossTrackLabel?: string;
+  crossTrackLinks?: CrossTrackLink[];
 }
 
 const {
@@ -62,6 +65,8 @@ const {
   codeLanguages = [],
   mentalHurdle,
   interviewerSignal,
+  crossTrackLabel,
+  crossTrackLinks = [],
 } = Astro.props;
 
 const itemId = `${collection}/${entryId}`;
@@ -136,6 +141,29 @@ const leadPrefix = mentalHurdle ? '核心难点：' : interviewerSignal ? '考�
           <div class="doc-recall-wrap">
             <RecallAndProgressBar itemId={itemId} showRecallToggle={showRecallToggle} />
           </div>
+
+          <!-- 1-Click Cross-Track Switcher (Principle <-> Paired Interview Questions) -->
+          {crossTrackLinks.length > 0 && (
+            <nav class="cross-track-strip mt-3.5" aria-label={crossTrackLabel ?? '配套直达'}>
+              <span class="cross-track-label">
+                {crossTrackLabel ?? '配套直达'}
+              </span>
+              <div class="cross-track-links">
+                {crossTrackLinks.slice(0, 4).map((link) => (
+                  <a href={link.href} class="cross-track-pill">
+                    <span class="cross-track-code font-mono">{link.code}</span>
+                    <span class="cross-track-title">{link.title}</span>
+                    {link.badgeKind !== 'knowledge' && (
+                      <span class:list={['qtype-pill', `qtype-pill--${link.badgeKind}`]}>
+                        {link.badge}
+                      </span>
+                    )}
+                    <span class="cross-track-arrow" aria-hidden="true">→</span>
+                  </a>
+                ))}
+              </div>
+            </nav>
+          )}
         </header>
 
         <!-- Mobile Collapsible TOC -->
@@ -212,6 +240,78 @@ const leadPrefix = mentalHurdle ? '核心难点：' : interviewerSignal ? '考�
 </BaseLayout>
 
 <style>
+  .cross-track-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem 0.6rem;
+    padding: 0.62rem 0.8rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-subtle);
+  }
+
+  .cross-track-label {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .cross-track-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
+  .cross-track-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.36rem;
+    max-width: 100%;
+    padding: 0.24rem 0.56rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 0.76rem;
+    font-weight: 500;
+    line-height: 1.3;
+    text-decoration: none;
+    transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+  }
+
+  .cross-track-pill:hover {
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  .cross-track-code {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .cross-track-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 240px;
+  }
+
+  .cross-track-arrow {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .cross-track-pill:hover .cross-track-arrow {
+    color: var(--accent);
+  }
+
   .pn-card {
     text-decoration: none;
     transition: border-color 0.15s ease;
